@@ -22,6 +22,11 @@ var (
 	procPeekMessage         = user32.NewProc("PeekMessageW")
 	procPostThreadMessage   = user32.NewProc("PostThreadMessageW")
 	procGetWindowRect       = user32.NewProc("GetWindowRect")
+	procGetClientRect       = user32.NewProc("GetClientRect")
+	procClientToScreen      = user32.NewProc("ClientToScreen")
+	procEnumChildWindows    = user32.NewProc("EnumChildWindows")
+	procGetParent           = user32.NewProc("GetParent")
+	procGetGUIThreadInfo    = user32.NewProc("GetGUIThreadInfo")
 	procSetWindowPos        = user32.NewProc("SetWindowPos")
 	procIsIconic            = user32.NewProc("IsIconic")
 	procIsWindow            = user32.NewProc("IsWindow")
@@ -111,7 +116,22 @@ const (
 
 	monitorDefaultToNearest = 2
 	monitorInfoPrimaryFlag  = 1
+
+	guiInMenuMode    = 0x0004
+	guiPopupMenuMode = 0x0010
 )
+
+type guiThreadInfo struct {
+	cbSize        uint32
+	flags         uint32
+	hwndActive    windows.HWND
+	hwndFocus     windows.HWND
+	hwndCapture   windows.HWND
+	hwndMenuOwner windows.HWND
+	hwndMoveSize  windows.HWND
+	hwndCaret     windows.HWND
+	rcCaret       Rect
+}
 
 type monitorInfo struct {
 	cbSize    uint32
@@ -140,24 +160,30 @@ type Follower struct {
 
 	savedLogicalW      int
 	savedLogicalH      int
+	savedFloatH        int32
+	lastWorkspace      Rect
+	preview            snapPreviewBar
+	thirdPartyNotified bool
 	savedFrameStyle    uintptr
 	hasSavedFrameStyle bool
 	ballLogicalDip     int
 	lastBallDPI        uint32
-	ballDragActive bool
-	dragAnchorWinX int32
-	dragAnchorWinY int32
-	dragAnchorCurX int32
-	dragAnchorCurY int32
+	ballDragActive     bool
+	dragAnchorWinX     int32
+	dragAnchorWinY     int32
+	dragAnchorCurX     int32
+	dragAnchorCurY     int32
 
-	mu                sync.Mutex
-	onStateChange     func(WindowState)
-	onDockChange      func(Edge)
-	onCollapsedChange func(bool)
-	pendingState      *WindowState
-	activateWaiter    []chan bool
-	collapseWaiter    []chan bool
-	done              chan struct{}
+	mu                     sync.Mutex
+	onStateChange          func(WindowState)
+	onDockChange           func(Edge)
+	onCollapsedChange      func(bool)
+	onBeforeActivate       func()
+	onThirdPartyForeground func(uint32)
+	pendingState           *WindowState
+	activateWaiter         []chan bool
+	collapseWaiter         []chan bool
+	done                   chan struct{}
 }
 
 // active is read by the hook callback, which carries no user data; one follower runs at a time.
@@ -193,6 +219,34 @@ func (f *Follower) SetOnStateChange(fn func(WindowState)) {
 func (f *Follower) SetOnDockChange(fn func(Edge)) {
 	f.mu.Lock()
 	f.onDockChange = fn
+	f.mu.Unlock()
+}
+
+// SelfThreadID returns the Win32 UI thread ID that owns the companion window.
+func (f *Follower) SelfThreadID() uint32 {
+	if f.self == 0 {
+		return 0
+	}
+	var pid uint32
+	tid, err := windows.GetWindowThreadProcessId(f.self, &pid)
+	if err != nil {
+		return 0
+	}
+	return tid
+}
+
+// SelfHWND returns the native Win32 HWND of the companion window.
+func (f *Follower) SelfHWND() uintptr {
+	return uintptr(f.self)
+}
+
+// SetActivationHooks registers callbacks used to coordinate the Photoshop deactivation shield:
+//   - onBeforeActivate fires synchronously just before SetForegroundWindow(self)
+//   - onThirdPartyForeground fires asynchronously when foreground switches to a third-party app
+func (f *Follower) SetActivationHooks(onBeforeActivate func(), onThirdPartyForeground func(fgTid uint32)) {
+	f.mu.Lock()
+	f.onBeforeActivate = onBeforeActivate
+	f.onThirdPartyForeground = onThirdPartyForeground
 	f.mu.Unlock()
 }
 
@@ -366,6 +420,7 @@ func (f *Follower) run(ready chan struct{}) {
 	f.thread = windows.GetCurrentThreadId()
 	active.Store(f)
 	defer func() {
+		f.preview.destroy()
 		active.CompareAndSwap(f, nil)
 		f.mu.Lock()
 		cWaiters := f.collapseWaiter
@@ -465,6 +520,10 @@ func (f *Follower) applyRestore() {
 		return
 	}
 	w, h := win.Width(), win.Height()
+	if st.FloatHeight >= 460 {
+		dpi := windowDPI(f.self)
+		f.savedFloatH = int32((uint64(st.FloatHeight)*uint64(dpi) + 48) / 96)
+	}
 	if st.HasPos {
 		f.userPositioned = true
 		works, primary := listMonitorWorkAreas()
@@ -516,10 +575,40 @@ func (f *Follower) applyToggleDock() {
 	if !ok1 || !ok2 {
 		return
 	}
+	if f.att.edge != EdgeNone {
+		// Undock back into floating card mode, restoring pre-dock comfortable height.
+		f.userPositioned = true
+		wasEdge := f.att.edge
+		wasInside := f.att.inside
+		f.setAttachment(offset{})
+		nx, ny := win.Left, win.Top
+		nh := win.Height()
+		if f.savedFloatH >= 400 && f.savedFloatH < nh {
+			nh = f.savedFloatH
+		}
+		f.savedFloatH = 0
+		if wasInside {
+			if wasEdge == EdgeRight {
+				nx -= 24
+			} else if wasEdge == EdgeLeft {
+				nx += 24
+			}
+			ny += 24
+		}
+		works, primary := listMonitorWorkAreas()
+		nx, ny = NormalizeRestoredOrigin(nx, ny, win.Width(), nh, works, primary)
+		procSetWindowPos.Call(uintptr(f.self), 0, uintptr(nx), uintptr(ny), uintptr(win.Width()), uintptr(nh), swpNoActivate|swpNoZOrder)
+		f.emitState()
+		return
+	}
+
 	hostMon, hostWork := monitorRectsForWindow(f.host)
 	allWorks, _ := listMonitorWorkAreas()
 	dpi := windowDPI(f.host)
 	next := ToggleDockOffset(f.att, win, host, hostMon, hostWork, allWorks, dpi)
+	if f.savedFloatH == 0 {
+		f.savedFloatH = win.Height()
+	}
 	f.userPositioned = true
 	f.setAttachment(next)
 	if next.edge != EdgeNone {
@@ -731,10 +820,25 @@ func (f *Follower) applyBallDragUpdate() {
 			procSetWindowPos.Call(uintptr(f.self), 0, 0, 0, uintptr(ballPx), uintptr(ballPx), swpNoMove|swpNoZOrder|swpNoActivate)
 			applyCircularRegion(f.self, ballPx, ballPx)
 		}
+		return
+	}
+	// Show crisp Photoshop-blue vertical snap preview guide when dragging panel near a dock zone.
+	if !f.collapsed.Load() && f.host != 0 {
+		if win, ok1 := windowRect(f.self); ok1 {
+			if host, ok2 := visibleWindowRect(f.host); ok2 {
+				ws := queryPhotoshopWorkspace(f.host)
+				if line, hit := SnapPreviewLine(win, host, ws, snapThreshold(windowDPI(f.host))); hit {
+					f.preview.show(line)
+				} else {
+					f.preview.hide()
+				}
+			}
+		}
 	}
 }
 
 func (f *Follower) applyBallDragEnd() {
+	f.preview.hide()
 	if !f.ballDragActive {
 		return
 	}
@@ -839,6 +943,12 @@ func (f *Follower) applyActivateForTextInput() {
 		return
 	}
 	changed = true
+	f.mu.Lock()
+	beforeActivate := f.onBeforeActivate
+	f.mu.Unlock()
+	if beforeActivate != nil {
+		beforeActivate()
+	}
 	f.setNoActivate(false)
 	if f.host != 0 && !isTopmost(f.self) {
 		f.setZSync(hwndTopmost)
@@ -950,10 +1060,14 @@ func (f *Follower) onEvent(event uint32, hwnd windows.HWND) {
 		if actualFg == 0 {
 			actualFg = hwnd
 		}
-		if f.host != 0 && processOf(actualFg) != windows.GetCurrentProcessId() {
-			// Whenever Photoshop or another app takes foreground, restore non-activating mode
-			// so subsequent button/dropdown clicks in the companion never steal PS's marching ants.
-			f.setNoActivate(true)
+		if f.host != 0 {
+			fgPid := processOf(actualFg)
+			if fgPid != windows.GetCurrentProcessId() {
+				// Whenever Photoshop or another app takes foreground, restore non-activating mode
+				// so subsequent button/dropdown clicks in the companion never steal PS's marching ants.
+				f.setNoActivate(true)
+			}
+			f.notifyThirdPartyForeground(actualFg, fgPid)
 		}
 		f.refresh(actualFg)
 	case eventMinimizeStart, eventMinimizeEnd:
@@ -966,14 +1080,23 @@ func (f *Follower) onEvent(event uint32, hwnd windows.HWND) {
 				return
 			}
 			f.userPositioned = true
+			wasDockedInside := f.att.edge != EdgeNone && f.att.inside
 			if f.host != 0 {
 				f.reattach()
-				f.align()
+				if f.att.edge != EdgeNone {
+					f.align()
+				} else if wasDockedInside && f.savedFloatH >= 400 {
+					// Detached from full-height workspace dock: restore comfortable floating height.
+					if win, ok := windowRect(f.self); ok && win.Height() > f.savedFloatH {
+						procSetWindowPos.Call(uintptr(f.self), 0, 0, 0, uintptr(win.Width()), uintptr(f.savedFloatH), swpNoMove|swpNoActivate|swpNoZOrder)
+					}
+					f.savedFloatH = 0
+				}
 			}
 			f.emitState()
 		}
 	case eventLocation:
-		if hwnd == f.host {
+		if f.host != 0 && (hwnd == f.host || (f.att.edge != EdgeNone && processOf(hwnd) == f.pid.Load())) {
 			f.align()
 		}
 	case eventDestroy:
@@ -1001,9 +1124,16 @@ func (f *Follower) emitState() {
 	dpi := windowDPI(f.self)
 	logicalW := int((int64(win.Width())*96 + int64(dpi)/2) / int64(dpi))
 	logicalH := int((int64(win.Height())*96 + int64(dpi)/2) / int64(dpi))
+	floatH := 0
+	if f.savedFloatH > 0 {
+		floatH = int((int64(f.savedFloatH)*96 + int64(dpi)/2) / int64(dpi))
+	} else if f.att.edge == EdgeNone || !f.att.inside {
+		floatH = logicalH
+	}
 	st := WindowState{
 		Width:       logicalW,
 		Height:      logicalH,
+		FloatHeight: floatH,
 		X:           win.Left,
 		Y:           win.Top,
 		HasPos:      true,
@@ -1014,16 +1144,45 @@ func (f *Follower) emitState() {
 	go cb(st)
 }
 
+func (f *Follower) notifyThirdPartyForeground(fg windows.HWND, fgPid uint32) {
+	psPid := f.pid.Load()
+	if psPid == 0 || fg == 0 {
+		return
+	}
+	if fgPid == psPid || fgPid == windows.GetCurrentProcessId() {
+		f.thirdPartyNotified = false
+		return
+	}
+	if f.thirdPartyNotified {
+		return
+	}
+	f.thirdPartyNotified = true
+	var p uint32
+	fgTid, _ := windows.GetWindowThreadProcessId(fg, &p)
+	f.mu.Lock()
+	cb := f.onThirdPartyForeground
+	f.mu.Unlock()
+	if cb != nil {
+		go cb(fgTid)
+	}
+}
+
 func (f *Follower) reattach() {
 	win, ok1 := windowRect(f.self)
 	host, ok2 := visibleWindowRect(f.host)
 	if ok1 && ok2 {
 		dpi := windowDPI(f.host)
-		f.setAttachment(attachWithThreshold(win, host, snapThreshold(dpi)))
+		ws := queryPhotoshopWorkspace(f.host)
+		next := AttachWorkspace(win, host, ws, snapThreshold(dpi))
+		if next.edge != EdgeNone && next.inside && f.savedFloatH == 0 {
+			f.savedFloatH = win.Height()
+		}
+		f.setAttachment(next)
 	}
 }
 
-// align moves the window along with Photoshop when it is attached to one of its edges.
+// align moves (and when workspace-docked, full-height fits) the window flush beside
+// Photoshop's Layers dock, Toolbar, or outer frame.
 func (f *Follower) align() {
 	if f.collapsed.Load() || f.att.edge == EdgeNone || f.host == 0 || iconic(f.host) {
 		return
@@ -1033,7 +1192,8 @@ func (f *Follower) align() {
 	if !ok1 || !ok2 {
 		return
 	}
-	// Recompute inside/outside dx from current physical window width so mixed-DPI moves stay flush.
+	ws := queryPhotoshopWorkspace(f.host)
+	f.lastWorkspace = ws
 	att := f.att
 	winW, winH := win.Width(), win.Height()
 	if att.edge == EdgeRight {
@@ -1051,8 +1211,21 @@ func (f *Follower) align() {
 	}
 	hostMon, hostWork := monitorRectsForWindow(f.host)
 	allWorks, _ := listMonitorWorkAreas()
-	x, y := resolveAlignedPosition(att, winW, winH, host, hostMon, hostWork, allWorks)
-	procSetWindowPos.Call(uintptr(f.self), 0, uintptr(x), uintptr(y), 0, 0, swpNoSize|swpNoActivate|swpAsync|swpNoZOrder)
+	target, stretched := ResolveWorkspaceDockedRect(att, winW, winH, host, ws, hostMon, hostWork, allWorks)
+	if target.Empty() {
+		return
+	}
+	if stretched && f.savedFloatH == 0 {
+		f.savedFloatH = winH
+	}
+	if target == win {
+		return
+	}
+	flags := uintptr(swpNoActivate | swpNoZOrder)
+	if target.Width() == winW && target.Height() == winH {
+		flags |= swpNoSize
+	}
+	procSetWindowPos.Call(uintptr(f.self), 0, uintptr(target.Left), uintptr(target.Top), uintptr(target.Width()), uintptr(target.Height()), flags)
 }
 
 func (f *Follower) onTimer() {
@@ -1069,13 +1242,21 @@ func (f *Follower) onTimer() {
 		}
 		return
 	}
+	if !f.collapsed.Load() && !f.ballDragActive && f.att.edge != EdgeNone && !iconic(f.host) {
+		ws := queryPhotoshopWorkspace(f.host)
+		if ws != f.lastWorkspace {
+			f.align()
+		}
+	}
 	fg := windows.GetForegroundWindow()
 	if fg == 0 {
 		return
 	}
-	if processOf(fg) != windows.GetCurrentProcessId() {
+	fgPid := processOf(fg)
+	if fgPid != windows.GetCurrentProcessId() {
 		f.setNoActivate(true)
 	}
+	f.notifyThirdPartyForeground(fg, fgPid)
 	f.refresh(fg)
 }
 
@@ -1167,8 +1348,9 @@ func (f *Follower) refresh(foreground windows.HWND) {
 		if pid == windows.GetCurrentProcessId() && foreground != f.self {
 			return
 		}
-		// Do not cover Photoshop's own modal/owned dialogs (Save As, Color Picker, Camera Raw, Liquify, etc.).
-		if pid == f.pid.Load() && foreground != f.host && isOwnedOrPopupDialog(foreground, f.host) {
+		// Do not cover Photoshop's own modal/owned dialogs (Save As, Color Picker, Camera Raw, Liquify)
+		// or active top-bar / canvas context popup menus.
+		if pid == f.pid.Load() && ((foreground != f.host && isOwnedOrPopupDialog(foreground, f.host)) || isPhotoshopMenuActive(f.host)) {
 			if isTopmost(f.self) {
 				f.setZSync(hwndNotTopmost)
 			}
@@ -1302,6 +1484,23 @@ func isHungWindow(h windows.HWND) bool {
 	return r != 0
 }
 
+func isPhotoshopMenuActive(host windows.HWND) bool {
+	if host == 0 || procGetGUIThreadInfo.Find() != nil {
+		return false
+	}
+	var pid uint32
+	tid, err := windows.GetWindowThreadProcessId(host, &pid)
+	if err != nil || tid == 0 {
+		return false
+	}
+	var gti guiThreadInfo
+	gti.cbSize = uint32(unsafe.Sizeof(gti))
+	if r, _, _ := procGetGUIThreadInfo.Call(uintptr(tid), uintptr(unsafe.Pointer(&gti))); r == 0 {
+		return false
+	}
+	return gti.flags&(guiInMenuMode|guiPopupMenuMode) != 0 || gti.hwndMenuOwner != 0
+}
+
 func isOwnedOrPopupDialog(h, host windows.HWND) bool {
 	if h == 0 || h == host {
 		return false
@@ -1311,7 +1510,88 @@ func isOwnedOrPopupDialog(h, host windows.HWND) bool {
 		return true
 	}
 	style, _, _ := procGetWindowLongPtr.Call(uintptr(h), gwlStyle)
-	return style&wsPopup != 0
+	if style&wsPopup != 0 {
+		return true
+	}
+	var clsBuf [64]uint16
+	if n, err := windows.GetClassName(h, &clsBuf[0], int32(len(clsBuf))); err == nil && n > 0 {
+		cls := windows.UTF16ToString(clsBuf[:n])
+		if cls == "#32768" || cls == "PSPopup" || cls == "OWL.Popup" || cls == "OWL.Menu" {
+			return true
+		}
+	}
+	return false
+}
+
+type owlDockCollect struct {
+	host  windows.HWND
+	docks []Rect
+}
+
+var (
+	owlDockMu  sync.Mutex
+	owlDockCol *owlDockCollect
+)
+
+var owlDockEnumCallback = syscall.NewCallback(func(ch windows.HWND, _ uintptr) uintptr {
+	col := owlDockCol
+	if col == nil {
+		return 0
+	}
+	if !windows.IsWindowVisible(ch) {
+		return 1
+	}
+	parent, _, _ := procGetParent.Call(uintptr(ch))
+	if windows.HWND(parent) != col.host {
+		return 1
+	}
+	var clsBuf [32]uint16
+	n, err := windows.GetClassName(ch, &clsBuf[0], int32(len(clsBuf)))
+	if err != nil || n == 0 || windows.UTF16ToString(clsBuf[:n]) != "OWL.Dock" {
+		return 1
+	}
+	if r, ok := windowRect(ch); ok && !r.Empty() {
+		col.docks = append(col.docks, r)
+	}
+	return 1
+})
+
+func clientScreenRect(h windows.HWND) (Rect, bool) {
+	var rc Rect
+	if r, _, _ := procGetClientRect.Call(uintptr(h), uintptr(unsafe.Pointer(&rc))); r == 0 || rc.Empty() {
+		return Rect{}, false
+	}
+	tl := point32{X: rc.Left, Y: rc.Top}
+	br := point32{X: rc.Right, Y: rc.Bottom}
+	if r, _, _ := procClientToScreen.Call(uintptr(h), uintptr(unsafe.Pointer(&tl))); r == 0 {
+		return Rect{}, false
+	}
+	if r, _, _ := procClientToScreen.Call(uintptr(h), uintptr(unsafe.Pointer(&br))); r == 0 {
+		return Rect{}, false
+	}
+	return Rect{Left: tl.X, Top: tl.Y, Right: br.X, Bottom: br.Y}, true
+}
+
+// queryPhotoshopWorkspace reads Photoshop's live inner canvas bounds by subtracting its
+// visible top-level OWL.Dock rails (Options bar, Toolbar, right Layers/Properties dock).
+func queryPhotoshopWorkspace(host windows.HWND) Rect {
+	if host == 0 {
+		return Rect{}
+	}
+	client, ok := clientScreenRect(host)
+	if !ok {
+		client, _ = visibleWindowRect(host)
+	}
+	if client.Empty() {
+		return Rect{}
+	}
+	owlDockMu.Lock()
+	col := &owlDockCollect{host: host}
+	owlDockCol = col
+	procEnumChildWindows.Call(uintptr(host), owlDockEnumCallback, 0)
+	owlDockCol = nil
+	owlDockMu.Unlock()
+	return ClassifyWorkspaceFromDocks(client, col.docks)
 }
 
 func processOf(h windows.HWND) (pid uint32) {

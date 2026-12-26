@@ -12,9 +12,6 @@ import (
 )
 
 var (
-	procCreateWindowExW = user32.NewProc("CreateWindowExW")
-	procDestroyWindow   = user32.NewProc("DestroyWindow")
-	procGetClientRect   = user32.NewProc("GetClientRect")
 	procGetWindowRgnBox = user32.NewProc("GetWindowRgnBox")
 )
 

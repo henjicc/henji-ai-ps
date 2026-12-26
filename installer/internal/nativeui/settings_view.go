@@ -1742,6 +1742,13 @@ func renderGeneralTabBody(a *AppState, sc *SettingsController, snap *HostSnapsho
 			PsCheckbox(a, st.ShowPriceEstimate, a.T("checkbox_show_price_estimate"), false, func(v bool) {
 				a.RPC("settings.setShowPriceEstimate", map[string]any{"enabled": v}, nil, nil)
 			})
+			exitLbl := "随 Photoshop 退出自动关闭"
+			if a.Lang() == "en" {
+				exitLbl = "Close when Photoshop exits"
+			}
+			PsCheckbox(a, a.ExitWithPhotoshop.Get(), exitLbl, false, func(v bool) {
+				a.SetExitWithPhotoshop(v)
+			})
 		})
 
 		// 2. Canvas & Placement

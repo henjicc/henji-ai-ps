@@ -16,10 +16,13 @@ func (*Follower) IsCollapsed() bool                  { return false }
 func (*Follower) SetCustomCollapsed(bool)            {}
 func (*Follower) SetOnCollapsedChange(func(bool))    {}
 func (*Follower) SetCollapsed(bool, int) bool        { return false }
-func (*Follower) BeginBallDrag()                     {}
-func (*Follower) UpdateBallDrag()                    {}
-func (*Follower) EndBallDrag()                       {}
-func (*Follower) NotifyMoveSizeEnd()                 {}
+func (*Follower) BeginBallDrag()                       {}
+func (*Follower) UpdateBallDrag()                      {}
+func (*Follower) EndBallDrag()                         {}
+func (*Follower) NotifyMoveSizeEnd()                   {}
+func (*Follower) SelfThreadID() uint32                 { return 0 }
+func (*Follower) SelfHWND() uintptr                    { return 0 }
+func (*Follower) SetActivationHooks(func(), func(uint32)) {}
 func (*Follower) Restore(WindowState)                {}
 func (*Follower) Present()                           {}
 func (*Follower) FocusHost()                         {}

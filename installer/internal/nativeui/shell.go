@@ -252,7 +252,10 @@ func MountShell(a *AppState, views ShellViews) {
 				Bg:           p.BallBg,
 			}
 		}
-		return EvalMorphFrame(stageW, stageH, a.AnchorLeft.Get(), morphAnim.Get(), p)
+		dockEdge := a.BridgeStatus.Get().DockEdge
+		docked := dockEdge != ""
+		anchorLeft := a.AnchorLeft.Get() || dockEdge == "left"
+		return EvalMorphFrameMode(stageW, stageH, anchorLeft, docked, morphAnim.Get(), p)
 	})
 
 	ui.Effect(func() {
@@ -303,7 +306,9 @@ func MountShell(a *AppState, views ShellViews) {
 
 		// 3. Frameless invisible resize handles (only when fully expanded)
 		ui.Show(func() bool { return !ballWindowTight.Get() && !a.Collapsed.Get() && a.Win != nil }, func() {
-			renderWindowResizeHandles(a, frameMemo.Get())
+			ui.Dynamic(func() {
+				renderWindowResizeHandles(a, frameMemo.Get(), a.BridgeStatus.Get().DockEdge)
+			})
 		})
 	})
 }
@@ -760,14 +765,18 @@ func renderTabBar(a *AppState) {
 	})
 }
 
-func renderWindowResizeHandles(a *AppState, frame MorphFrame) {
+func renderWindowResizeHandles(a *AppState, frame MorphFrame, dockEdge string) {
 	win := a.Win
 	if win == nil {
 		return
 	}
 	const edge = float32(6)
-	const minW = 300 + int(2*FloatingMargin)
-	const minH = 460 + int(2*FloatingMargin)
+	minW := 300 + int(2*FloatingMargin)
+	minH := 460 + int(2*FloatingMargin)
+	if dockEdge != "" {
+		minW = 300
+		minH = 460
+	}
 
 	type handleSpec struct {
 		key    string
@@ -776,12 +785,26 @@ func renderWindowResizeHandles(a *AppState, frame MorphFrame) {
 		dx, dy int // -1 left/top, 0 none, +1 right/bottom
 		cursor s.CursorShape
 	}
-	specs := []handleSpec{
-		{"rz-r", frame.X + frame.W - 2, frame.Y + edge, edge, frame.H - 2*edge, 1, 0, s.CursorResizeEW},
-		{"rz-l", frame.X - edge + 2, frame.Y + edge, edge, frame.H - 2*edge, -1, 0, s.CursorResizeEW},
-		{"rz-b", frame.X + edge, frame.Y + frame.H - 2, frame.W - 2*edge, edge, 0, 1, s.CursorResizeNS},
-		{"rz-br", frame.X + frame.W - 4, frame.Y + frame.H - 4, edge + 4, edge + 4, 1, 1, s.CursorResizeNWSE},
-		{"rz-bl", frame.X - edge + 2, frame.Y + frame.H - 4, edge + 4, edge + 4, -1, 1, s.CursorResizeNESW},
+	var specs []handleSpec
+	switch dockEdge {
+	case "right":
+		// Flush docked beside PS right Layers dock: expose full-height inner left border drag-to-resize.
+		specs = []handleSpec{
+			{"rz-l", frame.X, frame.Y, edge, frame.H, -1, 0, s.CursorResizeEW},
+		}
+	case "left":
+		// Flush docked beside PS left Toolbar: expose full-height inner right border drag-to-resize.
+		specs = []handleSpec{
+			{"rz-r", frame.X + frame.W - edge, frame.Y, edge, frame.H, 1, 0, s.CursorResizeEW},
+		}
+	default:
+		specs = []handleSpec{
+			{"rz-r", frame.X + frame.W - 2, frame.Y + edge, edge, frame.H - 2*edge, 1, 0, s.CursorResizeEW},
+			{"rz-l", frame.X - edge + 2, frame.Y + edge, edge, frame.H - 2*edge, -1, 0, s.CursorResizeEW},
+			{"rz-b", frame.X + edge, frame.Y + frame.H - 2, frame.W - 2*edge, edge, 0, 1, s.CursorResizeNS},
+			{"rz-br", frame.X + frame.W - 4, frame.Y + frame.H - 4, edge + 4, edge + 4, 1, 1, s.CursorResizeNWSE},
+			{"rz-bl", frame.X - edge + 2, frame.Y + frame.H - 4, edge + 4, edge + 4, -1, 1, s.CursorResizeNESW},
+		}
 	}
 
 	for _, sp := range specs {

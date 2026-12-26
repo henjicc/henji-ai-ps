@@ -81,3 +81,62 @@ func TestMultiMonitorMixedDPIFullscreenAndRestore(t *testing.T) {
 		t.Fatalf("restored off-screen origin (%d,%d) not clamped into %+v", rx, ry, primaryWork)
 	}
 }
+
+func TestWorkspaceDockingAvoidsPhotoshopDocksAndShowsPreview(t *testing.T) {
+	// Realistic maximized 2560x1400 Photoshop layout:
+	//   Top Options Bar:   (0, 24) .. (2560, 61)
+	//   Left Toolbar:      (0, 60) .. (73, 1400)
+	//   Right Layers Dock: (2112, 60) .. (2560, 1400)
+	client := Rect{0, 24, 2560, 1400}
+	docks := []Rect{
+		{0, 24, 2560, 61},
+		{0, 60, 73, 1400},
+		{2112, 60, 2560, 1400},
+	}
+	ws := ClassifyWorkspaceFromDocks(client, docks)
+	wantWS := Rect{73, 61, 2112, 1400}
+	if ws != wantWS {
+		t.Fatalf("ClassifyWorkspaceFromDocks = %+v, want %+v", ws, wantWS)
+	}
+
+	host := Rect{0, 0, 2560, 1400}
+	mon := Rect{0, 0, 2560, 1440}
+	work := Rect{0, 0, 2560, 1400}
+
+	// Dragging panel near the left border of Layers dock snaps flush beside it (not over Layers!).
+	draggedNearLayers := Rect{1760, 120, 2120, 800}
+	att := AttachWorkspace(draggedNearLayers, host, ws, 44)
+	if att.edge != EdgeRight || !att.inside {
+		t.Fatalf("expected inner right workspace attach, got %+v", att)
+	}
+	dockedRect, stretched := ResolveWorkspaceDockedRect(att, 360, 680, host, ws, mon, work, []Rect{work})
+	if !stretched {
+		t.Fatalf("expected workspace dock to stretch full height")
+	}
+	wantDocked := Rect{2112 - 360, 61, 2112, 1400}
+	if dockedRect != wantDocked {
+		t.Fatalf("ResolveWorkspaceDockedRect = %+v, want %+v (must not overlap Layers at x>=2112)", dockedRect, wantDocked)
+	}
+
+	// Blue magnetic snap preview bar sits flush on the Layers seam (x=2109..2112, y=61..1400).
+	line, hit := SnapPreviewLine(draggedNearLayers, host, ws, 44)
+	if !hit || line.Right != 2112 || line.Top != 61 || line.Bottom != 1400 {
+		t.Fatalf("SnapPreviewLine = (%+v, %v), want seam at x=2112 y=61..1400", line, hit)
+	}
+
+	// Dragging near left Toolbar snaps flush beside Toolbar (x=73..433, y=61..1400).
+	draggedNearTools := Rect{80, 120, 440, 800}
+	attL := AttachWorkspace(draggedNearTools, host, ws, 44)
+	if attL.edge != EdgeLeft || !attL.inside {
+		t.Fatalf("expected inner left workspace attach, got %+v", attL)
+	}
+	leftRect, stretchedL := ResolveWorkspaceDockedRect(attL, 360, 680, host, ws, mon, work, []Rect{work})
+	if !stretchedL || leftRect != (Rect{73, 61, 73 + 360, 1400}) {
+		t.Fatalf("left workspace docked rect = (%+v, %v)", leftRect, stretchedL)
+	}
+
+	// Dragging in the middle of the canvas does NOT snap and shows NO preview bar.
+	if _, hitMid := SnapPreviewLine(Rect{900, 200, 1260, 880}, host, ws, 44); hitMid {
+		t.Fatalf("expected no snap preview in middle of canvas")
+	}
+}

@@ -102,8 +102,9 @@ type AppState struct {
 	TaskSummary   *ui.Signal[TaskBadgeSummary]
 
 	// Shell & morph state
-	Collapsed  *ui.Signal[bool]
-	AnchorLeft *ui.Signal[bool]
+	Collapsed         *ui.Signal[bool]
+	AnchorLeft        *ui.Signal[bool]
+	ExitWithPhotoshop *ui.Signal[bool]
 
 	collapseMu      sync.RWMutex
 	collapseHandler func(bool)
@@ -144,6 +145,10 @@ func NewAppState(rt *jsruntime.Runtime, host *companion.HostService, win *mygo.W
 		histDir = host.HistoryDir()
 	}
 
+	exitWithPS := false
+	if host != nil {
+		exitWithPS = host.ExitWithPhotoshop()
+	}
 	st := &AppState{
 		RT:       rt,
 		Host:     host,
@@ -183,6 +188,7 @@ func NewAppState(rt *jsruntime.Runtime, host *companion.HostService, win *mygo.W
 		TaskSummary:              ui.NewSignalFunc(TaskBadgeSummary{}, nil),
 		Collapsed:                ui.NewSignal(false),
 		AnchorLeft:               ui.NewSignal(false),
+		ExitWithPhotoshop:        ui.NewSignal(exitWithPS),
 		Toasts:                   ui.NewSignalFunc[[]ToastEntry](nil, nil),
 		catalog:                  map[string]map[string]string{},
 		pendingKeys:              map[string]bool{},
@@ -233,6 +239,43 @@ func (a *AppState) ExpandFromBall() {
 			a.Collapsed.Set(false)
 		}
 	})
+}
+
+// CollapseToBall collapses the full panel into the compact floating ball on the UI thread.
+func (a *AppState) CollapseToBall() {
+	a.PostUI(func() {
+		a.collapseMu.RLock()
+		fn := a.collapseHandler
+		a.collapseMu.RUnlock()
+		if fn != nil {
+			fn(true)
+		} else {
+			a.Collapsed.Set(true)
+		}
+	})
+}
+
+// ToggleCollapse toggles between expanded panel and compact floating ball (used by PS menu command).
+func (a *AppState) ToggleCollapse() {
+	a.PostUI(func() {
+		next := !a.Collapsed.Peek()
+		a.collapseMu.RLock()
+		fn := a.collapseHandler
+		a.collapseMu.RUnlock()
+		if fn != nil {
+			fn(next)
+		} else {
+			a.Collapsed.Set(next)
+		}
+	})
+}
+
+// SetExitWithPhotoshop updates and persists the optional auto-close with Photoshop preference.
+func (a *AppState) SetExitWithPhotoshop(enabled bool) {
+	a.ExitWithPhotoshop.Set(enabled)
+	if a.Host != nil {
+		a.Host.SetExitWithPhotoshop(enabled)
+	}
 }
 
 // PostUI schedules fn onto MyGo's UI thread when attached (or runs inline in headless tests).

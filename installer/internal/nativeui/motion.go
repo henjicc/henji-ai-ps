@@ -367,11 +367,24 @@ func lerp32(a, b, t float32) float32 {
 // EvalMorphFrame computes the interpolated card rect, corner radius, crossfade
 // opacities, and background color inside a transparent stage of size (stageW, stageH).
 func EvalMorphFrame(stageW, stageH float32, anchorLeft bool, t float32, p PSPalette) MorphFrame {
-	u := clamp01(t)
-	panelW := max(BallDiameter, stageW-2*FloatingMargin)
-	panelH := max(BallDiameter, stageH-2*FloatingMargin)
+	return EvalMorphFrameMode(stageW, stageH, anchorLeft, false, t, p)
+}
 
-	ballX := FloatingMargin + panelW - BallDiameter
+// EvalMorphFrameMode extends EvalMorphFrame with docked flush-panel chrome:
+// when docked is true and expanded (t -> 1), the outer shadow gutter and corner radius
+// collapse smoothly to 0 so the panel sits flush against Photoshop's Layers/Toolbar seam.
+func EvalMorphFrameMode(stageW, stageH float32, anchorLeft, docked bool, t float32, p PSPalette) MorphFrame {
+	u := clamp01(t)
+	margin := FloatingMargin
+	targetRadius := PanelRadius
+	if docked {
+		margin = 0
+		targetRadius = 0
+	}
+	panelW := max(BallDiameter, stageW-2*margin)
+	panelH := max(BallDiameter, stageH-2*margin)
+
+	ballX := FloatingMargin + max(BallDiameter, stageW-2*FloatingMargin) - BallDiameter
 	if anchorLeft {
 		ballX = FloatingMargin
 	}
@@ -379,9 +392,9 @@ func EvalMorphFrame(stageW, stageH float32, anchorLeft bool, t float32, p PSPale
 
 	w := lerp32(BallDiameter, panelW, u)
 	h := lerp32(BallDiameter, panelH, u)
-	x := lerp32(ballX, FloatingMargin, u)
-	y := lerp32(ballY, FloatingMargin, u)
-	radius := lerp32(BallRadius, PanelRadius, u)
+	x := lerp32(ballX, margin, u)
+	y := lerp32(ballY, margin, u)
+	radius := lerp32(BallRadius, targetRadius, u)
 
 	// Crossfade panel contents in during upper half, brand ball in lower half
 	// so neither ever looks crushed inside a tiny circle.

@@ -51,6 +51,7 @@ func DockEdgeName(e Edge) string {
 type WindowState struct {
 	Width       int   `json:"width,omitempty"`
 	Height      int   `json:"height,omitempty"`
+	FloatHeight int   `json:"floatHeight,omitempty"`
 	X           int32 `json:"x,omitempty"`
 	Y           int32 `json:"y,omitempty"`
 	HasPos      bool  `json:"hasPos,omitempty"`
@@ -98,6 +99,181 @@ type offset struct {
 
 func attach(win, host Rect) offset {
 	return attachWithThreshold(win, host, baseSnapDistance)
+}
+
+// AttachWorkspace checks magnetic snap targets against BOTH Photoshop's inner OWL workspace
+// (flush beside the right Layers/Properties dock or left Toolbar without overlapping them)
+// and Photoshop's outer left/right window edges (when floating outside PS).
+func AttachWorkspace(win, host, workspace Rect, threshold int32) offset {
+	if workspace.Empty() {
+		return attachWithThreshold(win, host, threshold)
+	}
+	if win.Bottom <= host.Top || win.Top >= host.Bottom {
+		return offset{}
+	}
+	near := func(a, b int32) bool { d := a - b; return d > -threshold && d < threshold }
+	winW := win.Width()
+
+	// 1. Prefer inner workspace seams (right next to PS Layers dock or left Toolbar)
+	// so dragging toward the Layers dock snaps cleanly beside it without covering it.
+	if near(win.Right, workspace.Right) {
+		return offset{edge: EdgeRight, inside: true, dx: -winW, dy: 0}
+	}
+	if near(win.Left, workspace.Left) {
+		return offset{edge: EdgeLeft, inside: true, dx: 0, dy: 0}
+	}
+
+	// 2. Outer edges of Photoshop (e.g. non-maximized PS or multi-monitor side-by-side).
+	if near(win.Left, host.Right) {
+		return attachWithThreshold(win, host, threshold)
+	}
+	if near(win.Right, host.Left) {
+		return attachWithThreshold(win, host, threshold)
+	}
+
+	// 3. Fallback when dragging all the way to the outer host edge inside PS (no dock or dock collapsed).
+	if near(win.Right, host.Right) {
+		return offset{edge: EdgeRight, inside: true, dx: -winW, dy: 0}
+	}
+	if near(win.Left, host.Left) {
+		return offset{edge: EdgeLeft, inside: true, dx: 0, dy: 0}
+	}
+	return offset{}
+}
+
+// ResolveWorkspaceDockedRect computes the exact screen rectangle for a docked companion window.
+// When docked inside Photoshop's workspace (inside == true), the panel stretches cleanly from
+// workspace.Top (below Options Bar) to workspace.Bottom right beside PS's Layers dock or Toolbar
+// with zero overlap; when docked outside, it follows Photoshop's outer edge at its floating height.
+func ResolveWorkspaceDockedRect(o offset, winW, winH int32, host, workspace, hostMonitor, hostWork Rect, allWorks []Rect) (Rect, bool) {
+	if o.edge == EdgeNone {
+		return Rect{}, false
+	}
+	if workspace.Empty() {
+		workspace = host
+	}
+	if o.inside {
+		ws := workspace
+		if !hostWork.Empty() {
+			// Clamp workspace vertically within monitor work area (never under Windows taskbar).
+			if ws.Top < hostWork.Top {
+				ws.Top = hostWork.Top
+			}
+			if ws.Bottom > hostWork.Bottom {
+				ws.Bottom = hostWork.Bottom
+			}
+		}
+		h := ws.Height()
+		if h < 360 {
+			h = winH
+		}
+		var x int32
+		if o.edge == EdgeRight {
+			x = ws.Right - winW
+			if x < ws.Left {
+				x = ws.Left
+			}
+		} else {
+			x = ws.Left
+		}
+		y := ws.Top
+		if !hostWork.Empty() {
+			x, y = ClampToWorkArea(x, y, winW, h, hostWork)
+		}
+		return Rect{Left: x, Top: y, Right: x + winW, Bottom: y + h}, true
+	}
+
+	// Outside dock: if Photoshop fills the monitor and no neighbor monitor holds the outside slot,
+	// gracefully dock inside beside Layers/Toolbar instead of overlapping Photoshop's right dock.
+	x, y := o.position(host)
+	cand := Rect{Left: x, Top: y, Right: x + winW, Bottom: y + winH}
+	outsideFits := !IsFullscreen(host, hostMonitor) &&
+		((len(allWorks) > 0 && visibleFraction(cand, allWorks) >= 0.85) || (!hostWork.Empty() && cand.Left >= hostWork.Left && cand.Right <= hostWork.Right))
+	if !outsideFits {
+		inner := o
+		inner.inside = true
+		return ResolveWorkspaceDockedRect(inner, winW, winH, host, workspace, hostMonitor, hostWork, allWorks)
+	}
+	rx, ry := resolveAlignedPosition(o, winW, winH, host, hostMonitor, hostWork, allWorks)
+	return Rect{Left: rx, Top: ry, Right: rx + winW, Bottom: ry + winH}, false
+}
+
+// SnapPreviewLine returns the 3px vertical Photoshop-blue guide bar rectangle when a dragged
+// window is hovering inside a magnetic dock snap zone.
+func SnapPreviewLine(win, host, workspace Rect, threshold int32) (Rect, bool) {
+	o := AttachWorkspace(win, host, workspace, threshold)
+	if o.edge == EdgeNone {
+		return Rect{}, false
+	}
+	if workspace.Empty() {
+		workspace = host
+	}
+	top := workspace.Top
+	bot := workspace.Bottom
+	if bot <= top {
+		top, bot = host.Top, host.Bottom
+	}
+	const barW = int32(3)
+	var x int32
+	switch {
+	case o.edge == EdgeRight && o.inside:
+		x = workspace.Right - barW
+	case o.edge == EdgeLeft && o.inside:
+		x = workspace.Left
+	case o.edge == EdgeRight && !o.inside:
+		x = host.Right
+	default: // EdgeLeft && !inside
+		x = host.Left - barW
+	}
+	return Rect{Left: x, Top: top, Right: x + barW, Bottom: bot}, true
+}
+
+// ClassifyWorkspaceFromDocks computes Photoshop's inner canvas rectangle from its client area
+// and direct visible OWL.Dock child rectangles (avoiding Options bar, Toolbar, and Layers dock).
+func ClassifyWorkspaceFromDocks(client Rect, docks []Rect) Rect {
+	if client.Empty() {
+		return client
+	}
+	ws := client
+	cw, ch := client.Width(), client.Height()
+	for _, r := range docks {
+		if r.Empty() || !r.Intersects(client) {
+			continue
+		}
+		rw, rh := r.Width(), r.Height()
+		// Top horizontal bar (Options / Control bar)
+		if rw > cw*60/100 && r.Top <= client.Top+80 && rh < ch/3 {
+			if r.Bottom > ws.Top {
+				ws.Top = r.Bottom
+			}
+			continue
+		}
+		// Bottom horizontal dock (Timeline / Status dock)
+		if rw > cw*60/100 && r.Bottom >= client.Bottom-80 && rh < ch/2 {
+			if r.Top < ws.Bottom {
+				ws.Bottom = r.Top
+			}
+			continue
+		}
+		// Left vertical dock (Toolbar / left panel column)
+		if rh > ch*40/100 && r.Left <= client.Left+80 && rw < cw/2 {
+			if r.Right > ws.Left {
+				ws.Left = r.Right
+			}
+			continue
+		}
+		// Right vertical dock (Layers / Properties / Swatches panel columns)
+		if rh > ch*40/100 && r.Right >= client.Right-80 && rw < cw/2 {
+			if r.Left < ws.Right {
+				ws.Right = r.Left
+			}
+			continue
+		}
+	}
+	if ws.Width() < 200 || ws.Height() < 200 {
+		return client
+	}
+	return ws
 }
 
 func attachWithThreshold(win, host Rect, threshold int32) offset {

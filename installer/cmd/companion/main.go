@@ -163,6 +163,21 @@ func main() {
 				win.ShowInactive()
 				follower.Present()
 			}
+			onMenuToggle := func() {
+				if appState.Collapsed.Peek() {
+					present()
+					return
+				}
+				appState.ToggleCollapse()
+			}
+			hostSvc.SetOnPhotoshopExit(func() {
+				shutdown()
+				appState.PostUI(func() {
+					if win != nil && !win.IsDestroyed() {
+						win.Close()
+					}
+				})
+			})
 			watchInstanceWake(present)
 
 			win.OnClosed(func() {
@@ -171,7 +186,7 @@ func main() {
 			})
 
 			// Start Photoshop bridge loop immediately in parallel with JS runtime boot.
-			go hostSvc.RunBridgeLoop(follower, present)
+			go hostSvc.RunBridgeLoop(follower, onMenuToggle)
 
 			// Boot in-process QuickJS-NG headless TS host (~74ms warm bytecode).
 			go func() {

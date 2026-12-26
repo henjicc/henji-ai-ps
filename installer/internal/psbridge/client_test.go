@@ -43,12 +43,15 @@ func serve(t *testing.T, protocol int, version string, handle func(script string
 				}
 				_ = writeFrame(conn, frameHello, 0, hello)
 				for {
-					_, id, script, err := readFrame(conn)
+					kind, id, script, err := readFrame(conn)
 					if err != nil || string(script) == "hangup" {
 						return
 					}
-					kind, text := handle(string(script))
-					_ = writeFrame(conn, kind, id, []byte(text))
+					if kind == frameControl {
+						continue
+					}
+					rkind, text := handle(string(script))
+					_ = writeFrame(conn, rkind, id, []byte(text))
 				}
 			}()
 		}
@@ -176,6 +179,18 @@ func TestRealPluginInFakeHost(t *testing.T) {
 	if c.BridgeVersion != PinnedManifest().Version {
 		t.Errorf("BridgeVersion = %q, want %q", c.BridgeVersion, PinnedManifest().Version)
 	}
+	if !c.SupportsActivationShield() {
+		t.Errorf("expected real v%s bridge to support activation shield", c.BridgeVersion)
+	}
+	if err := c.RegisterCompanion(uint32(os.Getpid()), 1234, 0x1000); err != nil {
+		t.Errorf("RegisterCompanion failed: %v", err)
+	}
+	if err := c.ArmActivationShield(); err != nil {
+		t.Errorf("ArmActivationShield failed: %v", err)
+	}
+	if err := c.ReleaseActivationShield(5678); err != nil {
+		t.Errorf("ReleaseActivationShield failed: %v", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var wg sync.WaitGroup
@@ -229,5 +244,46 @@ doneDrain:
 	}
 	if _, err := os.Lstat(path); !os.IsNotExist(err) {
 		t.Errorf("socket left behind: %v", err)
+	}
+}
+
+func TestActivationShieldControlFramesAndCompat(t *testing.T) {
+	// Bridge 0.4.0 does not support activation shield -> safe no-op.
+	oldDir := serve(t, protocolVersion, "0.4.0", func(s string) (byte, string) { return frameResult, s })
+	oldClient, err := Discover(oldDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer oldClient.Close()
+	if oldClient.SupportsActivationShield() {
+		t.Fatal("0.4.0 should not report SupportsActivationShield")
+	}
+	if err := oldClient.RegisterCompanion(1, 2, 3); err != nil {
+		t.Fatalf("old bridge RegisterCompanion should no-op cleanly, got %v", err)
+	}
+
+	// Bridge 0.5.0 supports activation shield -> sends frameControl without blocking Eval.
+	newDir := serve(t, protocolVersion, "0.5.0", func(s string) (byte, string) { return frameResult, s })
+	newClient, err := Discover(newDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer newClient.Close()
+	if !newClient.SupportsActivationShield() {
+		t.Fatal("0.5.0 must report SupportsActivationShield")
+	}
+	if err := newClient.RegisterCompanion(100, 200, 300); err != nil {
+		t.Fatalf("RegisterCompanion failed: %v", err)
+	}
+	if err := newClient.ArmActivationShield(); err != nil {
+		t.Fatalf("ArmActivationShield failed: %v", err)
+	}
+	if err := newClient.ReleaseActivationShield(999); err != nil {
+		t.Fatalf("ReleaseActivationShield failed: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if got, err := newClient.Eval(ctx, "ok"); err != nil || got != "ok" {
+		t.Fatalf("Eval after control frames = (%q, %v), want (ok, nil)", got, err)
 	}
 }

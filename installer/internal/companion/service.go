@@ -278,6 +278,7 @@ type HostService struct {
 	host        *psbridge.Host
 	win         *mygo.Window
 	follower    *follow.Follower
+	onPsExit    func()
 	dockEdge    string
 	collapsed   bool
 	status      BridgeStatus
@@ -415,6 +416,31 @@ func (s *HostService) AttachFollower(f *follow.Follower) {
 	s.psMu.Lock()
 	s.follower = f
 	s.psMu.Unlock()
+}
+
+// SetOnPhotoshopExit registers a callback fired when a previously connected Photoshop
+// exits and the user enabled "Close when Photoshop exits".
+func (s *HostService) SetOnPhotoshopExit(fn func()) {
+	s.psMu.Lock()
+	s.onPsExit = fn
+	s.psMu.Unlock()
+}
+
+// ExitWithPhotoshop reports whether the companion should close automatically when Photoshop exits.
+func (s *HostService) ExitWithPhotoshop() bool {
+	s.prefsMu.Lock()
+	v := s.prefs["companion.exitWithPhotoshop"]
+	s.prefsMu.Unlock()
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// SetExitWithPhotoshop persists the "Close when Photoshop exits" preference.
+func (s *HostService) SetExitWithPhotoshop(enabled bool) {
+	val := "0"
+	if enabled {
+		val = "1"
+	}
+	_ = s.PrefSet("companion.exitWithPhotoshop", val)
 }
 
 // FocusPhotoshop returns keyboard focus to Photoshop's main window when connected.
@@ -1963,6 +1989,7 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 	if err != nil {
 		return
 	}
+	everConnected := false
 	for {
 		select {
 		case <-s.stopCh:
@@ -2009,14 +2036,26 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			}
 			continue
 		}
+		everConnected = true
 		s.psMu.Lock()
 		s.host = host
 		s.psMu.Unlock()
 		if follower != nil {
 			follower.SetTarget(client.PID)
+			if client.SupportsActivationShield() {
+				_ = client.RegisterCompanion(uint32(os.Getpid()), follower.SelfThreadID(), follower.SelfHWND())
+				cRef := client
+				follower.SetActivationHooks(
+					func() { _ = cRef.ArmActivationShield() },
+					func(fgTid uint32) { _ = cRef.ReleaseActivationShield(fgTid) },
+				)
+			} else {
+				follower.SetActivationHooks(nil, nil)
+			}
 		}
 		displaced := s.watchHost(host, onOpen)
 		if follower != nil {
+			follower.SetActivationHooks(nil, nil)
 			follower.SetTarget(0)
 		}
 		s.psMu.Lock()
@@ -2025,6 +2064,7 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 		}
 		s.lastState = nil
 		s.stateSeq++
+		onExit := s.onPsExit
 		s.psMu.Unlock()
 		if displaced {
 			// Another client took over the bridge socket (e.g. another companion or live test).
@@ -2042,6 +2082,20 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			continue
 		}
 		s.publishStatus(BridgeStatus{})
+		if everConnected && s.ExitWithPhotoshop() && onExit != nil {
+			// Brief grace period in case another Photoshop instance is already open.
+			select {
+			case <-time.After(1200 * time.Millisecond):
+			case <-s.stopCh:
+				return
+			}
+			if nextClient, derr := psbridge.Discover(dir); derr == nil {
+				nextClient.Close()
+				continue
+			}
+			onExit()
+			return
+		}
 		select {
 		case <-time.After(reconnectWait):
 		case <-s.reconnectCh:
