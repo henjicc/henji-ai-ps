@@ -2119,7 +2119,7 @@ func renderModelControls(
 		}
 	}
 
-	if !uiState.ShowQualitySelect {
+	if !uiState.ShowQualitySelect && renderRatioField != nil {
 		renderRatioField()
 	}
 }

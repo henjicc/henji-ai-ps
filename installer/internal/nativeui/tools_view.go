@@ -432,7 +432,7 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 func renderToolShell(a *AppState, selector func(), body func(), miniDock func(), footer func()) {
 	c := ui.Current()
 	reduce := c != nil && c.Preferences().ReduceMotion
-	p := a.Palette()
+	p := a.PalettePeek()
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		bodyScroll := ui.ScrollView().Style(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
@@ -712,7 +712,7 @@ func outpaintCropFlags(snap *HostSnapshot, canvas *OutpaintCanvasContext) (hasCr
 func renderOutpaintTool(a *AppState, tc *ToolsController, active bool, selector, miniDock func()) {
 	c := ui.Current()
 	reduce := c != nil && c.Preferences().ReduceMotion
-	p := a.Palette()
+	p := a.PalettePeek()
 
 	applyState := func(data *OutpaintStateResult) {
 		if data == nil {

@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -82,10 +83,15 @@ func main() {
 	}
 	defer hostSvc.Cleanup()
 
-	logger, logErr := applog.Init(filepath.Join(hostSvc.ConfigDir(), "logs"))
+	logDir := filepath.Join(hostSvc.ConfigDir(), "logs")
+	logger, logErr := applog.Init(logDir)
 	if logErr == nil {
 		defer logger.Close()
 		applog.Info("boot", "companion started pid=%d log=%s", os.Getpid(), logger.Path())
+	}
+	if crashFile, cerr := os.OpenFile(filepath.Join(logDir, "crash.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); cerr == nil {
+		_ = debug.SetCrashOutput(crashFile, debug.CrashOptions{})
+		defer crashFile.Close()
 	}
 
 	gutter := int(2 * nativeui.FloatingMargin)
