@@ -1921,7 +1921,7 @@ func renderModelControls(
 		for _, q := range uiState.QualityOptions {
 			qOpts = append(qOpts, SelectOption{Value: q, Label: a.T("option_quality_" + q)})
 		}
-		ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		renderQualityCol := func() {
 			ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
 				ui.Text(a.T("label_quality")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 				PsSelect(a, SelectOptions{
@@ -1932,8 +1932,15 @@ func renderModelControls(
 					},
 				})
 			})
-			ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(renderRatioField)
-		})
+		}
+		if renderRatioField != nil {
+			ui.Row().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				renderQualityCol()
+				ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(renderRatioField)
+			})
+		} else {
+			ui.Row().Style(s.Width(s.Fill)).Children(renderQualityCol)
+		}
 	}
 
 	// Resolution tier segmented buttons (always primary when supported)

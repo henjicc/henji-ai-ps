@@ -44,7 +44,10 @@ import {
   renderSourceToReferenceFrame,
 } from "../../../core/media/in-memory-frame";
 import {
+  applyOpticalFlowAndSpatialHarmonizationMapped,
   fitPhotometricModel,
+  fitSpatialColorField,
+  prepareSmoothedFrame,
   registerImages,
   registrationPlacement,
   resizeRegistrationFrameToMaxEdge,
@@ -54,7 +57,13 @@ import {
   type RegistrationFrame,
   type RegistrationResult,
   type SimilarityTransform,
+  type SpatialColorField,
 } from "../../../core/registration";
+import {
+  buildSourceToFieldAffine,
+  isRgbDocumentMode,
+  warpFrameByGlobalTransform,
+} from "../../task-center/pre-placement-pipeline";
 import {
   providerConcurrencyScheduler,
   type AsyncMutex,
@@ -1116,15 +1125,19 @@ async function placeOutpaintStripResult(options: {
   let registrationResult: RegistrationResult | null = null;
   let safeRegistrationTransform: SimilarityTransform | null = null;
   let photometricModel: PhotometricModel | null = null;
+  let spatialField: SpatialColorField | null = null;
   let modalExecutionContext: unknown;
   let needsModalCaptureFallback = false;
   let fallbackMediaSize: { width: number; height: number } | null = null;
   const requiredCoverageRegion = computeRequiredCoverageRegion(docRegion, job);
+  const OUTPAINT_SPATIAL_MAX_EDGE = 512;
+  const OUTPAINT_MAX_PREBAKE_PIXELS = 16_000_000;
 
   const runAlignmentAndColorOnMovingFrame = (
     movingFrame: RegistrationFrame,
     placedRect: CoverageRect,
     source: "pre_modal" | "modal_capture_fallback",
+    allowSpatialPreBake = false,
   ) => {
     // Strictly Layer 1 Global Registration on validMask only:
     // 4x4 Bezier Warp, dense optical flow, change-aware refinement, and
@@ -1163,9 +1176,11 @@ async function placeOutpaintStripResult(options: {
           coverageGuardStatus = guarded.reason;
         }
       }
-      const placementMetrics = registrationResult.transform
+      const appliedTransform =
+        safeRegistrationTransform ?? registrationResult.transform;
+      const placementMetrics = appliedTransform
         ? registrationPlacement(
-            registrationResult.transform,
+            appliedTransform,
             registrationReference,
             docPlacementRegion,
           )
@@ -1194,12 +1209,13 @@ async function placeOutpaintStripResult(options: {
       });
     }
 
-    // Strictly Stage 1+2 Global Photometric (Curves + optional 3x3 Channel
-    // Mixer) fitted purely on validMask; no spatial color field extrapolation.
+    // Seam-focused Stage 1+2 Global Photometric (Curves + optional 3x3 Channel
+    // Mixer) + Stage 3a Outpaint-Safe Spatial Harmonization (with screened
+    // outward decay to 0 so seam drift is eliminated without far-field distortion).
     if (colorCorrectionEnabled) {
       const alignedTransform =
         safeRegistrationTransform && registrationResult?.success
-          ? registrationResult.transform
+          ? safeRegistrationTransform
           : IDENTITY_TRANSFORM;
       photometricModel = fitPhotometricModel(
         registrationReference,
@@ -1212,9 +1228,61 @@ async function placeOutpaintStripResult(options: {
         source,
         accepted: Boolean(photometricModel?.accepted),
         kind: photometricModel?.kind,
+        hasColorMatrix: Boolean(photometricModel?.colorMatrix),
+        ...(photometricModel
+          ? {
+              baselineRmse: Number(photometricModel.baselineRmse.toFixed(2)),
+              rmse: Number(photometricModel.rmse.toFixed(2)),
+              ...(typeof photometricModel.seamRmse === "number"
+                ? { seamRmse: Number(photometricModel.seamRmse.toFixed(2)) }
+                : {}),
+            }
+          : {}),
         validationSamples: photometricModel?.validationSamples,
         reason: photometricModel?.rejectionReason,
       });
+
+      spatialField = null;
+      if (allowSpatialPreBake) {
+        const alignedMoving =
+          alignedTransform === IDENTITY_TRANSFORM
+            ? movingFrame
+            : warpFrameByGlobalTransform(movingFrame, alignedTransform);
+        const colorRef = resizeRegistrationFrameToMaxEdge(
+          registrationReference,
+          OUTPAINT_SPATIAL_MAX_EDGE,
+        );
+        const colorMov = resizeRegistrationFrameToMaxEdge(
+          alignedMoving,
+          OUTPAINT_SPATIAL_MAX_EDGE,
+        );
+        const prepared = {
+          refPrepared: prepareSmoothedFrame(colorRef),
+          movPrepared: prepareSmoothedFrame(colorMov),
+        };
+        spatialField = fitSpatialColorField(
+          colorRef,
+          colorMov,
+          photometricModel,
+          prepared,
+          { mode: "outpaint" },
+        );
+        recordDiagnostic("color", "outpaint_spatial", {
+          jobId: job.id,
+          source,
+          accepted: Boolean(spatialField?.accepted),
+          ...(spatialField
+            ? {
+                baselineSeamRmse: Number(
+                  spatialField.baselineSeamRmse.toFixed(2),
+                ),
+                seamRmse: Number(spatialField.seamRmse.toFixed(2)),
+                maxAbsDelta: Number(spatialField.maxAbsDelta.toFixed(2)),
+              }
+            : {}),
+          reason: spatialField?.rejectionReason,
+        });
+      }
     }
   };
 
@@ -1373,12 +1441,191 @@ async function placeOutpaintStripResult(options: {
         // Outpaint writes its own inward-feathered mask; no selection needs clearing.
         ctx.markSelectionCleared();
       },
-      prepareBeforeModal: async ({ bytes, media, documentBounds }) => {
+      prepareBeforeModal: async ({
+        bytes,
+        media,
+        documentMode,
+        documentBounds,
+      }) => {
         if (isCancelled()) throw new Error("Cancelled");
         if (!autoAlignmentEnabled && !colorCorrectionEnabled) return;
         if (media.isVector || !documentBounds) return;
         if (media.width && media.height) {
           fallbackMediaSize = { width: media.width, height: media.height };
+        }
+
+        // Fast path: execute Layer 1 alignment, cover guard, seam-focused global
+        // photometric, Stage 3a outpaint spatial harmonization, and native PNG
+        // pre-bake inside the multi-core Go engine (~0.3-0.5s vs ~30s in QuickJS).
+        const nativePrePlace = (
+          globalThis as {
+            __HENJI_NATIVE_PREPLACE__?: (
+              metaJson: string,
+              imageBytes: Uint8Array,
+              refData: Uint8Array,
+              refValidMask: Uint8Array | null,
+            ) => Promise<{
+              planJson: string;
+              overrideBytes: Uint8Array | null;
+              autoMaskBytes: Uint8Array | null;
+            } | null>;
+          }
+        ).__HENJI_NATIVE_PREPLACE__;
+        if (typeof nativePrePlace === "function") {
+          const regProfile = resolveRegistrationQuality("precise");
+          const nativeMeta = {
+            media,
+            documentMode,
+            documentBounds,
+            targetRegion: docPlacementRegion,
+            refWidth: registrationReference.width,
+            refHeight: registrationReference.height,
+            refComponents: registrationReference.components,
+            autoAlignmentEnabled,
+            colorCorrectionEnabled,
+            automaticMaskEnabled: false,
+            featherRadius: 0,
+            registrationProfile: {
+              ...regProfile,
+              useValidMaskCoverage: true,
+            },
+            outpaintMode: true,
+            outpaintRequiredCoverage: requiredCoverageRegion,
+          };
+          const nativeRes = await nativePrePlace(
+            JSON.stringify(nativeMeta),
+            bytes,
+            registrationReference.data,
+            registrationReference.validMask ?? null,
+          );
+          if (isCancelled()) throw new Error("Cancelled");
+          if (nativeRes?.planJson) {
+            const parsed = JSON.parse(nativeRes.planJson) as {
+              mode?: string;
+              fallbackReason?: string;
+              registrationResult?: RegistrationResult | null;
+              applyGlobalTransform?: boolean;
+              safeRegistrationTransform?: SimilarityTransform | null;
+              outpaintCoverGuardStatus?: string;
+              outpaintRequiredBoost?: number;
+              photometric?: PhotometricModel | null;
+              spatialField?: SpatialColorField | null;
+              preBakedSmartObject?: boolean;
+              overrideExtension?: string;
+              timing?: { precomputeTotalMs?: number };
+            };
+            if (parsed.mode === "in_memory") {
+              registrationResult = parsed.registrationResult ?? null;
+              safeRegistrationTransform =
+                parsed.applyGlobalTransform && parsed.safeRegistrationTransform
+                  ? parsed.safeRegistrationTransform
+                  : null;
+              photometricModel = parsed.photometric ?? null;
+              spatialField = parsed.spatialField ?? null;
+
+              if (autoAlignmentEnabled && registrationResult) {
+                const appliedT =
+                  safeRegistrationTransform ?? registrationResult.transform;
+                const placementMetrics = appliedT
+                  ? registrationPlacement(
+                      appliedT,
+                      registrationReference,
+                      docPlacementRegion,
+                    )
+                  : null;
+                recordDiagnostic("align", "outpaint_global", {
+                  jobId: job.id,
+                  source: "native_pre_modal",
+                  success: registrationResult.success,
+                  applied: Boolean(safeRegistrationTransform),
+                  coverageGuard:
+                    parsed.outpaintCoverGuardStatus ?? "not_applicable",
+                  model: registrationResult.model,
+                  inliers: registrationResult.diagnostics.inliers,
+                  coverage: Number(
+                    registrationResult.diagnostics.coverage.toFixed(3),
+                  ),
+                  ...(placementMetrics
+                    ? {
+                        dx: Number(placementMetrics.offsetX.toFixed(2)),
+                        dy: Number(placementMetrics.offsetY.toFixed(2)),
+                        scaleX: Number(placementMetrics.scaleX.toFixed(4)),
+                        scaleY: Number(placementMetrics.scaleY.toFixed(4)),
+                      }
+                    : {}),
+                  ...(typeof parsed.outpaintRequiredBoost === "number" &&
+                  Number.isFinite(parsed.outpaintRequiredBoost)
+                    ? {
+                        requiredBoost: Number(
+                          parsed.outpaintRequiredBoost.toFixed(4),
+                        ),
+                      }
+                    : {}),
+                  reason: registrationResult.diagnostics.reason,
+                });
+              }
+
+              if (colorCorrectionEnabled) {
+                recordDiagnostic("color", "outpaint_global", {
+                  jobId: job.id,
+                  source: "native_pre_modal",
+                  accepted: Boolean(photometricModel?.accepted),
+                  kind: photometricModel?.kind,
+                  hasColorMatrix: Boolean(photometricModel?.colorMatrix),
+                  ...(photometricModel
+                    ? {
+                        baselineRmse: Number(
+                          photometricModel.baselineRmse.toFixed(2),
+                        ),
+                        rmse: Number(photometricModel.rmse.toFixed(2)),
+                        ...(typeof photometricModel.seamRmse === "number"
+                          ? {
+                              seamRmse: Number(
+                                photometricModel.seamRmse.toFixed(2),
+                              ),
+                            }
+                          : {}),
+                      }
+                    : {}),
+                  validationSamples: photometricModel?.validationSamples,
+                  reason: photometricModel?.rejectionReason,
+                });
+                if (spatialField) {
+                  recordDiagnostic("color", "outpaint_spatial", {
+                    jobId: job.id,
+                    source: "native_pre_modal",
+                    accepted: Boolean(spatialField.accepted),
+                    preBaked: Boolean(parsed.preBakedSmartObject),
+                    baselineSeamRmse: Number(
+                      spatialField.baselineSeamRmse.toFixed(2),
+                    ),
+                    seamRmse: Number(spatialField.seamRmse.toFixed(2)),
+                    maxAbsDelta: Number(spatialField.maxAbsDelta.toFixed(2)),
+                    reason: spatialField.rejectionReason,
+                  });
+                }
+              }
+
+              if (
+                parsed.preBakedSmartObject &&
+                nativeRes.overrideBytes &&
+                nativeRes.overrideBytes.byteLength > 0
+              ) {
+                return {
+                  overrideBytes: nativeRes.overrideBytes,
+                  overrideExtension: parsed.overrideExtension || "png",
+                };
+              }
+              return;
+            }
+            if (
+              parsed.fallbackReason === "decode-unavailable" ||
+              parsed.fallbackReason === "baseline-render-unavailable"
+            ) {
+              needsModalCaptureFallback = true;
+              return;
+            }
+          }
         }
 
         const maxDecodeEdge = Math.max(
@@ -1407,6 +1654,8 @@ async function placeOutpaintStripResult(options: {
           top: 0,
           right: docPlacementRegion.width,
           bottom: docPlacementRegion.height,
+          width: docPlacementRegion.width,
+          height: docPlacementRegion.height,
         };
         const localPlacementBounds = {
           width: docPlacementRegion.width,
@@ -1446,7 +1695,95 @@ async function placeOutpaintStripResult(options: {
           docPlacementRegion,
           "cover",
         );
-        runAlignmentAndColorOnMovingFrame(movingFrame, placedRect, "pre_modal");
+        const allowSpatialPreBake = Boolean(
+          colorCorrectionEnabled &&
+            isRgbDocumentMode(documentMode) &&
+            !media.hasNonSrgbIcc,
+        );
+        runAlignmentAndColorOnMovingFrame(
+          movingFrame,
+          placedRect,
+          "pre_modal",
+          allowSpatialPreBake,
+        );
+
+        // Pre-bake accepted Stage 3a outpaint spatial harmonization in JS fallback
+        // (preserving editable Photoshop Curves / Channel Mixer Smart Filters).
+        if (
+          allowSpatialPreBake &&
+          spatialField?.accepted &&
+          geomW > 0 &&
+          geomH > 0 &&
+          geomW * geomH <= OUTPAINT_MAX_PREBAKE_PIXELS
+        ) {
+          let nativeDecoded: typeof decoded | null = null;
+          if (geomW <= decoded.width && geomH <= decoded.height) {
+            nativeDecoded = decoded;
+          } else {
+            try {
+              const full = await decodeImageToRgba(bytes, media.mimeType);
+              if (
+                full &&
+                full.width > 0 &&
+                full.height > 0 &&
+                full.width * full.height <= OUTPAINT_MAX_PREBAKE_PIXELS &&
+                full.width >= decoded.width &&
+                full.height >= decoded.height
+              ) {
+                nativeDecoded = full;
+              }
+            } catch {
+              nativeDecoded = null;
+            }
+          }
+          if (nativeDecoded) {
+            const mapping = buildSourceToFieldAffine({
+              sourceSize: {
+                width: nativeDecoded.width,
+                height: nativeDecoded.height,
+              },
+              targetRegion: localPlacementRegion,
+              clampedBounds: localPlacementRegion,
+              fitMode: "cover",
+              frameSize: {
+                width: registrationReference.width,
+                height: registrationReference.height,
+              },
+              globalTransform:
+                safeRegistrationTransform && registrationResult?.success
+                  ? safeRegistrationTransform
+                  : null,
+            });
+            const det =
+              mapping.uAx * mapping.vAy - mapping.uAy * mapping.vAx;
+            if (Number.isFinite(det) && Math.abs(det) > 1e-12) {
+              const rgb = rgbaToRgb(
+                nativeDecoded.rgba,
+                nativeDecoded.width,
+                nativeDecoded.height,
+              );
+              const baked = applyOpticalFlowAndSpatialHarmonizationMapped(
+                rgb,
+                nativeDecoded.width,
+                nativeDecoded.height,
+                3,
+                mapping,
+                null,
+                spatialField,
+                photometricModel,
+                null,
+              );
+              const encoded = encodeCompressedPng(
+                baked,
+                nativeDecoded.width,
+                nativeDecoded.height,
+                3,
+                1,
+              );
+              return { overrideBytes: encoded, overrideExtension: "png" };
+            }
+          }
+        }
       },
     },
   );

@@ -109,6 +109,7 @@ type Profile struct {
 	MaxKeypoints                int                `json:"maxKeypoints"`
 	RansacIterations            int                `json:"ransacIterations"`
 	EnableAnisotropicRefinement bool               `json:"enableAnisotropicRefinement"`
+	UseValidMaskCoverage        bool               `json:"useValidMaskCoverage,omitempty"`
 	RefinementSchedule          RefinementSchedule `json:"refinementSchedule"`
 }
 
@@ -368,18 +369,20 @@ type PrePlacementTiming struct {
 
 // PrePlacementMeta carries JSON metadata passed from TS runPrePlacementPipeline.
 type PrePlacementMeta struct {
-	Media                  InspectedMedia `json:"media"`
-	DocumentMode           any            `json:"documentMode"`
-	DocumentBounds         *DocSize       `json:"documentBounds"`
-	TargetRegion           RectBounds     `json:"targetRegion"`
-	RefWidth               int            `json:"refWidth"`
-	RefHeight              int            `json:"refHeight"`
-	RefComponents          int            `json:"refComponents"`
-	AutoAlignmentEnabled   bool           `json:"autoAlignmentEnabled"`
-	ColorCorrectionEnabled bool           `json:"colorCorrectionEnabled"`
-	AutomaticMaskEnabled   bool           `json:"automaticMaskEnabled"`
-	FeatherRadius          float64        `json:"featherRadius"`
-	RegistrationProfile    Profile        `json:"registrationProfile"`
+	Media                    InspectedMedia `json:"media"`
+	DocumentMode             any            `json:"documentMode"`
+	DocumentBounds           *DocSize       `json:"documentBounds"`
+	TargetRegion             RectBounds     `json:"targetRegion"`
+	RefWidth                 int            `json:"refWidth"`
+	RefHeight                int            `json:"refHeight"`
+	RefComponents            int            `json:"refComponents"`
+	AutoAlignmentEnabled     bool           `json:"autoAlignmentEnabled"`
+	ColorCorrectionEnabled   bool           `json:"colorCorrectionEnabled"`
+	AutomaticMaskEnabled     bool           `json:"automaticMaskEnabled"`
+	FeatherRadius            float64        `json:"featherRadius"`
+	RegistrationProfile      Profile        `json:"registrationProfile"`
+	OutpaintMode             bool           `json:"outpaintMode,omitempty"`
+	OutpaintRequiredCoverage *RectBounds    `json:"outpaintRequiredCoverage,omitempty"`
 }
 
 // SelectiveCompositeMaskDiagnostics mirrors the key diagnostics consumed by place-result.ts & change-mask.ts.
@@ -412,22 +415,25 @@ type SelectiveCompositeResult struct {
 
 // PrePlacementPlan mirrors PrePlacementPlan (both in_memory & ps_fallback) in TS.
 type PrePlacementPlan struct {
-	Mode                     string                    `json:"mode"` // "in_memory" | "ps_fallback"
-	FallbackReason           string                    `json:"fallbackReason,omitempty"`
-	RegistrationResult       *RegistrationResult       `json:"registrationResult"`
-	ApplyGlobalTransform     bool                      `json:"applyGlobalTransform"`
-	LocalDeformation         *LocalDeformationResult   `json:"localDeformation"`
-	LocalDeformationScale    *float64                  `json:"localDeformationScale"`
-	OpticalFlowField         *DenseOpticalFlowField    `json:"opticalFlowField"`
-	Photometric              *PhotometricModel         `json:"photometric"`
-	SpatialField             *SpatialColorField        `json:"spatialField"`
-	ColorSkipReason          *string                   `json:"colorSkipReason"`
-	ColorMode                string                    `json:"colorMode"`
-	SelectiveComposite       *SelectiveCompositeResult `json:"selectiveComposite"`
-	PreBakedSmartObject      bool                      `json:"preBakedSmartObject"`
-	LocalDeformationPreBaked bool                      `json:"localDeformationPreBaked,omitempty"`
-	OverrideExtension        string                    `json:"overrideExtension,omitempty"`
-	Timing                   PrePlacementTiming        `json:"timing"`
+	Mode                      string                    `json:"mode"` // "in_memory" | "ps_fallback"
+	FallbackReason            string                    `json:"fallbackReason,omitempty"`
+	RegistrationResult        *RegistrationResult       `json:"registrationResult"`
+	ApplyGlobalTransform      bool                      `json:"applyGlobalTransform"`
+	SafeRegistrationTransform *SimilarityTransform      `json:"safeRegistrationTransform,omitempty"`
+	OutpaintCoverGuardStatus  string                    `json:"outpaintCoverGuardStatus,omitempty"`
+	OutpaintRequiredBoost     *float64                  `json:"outpaintRequiredBoost,omitempty"`
+	LocalDeformation          *LocalDeformationResult   `json:"localDeformation"`
+	LocalDeformationScale     *float64                  `json:"localDeformationScale"`
+	OpticalFlowField          *DenseOpticalFlowField    `json:"opticalFlowField"`
+	Photometric               *PhotometricModel         `json:"photometric"`
+	SpatialField              *SpatialColorField        `json:"spatialField"`
+	ColorSkipReason           *string                   `json:"colorSkipReason"`
+	ColorMode                 string                    `json:"colorMode"`
+	SelectiveComposite        *SelectiveCompositeResult `json:"selectiveComposite"`
+	PreBakedSmartObject       bool                      `json:"preBakedSmartObject"`
+	LocalDeformationPreBaked  bool                      `json:"localDeformationPreBaked,omitempty"`
+	OverrideExtension         string                    `json:"overrideExtension,omitempty"`
+	Timing                    PrePlacementTiming        `json:"timing"`
 }
 
 // SourceToFieldAffine maps native source pixel centers -> normalized [0,1]^2 field coords.

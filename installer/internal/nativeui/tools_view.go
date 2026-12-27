@@ -30,24 +30,30 @@ type ToolsController struct {
 	lastErasePriceKey  string
 
 	// Outpaint
-	OutpaintCanvas     *ui.Signal[*OutpaintCanvasContext]
-	OutpaintModels     *ui.Signal[[]OutpaintModelSummary]
-	OutpaintModelID    *ui.Signal[string]
-	OutpaintExecMode   *ui.Signal[string] // "auto" | "whole" | "strip"
-	OutpaintPreset     *ui.Signal[string]
-	OutpaintAnchor     *ui.Signal[string]
-	OutpaintManual     *ui.Signal[OutpaintExpansion]
-	OutpaintPrompt     *ui.Signal[string]
-	OutpaintControls   *ui.Signal[CreateControls]
-	OutpaintCtrlModel  *ui.Signal[string]
-	OutpaintUIState    *ui.Signal[*ResolvedModelUiState]
-	OutpaintPlan       *ui.Signal[*OutpaintPlanPreview]
-	OutpaintBusy       *ui.Signal[bool]
-	OutpaintQueued     *ui.Signal[bool]
-	lastOutpaintKey    string
-	lastOutpaintPlan   string
-	lastOutpaintPush   *OutpaintStateResult
-	outpaintCreateCtrl *CreateController // shared helper for slim dynamic model controls
+	OutpaintCanvas       *ui.Signal[*OutpaintCanvasContext]
+	OutpaintModels       *ui.Signal[[]OutpaintModelSummary]
+	OutpaintModelID      *ui.Signal[string]
+	OutpaintExecMode     *ui.Signal[string] // "auto" | "whole" | "strip"
+	OutpaintPreset       *ui.Signal[string]
+	OutpaintAnchor       *ui.Signal[string]
+	OutpaintManual       *ui.Signal[OutpaintExpansion]
+	OutpaintSideTop      *ui.Signal[string]
+	OutpaintSideBottom   *ui.Signal[string]
+	OutpaintSideLeft     *ui.Signal[string]
+	OutpaintSideRight    *ui.Signal[string]
+	OutpaintPrompt       *ui.Signal[string]
+	OutpaintControls     *ui.Signal[CreateControls]
+	OutpaintCtrlModel    *ui.Signal[string]
+	OutpaintUIState      *ui.Signal[*ResolvedModelUiState]
+	OutpaintPlan         *ui.Signal[*OutpaintPlanPreview]
+	OutpaintCropBusy     *ui.Signal[bool]
+	OutpaintBusy         *ui.Signal[bool]
+	OutpaintQueued       *ui.Signal[bool]
+	lastOutpaintKey      string
+	lastOutpaintCtrlKey  string
+	lastOutpaintPlan     string
+	lastOutpaintPush     *OutpaintStateResult
+	outpaintCreateCtrl   *CreateController // shared helper for slim dynamic model controls
 
 	// AI Upscale
 	UpscaleModelID     *ui.Signal[string]
@@ -102,11 +108,16 @@ func NewToolsController() *ToolsController {
 		OutpaintPreset:     ui.NewSignal(""),
 		OutpaintAnchor:     ui.NewSignal("center"),
 		OutpaintManual:     ui.NewSignalFunc(OutpaintExpansion{}, nil),
+		OutpaintSideTop:    ui.NewSignal("0"),
+		OutpaintSideBottom: ui.NewSignal("0"),
+		OutpaintSideLeft:   ui.NewSignal("0"),
+		OutpaintSideRight:  ui.NewSignal("0"),
 		OutpaintPrompt:     ui.NewSignal(""),
 		OutpaintControls:   ui.NewSignalFunc(CreateControls{}, nil),
 		OutpaintCtrlModel:  ui.NewSignal(""),
 		OutpaintUIState:    ui.NewSignalFunc[*ResolvedModelUiState](nil, nil),
 		OutpaintPlan:       ui.NewSignalFunc[*OutpaintPlanPreview](nil, nil),
+		OutpaintCropBusy:   ui.NewSignal(false),
 		OutpaintBusy:       ui.NewSignal(false),
 		OutpaintQueued:     ui.NewSignal(false),
 		outpaintCreateCtrl: NewCreateController(),
@@ -296,28 +307,72 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 			return ""
 		}
 		id := tc.SelectedToolID.Get()
+		resolved := ""
 		for i := range snap.Tools {
 			if snap.Tools[i].ID == id {
-				return id
+				resolved = id
+				break
 			}
 		}
-		if len(snap.Tools) > 0 {
-			return snap.Tools[0].ID
+		if resolved == "" && len(snap.Tools) > 0 {
+			resolved = snap.Tools[0].ID
 		}
-		return ""
-	}, func(toolID string) {
-		if toolID == "" {
+		if resolved == "" {
+			return ""
+		}
+		if resolved == "outpaint" {
+			return resolved + "|" + snap.Settings.Language + "|" + string(a.Theme.Get())
+		}
+		return resolved
+	}, func(key string) {
+		if key == "" {
 			return
 		}
-		if tc.SelectedToolID.Peek() != toolID {
-			tc.SelectedToolID.Set(toolID)
+		toolID := key
+		if idx := strings.IndexByte(key, '|'); idx >= 0 {
+			toolID = key[:idx]
 		}
+		if tc.SelectedToolID.Peek() != toolID {
+			target := toolID
+			a.PostUI(func() { tc.SelectedToolID.Set(target) })
+		}
+
+		renderToolSelectorFromSnap := func(tools []SerializedToolDef) {
+			p := a.Palette()
+			opts := make([]SelectOption, 0, len(tools))
+			for _, tl := range tools {
+				opts = append(opts, SelectOption{Value: tl.ID, Label: tl.Name})
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(a.T("label_tool_select")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				PsSelect(a, SelectOptions{
+					Key:      "tool-selector",
+					Value:    toolID,
+					Options:  opts,
+					OnChange: func(v string) { tc.SelectedToolID.Set(v) },
+				})
+			})
+		}
+
+		// Outpaint uses fine-grained internal reactive blocks so task progress ticks
+		// and live side-input edits never rebuild the 100+ node subtree or drop focus.
+		if toolID == "outpaint" {
+			renderToolSelector := func() {
+				snap := a.Snapshot.Peek()
+				if snap == nil {
+					return
+				}
+				renderToolSelectorFromSnap(snap.Tools)
+			}
+			renderOutpaintTool(a, tc, active, renderToolSelector, miniDock)
+			return
+		}
+
 		ui.Dynamic(func() {
 			snap := a.Snapshot.Get()
 			if snap == nil {
 				return
 			}
-			p := a.Palette()
 			tools := snap.Tools
 			var currentTool *SerializedToolDef
 			for i := range tools {
@@ -327,28 +382,11 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 					break
 				}
 			}
-
-			renderToolSelector := func() {
-				opts := make([]SelectOption, 0, len(tools))
-				for _, tl := range tools {
-					opts = append(opts, SelectOption{Value: tl.ID, Label: tl.Name})
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(a.T("label_tool_select")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					PsSelect(a, SelectOptions{
-						Key:      "tool-selector",
-						Value:    toolID,
-						Options:  opts,
-						OnChange: func(v string) { tc.SelectedToolID.Set(v) },
-					})
-				})
-			}
+			renderToolSelector := func() { renderToolSelectorFromSnap(tools) }
 
 			switch toolID {
 			case "image-erase":
 				renderImageEraseTool(a, tc, snap, renderToolSelector, miniDock)
-			case "outpaint":
-				renderOutpaintTool(a, tc, snap, active, renderToolSelector, miniDock)
 			case "image-upscale":
 				renderUpscaleTool(a, tc, snap, renderToolSelector, miniDock)
 			case "layer-decomposition":
@@ -637,7 +675,43 @@ func distributeOutpaintAnchor(extraW, extraH int, anchor string) OutpaintExpansi
 	return OutpaintExpansion{Top: top, Right: right, Bottom: bottom, Left: left}
 }
 
-func renderOutpaintTool(a *AppState, tc *ToolsController, snap *HostSnapshot, active bool, selector, miniDock func()) {
+func (tc *ToolsController) setOutpaintManualAndSyncDrafts(exp OutpaintExpansion) {
+	tc.OutpaintManual.Set(exp)
+	tc.OutpaintSideTop.Set(strconv.Itoa(max(0, exp.Top)))
+	tc.OutpaintSideBottom.Set(strconv.Itoa(max(0, exp.Bottom)))
+	tc.OutpaintSideLeft.Set(strconv.Itoa(max(0, exp.Left)))
+	tc.OutpaintSideRight.Set(strconv.Itoa(max(0, exp.Right)))
+}
+
+func digitsOnlyString(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	for _, r := range raw {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func outpaintCropFlags(snap *HostSnapshot, canvas *OutpaintCanvasContext) (hasCropResult, isWaitingCrop bool, exp OutpaintExpansion) {
+	if snap == nil {
+		return false, false, OutpaintExpansion{}
+	}
+	os := snap.OutpaintState
+	matches := canvas == nil || os.CropSessionDocID == nil || *os.CropSessionDocID == canvas.DocumentID
+	hasCropResult = matches && os.CropCommitted && os.DetectedExpansion != nil
+	isWaitingCrop = matches && os.IsCropSessionActive && !hasCropResult
+	if hasCropResult {
+		d := os.DetectedExpansion
+		exp = OutpaintExpansion{Top: d.Top, Right: d.Right, Bottom: d.Bottom, Left: d.Left}
+	}
+	return hasCropResult, isWaitingCrop, exp
+}
+
+func renderOutpaintTool(a *AppState, tc *ToolsController, active bool, selector, miniDock func()) {
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 	p := a.Palette()
 
 	applyState := func(data *OutpaintStateResult) {
@@ -659,402 +733,1001 @@ func renderOutpaintTool(a *AppState, tc *ToolsController, snap *HostSnapshot, ac
 				tc.OutpaintModelID.Set(data.DefaultModelID)
 			} else if len(data.Models) > 0 {
 				tc.OutpaintModelID.Set(data.Models[0].ID)
+			} else if curM != "" {
+				tc.OutpaintModelID.Set("")
+			}
+		}
+		// Keep active preset expansion synchronized when active document dimensions change.
+		if pr := tc.OutpaintPreset.Peek(); pr != "" && data.Canvas != nil {
+			snap := a.Snapshot.Peek()
+			hasCrop, _, _ := outpaintCropFlags(snap, data.Canvas)
+			if !hasCrop {
+				tc.setOutpaintManualAndSyncDrafts(computeOutpaintPreset(
+					data.Canvas.WorkingWidth, data.Canvas.WorkingHeight, pr, tc.OutpaintAnchor.Peek(),
+				))
 			}
 		}
 	}
 
-	if pushed := a.OutpaintPush.Get(); pushed != nil && pushed != tc.lastOutpaintPush {
-		tc.lastOutpaintPush = pushed
-		applyState(pushed)
-	}
-
-	docID := -1
-	if snap.ActiveDocumentID != nil {
-		docID = *snap.ActiveDocumentID
-	}
-	stateKey := fmt.Sprintf("%d:%d:%v:%v:%s", docID, snap.CanvasRevision, snap.OutpaintState.IsCropSessionActive, snap.OutpaintState.CropCommitted, snap.Settings.Language)
-	if active && stateKey != tc.lastOutpaintKey {
-		tc.lastOutpaintKey = stateKey
-		var res OutpaintStateResult
-		a.RPC("outpaint.getState", map[string]any{}, &res, func(err error) {
-			if err == nil {
-				applyState(&res)
-			}
-		})
-	}
-
-	canvas := tc.OutpaintCanvas.Get()
-	models := tc.OutpaintModels.Get()
-	modelID := tc.OutpaintModelID.Get()
-	var selModel *OutpaintModelSummary
-	for i := range models {
-		if models[i].ID == modelID {
-			cp := models[i]
-			selModel = &cp
-			break
+	// Effect 1: Apply pushed outpaint-state-changed broadcasts outside render body.
+	ui.Effect(func() {
+		pushed := a.OutpaintPush.Get()
+		if pushed != nil && pushed != tc.lastOutpaintPush {
+			tc.lastOutpaintPush = pushed
+			cp := pushed
+			a.PostUI(func() { applyState(cp) })
 		}
-	}
-	isNative := selModel != nil && selModel.IsNativeOutpaint
+	})
 
-	cropMatches := canvas == nil || snap.OutpaintState.CropSessionDocID == nil || *snap.OutpaintState.CropSessionDocID == canvas.DocumentID
-	hasCropResult := cropMatches && snap.OutpaintState.CropCommitted && snap.OutpaintState.DetectedExpansion != nil
-	isWaitingCrop := cropMatches && snap.OutpaintState.IsCropSessionActive && !hasCropResult
-
-	exp := tc.OutpaintManual.Get()
-	if hasCropResult {
-		d := snap.OutpaintState.DetectedExpansion
-		exp = OutpaintExpansion{Top: d.Top, Right: d.Right, Bottom: d.Bottom, Left: d.Left}
-	}
-	hasExp := exp.Top > 0 || exp.Right > 0 || exp.Bottom > 0 || exp.Left > 0
-	execMode := tc.OutpaintExecMode.Get()
-
-	// Init & resolve slim controls for non-native edit/ComfyUI outpaint models.
-	if modelID != "" && !isNative && tc.OutpaintCtrlModel.Get() != modelID {
-		target := modelID
-		tc.OutpaintCtrlModel.Set(target)
-		var initCtrl CreateControls
-		a.RPC("models.initControls", map[string]any{
-			"modelId": target, "isEditMode": true, "hasImageInputs": true,
-		}, &initCtrl, func(err error) {
-			if tc.OutpaintModelID.Peek() == target {
+	// Effect 2: Sync canvas, models, and crop state when host snapshot changes.
+	ui.Effect(func() {
+		snap := a.Snapshot.Get()
+		if !active || snap == nil {
+			return
+		}
+		docID := -1
+		if snap.ActiveDocumentID != nil {
+			docID = *snap.ActiveDocumentID
+		}
+		var provSig strings.Builder
+		for _, pr := range snap.Providers {
+			if pr.Enabled {
+				provSig.WriteByte('1')
+			} else {
+				provSig.WriteByte('0')
+			}
+			if pr.HasKey {
+				provSig.WriteByte('1')
+			} else {
+				provSig.WriteByte('0')
+			}
+		}
+		stateKey := fmt.Sprintf("%d:%d:%v:%v:%s:%d:%s",
+			docID, snap.CanvasRevision,
+			snap.OutpaintState.IsCropSessionActive, snap.OutpaintState.CropCommitted,
+			snap.Settings.Language, len(snap.VisibleModels), provSig.String(),
+		)
+		if stateKey != tc.lastOutpaintKey {
+			tc.lastOutpaintKey = stateKey
+			var res OutpaintStateResult
+			a.RPC("outpaint.getState", map[string]any{}, &res, func(err error) {
 				if err == nil {
-					tc.OutpaintControls.Set(initCtrl)
-				}
-				var resolved ResolvedModelUiState
-				a.RPC("models.resolveUiState", map[string]any{
-					"modelId": target, "controls": initCtrl, "isEditMode": true, "hasImageInputs": true, "refImageCount": 0,
-				}, &resolved, func(err2 error) {
-					if err2 == nil && resolved.ModelID == target {
-						cp := resolved
-						tc.OutpaintUIState.Set(&cp)
-					}
-				})
-			}
-		})
-	} else if isNative && tc.OutpaintUIState.Peek() != nil {
-		tc.OutpaintUIState.Set(nil)
-	}
-
-	// Live outpaint.plan preview
-	if canvas != nil && modelID != "" && hasExp {
-		ctrlVal := tc.OutpaintControls.Get()
-		cb, _ := json.Marshal(ctrlVal)
-		planKey := fmt.Sprintf("%d|%s|%s|%d,%d,%d,%d|%s|%v",
-			canvas.DocumentID, modelID, execMode, exp.Top, exp.Right, exp.Bottom, exp.Left, string(cb), hasCropResult)
-		if planKey != tc.lastOutpaintPlan {
-			tc.lastOutpaintPlan = planKey
-			modeArg := execMode
-			if isNative {
-				modeArg = "whole"
-			}
-			args := map[string]any{
-				"mode":       modeArg,
-				"modelId":    modelID,
-				"documentId": canvas.DocumentID,
-				"expansion":  exp,
-				"origWidth":  canvas.WorkingWidth,
-				"origHeight": canvas.WorkingHeight,
-			}
-			if !isNative {
-				args["controls"] = ctrlVal
-			}
-			if hasCropResult && snap.OutpaintState.DetectedExpansion.OriginalRect != nil {
-				or := snap.OutpaintState.DetectedExpansion.OriginalRect
-				if or.Width > 0 && or.Height > 0 {
-					args["origWidth"] = int(math.Round(or.Width))
-					args["origHeight"] = int(math.Round(or.Height))
-				}
-			}
-			var plan OutpaintPlanPreview
-			a.RPC("outpaint.plan", args, &plan, func(err error) {
-				if err == nil && plan.TargetWidth > 0 {
-					cp := plan
-					tc.OutpaintPlan.Set(&cp)
+					applyState(&res)
 				}
 			})
 		}
-	} else if !hasExp && tc.OutpaintPlan.Peek() != nil {
-		tc.OutpaintPlan.Set(nil)
-		tc.lastOutpaintPlan = ""
-	}
+	})
 
-	runningIDs := runningTaskIDsByTab(snap, "outpaint")
-	canSubmit := modelID != "" && canvas != nil && hasExp && !isWaitingCrop && !tc.OutpaintBusy.Get()
-
-	renderToolShell(a, selector, func() {
-		if canvas == nil {
-			ui.Text(a.T("outpaint_no_document")).Style(s.FontSize(12), s.TextColor(p.TextSubtle))
-			return
+	// Effect 3: Initialize & resolve slim model controls when model or controls change.
+	ui.Effect(func() {
+		models := tc.OutpaintModels.Get()
+		modelID := tc.OutpaintModelID.Get()
+		controls := tc.OutpaintControls.Get()
+		snap := a.Snapshot.Get()
+		lang := ""
+		showPrice := false
+		if snap != nil {
+			lang = snap.Settings.Language
+			showPrice = snap.Settings.ShowPriceEstimate
 		}
 
-		// Crop drag bar
+		isNative := false
+		for i := range models {
+			if models[i].ID == modelID {
+				isNative = models[i].IsNativeOutpaint
+				break
+			}
+		}
+		if modelID == "" || isNative {
+			tc.lastOutpaintCtrlKey = ""
+			if tc.OutpaintUIState.Peek() != nil {
+				a.PostUI(func() { tc.OutpaintUIState.Set(nil) })
+			}
+			return
+		}
+		if tc.OutpaintCtrlModel.Peek() != modelID {
+			target := modelID
+			var initCtrl CreateControls
+			a.RPC("models.initControls", map[string]any{
+				"modelId": target, "isEditMode": true, "hasImageInputs": true,
+			}, &initCtrl, func(err error) {
+				if tc.OutpaintModelID.Peek() != target {
+					return
+				}
+				tc.OutpaintCtrlModel.Set(target)
+				if err == nil {
+					tc.OutpaintControls.Set(initCtrl)
+				} else {
+					tc.OutpaintControls.Set(CreateControls{})
+				}
+			})
+			return
+		}
+		cb, _ := json.Marshal(controls)
+		ctrlKey := fmt.Sprintf("%s|%s|%s|%v", modelID, string(cb), lang, showPrice)
+		if ctrlKey != tc.lastOutpaintCtrlKey {
+			tc.lastOutpaintCtrlKey = ctrlKey
+			target := modelID
+			var resolved ResolvedModelUiState
+			a.RPC("models.resolveUiState", map[string]any{
+				"modelId": target, "controls": controls, "isEditMode": true, "hasImageInputs": true, "refImageCount": 0,
+			}, &resolved, func(err error) {
+				if err == nil && resolved.ModelID == target && tc.OutpaintModelID.Peek() == target {
+					cp := resolved
+					tc.OutpaintUIState.Set(&cp)
+				}
+			})
+		}
+	})
+
+	// Effect 4: Live outpaint.plan preview & price estimate.
+	ui.Effect(func() {
+		snap := a.Snapshot.Get()
+		canvas := tc.OutpaintCanvas.Get()
+		models := tc.OutpaintModels.Get()
+		modelID := tc.OutpaintModelID.Get()
+		execMode := tc.OutpaintExecMode.Get()
+		manual := tc.OutpaintManual.Get()
+		ctrlVal := tc.OutpaintControls.Get()
+		ctrlModel := tc.OutpaintCtrlModel.Get()
+
+		isNative := false
+		for i := range models {
+			if models[i].ID == modelID {
+				isNative = models[i].IsNativeOutpaint
+				break
+			}
+		}
+		hasCropResult, _, cropExp := outpaintCropFlags(snap, canvas)
+		exp := manual
+		if hasCropResult {
+			exp = cropExp
+		}
+		hasExp := exp.Top > 0 || exp.Right > 0 || exp.Bottom > 0 || exp.Left > 0
+		if canvas == nil || modelID == "" || !hasExp {
+			tc.lastOutpaintPlan = ""
+			if tc.OutpaintPlan.Peek() != nil {
+				a.PostUI(func() { tc.OutpaintPlan.Set(nil) })
+			}
+			return
+		}
+		if !isNative && ctrlModel != modelID {
+			return
+		}
+		lang := ""
+		showPrice := false
+		if snap != nil {
+			lang = snap.Settings.Language
+			showPrice = snap.Settings.ShowPriceEstimate
+		}
+		cb, _ := json.Marshal(ctrlVal)
+		planKey := fmt.Sprintf("%d|%s|%s|%d,%d,%d,%d|%s|%v|%s|%v",
+			canvas.DocumentID, modelID, execMode, exp.Top, exp.Right, exp.Bottom, exp.Left, string(cb), hasCropResult, lang, showPrice)
+		if planKey == tc.lastOutpaintPlan {
+			return
+		}
+		tc.lastOutpaintPlan = planKey
+		modeArg := execMode
+		if isNative {
+			modeArg = "whole"
+		}
+		args := map[string]any{
+			"mode":       modeArg,
+			"modelId":    modelID,
+			"documentId": canvas.DocumentID,
+			"expansion":  exp,
+			"origWidth":  canvas.WorkingWidth,
+			"origHeight": canvas.WorkingHeight,
+		}
+		if !isNative {
+			args["controls"] = ctrlVal
+		}
+		if hasCropResult && snap != nil && snap.OutpaintState.DetectedExpansion != nil && snap.OutpaintState.DetectedExpansion.OriginalRect != nil {
+			or := snap.OutpaintState.DetectedExpansion.OriginalRect
+			if or.Width > 0 && or.Height > 0 {
+				args["origWidth"] = int(math.Round(or.Width))
+				args["origHeight"] = int(math.Round(or.Height))
+			}
+		}
+		var plan OutpaintPlanPreview
+		a.RPC("outpaint.plan", args, &plan, func(err error) {
+			if err == nil && plan.TargetWidth > 0 {
+				cp := plan
+				tc.OutpaintPlan.Set(&cp)
+			}
+		})
+	})
+
+	handleStartCrop := func() {
+		canvas := tc.OutpaintCanvas.Peek()
+		if canvas == nil || canvas.IsArtboard || tc.OutpaintCropBusy.Peek() {
+			return
+		}
+		tc.OutpaintCropBusy.Set(true)
+		a.RPC("outpaint.startCrop", map[string]any{"documentId": canvas.DocumentID}, nil, func(err error) {
+			tc.OutpaintCropBusy.Set(false)
+			if err != nil {
+				a.PushToast("error", err.Error())
+			}
+		})
+	}
+	handleCancelCrop := func(revertHistory bool) {
+		if tc.OutpaintCropBusy.Peek() {
+			return
+		}
+		tc.OutpaintCropBusy.Set(true)
+		a.RPC("outpaint.cancelCrop", map[string]any{"revertCropHistory": revertHistory}, nil, func(err error) {
+			tc.OutpaintCropBusy.Set(false)
+			if err != nil {
+				a.PushToast("error", err.Error())
+			}
+		})
+	}
+	handleUndoAndRecrop := func() {
+		if tc.OutpaintCropBusy.Peek() {
+			return
+		}
+		canvas := tc.OutpaintCanvas.Peek()
+		tc.OutpaintCropBusy.Set(true)
+		a.RPC("outpaint.cancelCrop", map[string]any{"revertCropHistory": true}, nil, func(err error) {
+			if err != nil {
+				tc.OutpaintCropBusy.Set(false)
+				a.PushToast("error", err.Error())
+				return
+			}
+			args := map[string]any{}
+			if canvas != nil {
+				args["documentId"] = canvas.DocumentID
+			}
+			a.RPC("outpaint.startCrop", args, nil, func(err2 error) {
+				tc.OutpaintCropBusy.Set(false)
+				if err2 != nil {
+					a.PushToast("error", err2.Error())
+				}
+			})
+		})
+	}
+
+	handleRun := func() {
+		snap := a.Snapshot.Peek()
+		canvas := tc.OutpaintCanvas.Peek()
+		modelID := tc.OutpaintModelID.Peek()
+		models := tc.OutpaintModels.Peek()
+		isNative := false
+		for i := range models {
+			if models[i].ID == modelID {
+				isNative = models[i].IsNativeOutpaint
+				break
+			}
+		}
+		hasCropResult, isWaitingCrop, cropExp := outpaintCropFlags(snap, canvas)
+		exp := tc.OutpaintManual.Peek()
+		if hasCropResult {
+			exp = cropExp
+		}
+		hasExp := exp.Top > 0 || exp.Right > 0 || exp.Bottom > 0 || exp.Left > 0
+		if modelID == "" || canvas == nil || !hasExp || isWaitingCrop || tc.OutpaintBusy.Peek() || tc.OutpaintCropBusy.Peek() {
+			return
+		}
+		tc.OutpaintBusy.Set(true)
+		modeArg := tc.OutpaintExecMode.Peek()
+		if isNative {
+			modeArg = "whole"
+		}
+		args := map[string]any{
+			"modelId":               modelID,
+			"mode":                  modeArg,
+			"expansion":             exp,
+			"alreadyExpandedByCrop": hasCropResult,
+			"documentId":            canvas.DocumentID,
+		}
+		if hasCropResult && snap != nil && snap.OutpaintState.DetectedExpansion != nil {
+			args["originalRect"] = snap.OutpaintState.DetectedExpansion.OriginalRect
+		}
+		if pr := strings.TrimSpace(tc.OutpaintPrompt.Peek()); pr != "" {
+			args["prompt"] = pr
+		}
+		if !isNative {
+			args["controls"] = tc.OutpaintControls.Peek()
+		}
+		var res struct {
+			TaskID string `json:"taskId"`
+			Status string `json:"status"`
+		}
+		a.RPC("outpaint.run", args, &res, func(err error) {
+			tc.OutpaintBusy.Set(false)
+			if err != nil {
+				a.PushToast("error", err.Error())
+				return
+			}
+			tc.OutpaintPreset.Set("")
+			tc.setOutpaintManualAndSyncDrafts(OutpaintExpansion{})
+			tc.OutpaintPlan.Set(nil)
+			tc.lastOutpaintKey = ""
+			tc.lastOutpaintPlan = ""
+			if res.Status == "running" && res.TaskID != "" {
+				tc.OutpaintQueued.Set(true)
+				go func() {
+					time.Sleep(750 * time.Millisecond)
+					a.PostUI(func() { tc.OutpaintQueued.Set(false) })
+				}()
+			} else if res.Status == "completed" {
+				a.PushToast("success", a.T("outpaint_toast_completed"))
+			}
+		})
+	}
+
+	renderToolShell(a, selector, func() {
+		// 1. Model selector (directly under Tool selector, matching original OutpaintToolView)
+		ui.Dynamic(func() {
+			models := tc.OutpaintModels.Get()
+			modelID := tc.OutpaintModelID.Get()
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(a.T("label_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				mOpts := make([]SelectOption, 0, len(models))
+				for _, m := range models {
+					mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
+				}
+				PsSelect(a, SelectOptions{
+					Value: modelID, Options: mOpts, Disabled: len(models) == 0,
+					Searchable: true, ShowGroupPills: true,
+					OnChange: func(v string) { tc.OutpaintModelID.Set(v) },
+				})
+				if len(models) == 0 {
+					ui.Text(a.T("info_no_available_models")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
+				}
+			})
+		})
+
+		// 2. Expansion range (crop trigger + 4x2 preset grid + 60x60 9-grid + 2x2 [label][num][px] + preview bar)
 		ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				ui.Text(a.T("outpaint_label_expansion")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-				if !canvas.IsArtboard {
+			// Header row: label + crop button
+			ui.Dynamic(func() {
+				snap := a.Snapshot.Get()
+				canvas := tc.OutpaintCanvas.Get()
+				cropBusy := tc.OutpaintCropBusy.Get()
+				hasCropResult, isWaitingCrop, _ := outpaintCropFlags(snap, canvas)
+				artboardDisabled := canvas != nil && canvas.IsArtboard
+
+				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+					ui.Text(a.T("outpaint_label_expansion")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 					if hasCropResult {
 						PsButton(a, ButtonOptions{
 							Label: a.T("outpaint_btn_undo_redrag"), Icon: IconRotateCcw, Small: true, Variant: BtnSecondary,
-							OnClick: func() {
-								a.RPC("outpaint.cancelCrop", map[string]any{"revertCropHistory": true}, nil, func(error) {
-									a.RPC("outpaint.startCrop", map[string]any{"documentId": canvas.DocumentID}, nil, nil)
-								})
-							},
-						})
-					} else if isWaitingCrop {
-						PsButton(a, ButtonOptions{
-							Label: a.T("btn_cancel"), Small: true, Variant: BtnSecondary,
-							OnClick: func() {
-								a.RPC("outpaint.cancelCrop", map[string]any{"revertCropHistory": false}, nil, nil)
-							},
+							Disabled: cropBusy,
+							OnClick:  handleUndoAndRecrop,
 						})
 					} else {
+						tip := ""
+						if artboardDisabled {
+							tip = a.T("outpaint_crop_artboard_tip")
+						}
 						PsButton(a, ButtonOptions{
 							Label: a.T("outpaint_btn_crop_drag"), Icon: IconCrop, Small: true, Variant: BtnSecondary,
-							OnClick: func() {
-								a.RPC("outpaint.startCrop", map[string]any{"documentId": canvas.DocumentID}, nil, func(err error) {
-									if err != nil {
-										a.PushToast("error", err.Error())
-									}
-								})
-							},
+							Disabled: cropBusy || isWaitingCrop || canvas == nil || artboardDisabled,
+							Title:    tip,
+							OnClick:  handleStartCrop,
 						})
 					}
-				}
+				})
 			})
 
-			if isWaitingCrop {
-				ui.Text(a.T("outpaint_crop_waiting_guide")).Style(s.FontSize(11), s.TextColor(p.Accent))
-			} else if hasCropResult {
-				ui.Text(a.T("outpaint_crop_captured_summary",
-					"top", strconv.Itoa(exp.Top), "bottom", strconv.Itoa(exp.Bottom),
-					"left", strconv.Itoa(exp.Left), "right", strconv.Itoa(exp.Right))).
-					Style(s.FontSize(11), s.TextColor(p.Success))
-			} else if canvas.IsArtboard {
-				ui.Text(a.T("outpaint_crop_artboard_tip")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
-			}
-
-			// Presets + 9-grid Anchor + 4-side pixel inputs (when not locked by committed crop)
-			if !hasCropResult && !isWaitingCrop {
-				presetOpts := []RadioOption{
-					{Value: "16:9", Label: "16:9"}, {Value: "9:16", Label: "9:16"},
-					{Value: "4:3", Label: "4:3"}, {Value: "3:2", Label: "3:2"},
-					{Value: "1:1", Label: "1:1"}, {Value: "1.25x", Label: "1.25×"},
-					{Value: "1.5x", Label: "1.5×"}, {Value: "2x", Label: "2×"},
+			// Body mode: crop-result card | waiting-crop card | manual presets + 9-grid + side inputs
+			ui.DynamicOn(func() string {
+				snap := a.Snapshot.Get()
+				canvas := tc.OutpaintCanvas.Get()
+				hasCropResult, isWaitingCrop, _ := outpaintCropFlags(snap, canvas)
+				if hasCropResult {
+					return "crop-result"
 				}
-				PsRadioButtons(a, presetOpts, tc.OutpaintPreset.Get(), false, func(pr string) {
-					tc.OutpaintPreset.Set(pr)
-					tc.OutpaintManual.Set(computeOutpaintPreset(canvas.WorkingWidth, canvas.WorkingHeight, pr, tc.OutpaintAnchor.Peek()))
-				})
+				if isWaitingCrop {
+					return "waiting-crop"
+				}
+				return "manual"
+			}, func(mode string) {
+				switch mode {
+				case "crop-result":
+					ui.Dynamic(func() {
+						snap := a.Snapshot.Get()
+						canvas := tc.OutpaintCanvas.Get()
+						cropBusy := tc.OutpaintCropBusy.Get()
+						_, _, cropExp := outpaintCropFlags(snap, canvas)
+						ui.Row().Style(
+							s.Width(s.Fill), s.Align(s.Center), s.Gap(6),
+							s.Padding(5, 6, 5, 8), s.Radius(4),
+							s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.InputBorder),
+						).Children(func() {
+							ui.Text(a.T("outpaint_crop_captured_summary",
+								"top", strconv.Itoa(cropExp.Top),
+								"bottom", strconv.Itoa(cropExp.Bottom),
+								"left", strconv.Itoa(cropExp.Left),
+								"right", strconv.Itoa(cropExp.Right),
+							)).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11), s.TextColor(p.Text))
+							if !cropBusy {
+								PsIconButton(a, IconRotateCcw, a.T("outpaint_btn_undo_redrag"), 22, false, handleUndoAndRecrop)
+							}
+						})
+					})
 
-				// 9-grid Anchor Picker + 4-side pixel inputs side-by-side
-				ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(10)).Children(func() {
-					// 3x3 Anchor Grid
-					anchors := [3][3]string{
-						{"top-left", "top", "top-right"},
-						{"left", "center", "right"},
-						{"bottom-left", "bottom", "bottom-right"},
-					}
-					curAnchor := tc.OutpaintAnchor.Get()
-					ui.Column().Style(s.Gap(3), s.Shrink(0)).Children(func() {
-						for r := 0; r < 3; r++ {
-							rowIdx := r
-							ui.Row().Style(s.Gap(3)).Children(func() {
-								for col := 0; col < 3; col++ {
-									anc := anchors[rowIdx][col]
-									isAct := anc == curAnchor
-									bg := p.Surface
-									if isAct {
-										bg = p.Accent
-									}
-									cell := ui.ButtonBase().Style(
-										s.Width(18), s.Height(18), s.Radius(3),
-										s.Background(bg), s.BorderWidth(1), s.BorderColor(p.InputBorder),
-										s.Cursor(s.CursorPointer),
-									)
-									cell.OnClick(func() {
-										tc.OutpaintAnchor.Set(anc)
-										if pr := tc.OutpaintPreset.Peek(); pr != "" {
-											tc.OutpaintManual.Set(computeOutpaintPreset(canvas.WorkingWidth, canvas.WorkingHeight, pr, anc))
+				case "waiting-crop":
+					ui.Dynamic(func() {
+						snap := a.Snapshot.Get()
+						cropBusy := tc.OutpaintCropBusy.Get()
+						cropErr := ""
+						if snap != nil {
+							cropErr = snap.OutpaintState.CropError
+						}
+						ui.Column().Style(
+							s.Width(s.Fill), s.Gap(6), s.Padding(8, 9), s.Radius(5),
+							s.Background(p.AccentSoft), s.BorderWidth(1), s.BorderColor(p.Accent.Alpha(0.42)),
+						).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(7)).Children(func() {
+								if svg := a.Icons.Get(IconCrop); svg != nil {
+									ui.Icon(svg).Style(s.Width(14), s.Height(14), s.TextColor(p.Link), s.Shrink(0))
+								}
+								ui.Text(a.T("outpaint_crop_waiting_guide")).Style(s.Grow(1), s.MinWidth(0), s.FontSize(11), s.TextColor(p.Text))
+								if !cropBusy {
+									PsIconButton(a, IconX, a.T("btn_cancel"), 20, false, func() {
+										handleCancelCrop(cropErr != "")
+									})
+								}
+							})
+							if cropErr != "" {
+								ui.Text(cropErr).Style(s.Padding(0, 0, 0, 21), s.FontSize(11), s.TextColor(p.DangerText))
+							}
+						})
+					})
+
+				default: // "manual": 4x2 preset grid + 60x60 9-grid + persistent live 2x2 side inputs
+					// Strict 4x2 equal-width preset grid
+					ui.Dynamic(func() {
+						canvas := tc.OutpaintCanvas.Get()
+						cropBusy := tc.OutpaintCropBusy.Get()
+						curPreset := tc.OutpaintPreset.Get()
+						disabled := canvas == nil || cropBusy
+
+						presetRows := [2][4]RadioOption{
+							{
+								{Value: "16:9", Label: "16:9"},
+								{Value: "9:16", Label: "9:16"},
+								{Value: "4:3", Label: "4:3"},
+								{Value: "3:2", Label: "3:2"},
+							},
+							{
+								{Value: "1:1", Label: "1:1"},
+								{Value: "1.25x", Label: "1.25×"},
+								{Value: "1.5x", Label: "1.5×"},
+								{Value: "2x", Label: "2×"},
+							},
+						}
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							for r := 0; r < 2; r++ {
+								rowItems := presetRows[r]
+								ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+									for col := 0; col < 4; col++ {
+										opt := rowItems[col]
+										selected := curPreset == opt.Value
+										bg := p.Surface
+										fg := p.Text
+										border := p.Border
+										if selected {
+											bg = p.Accent
+											fg = p.OnAccent
+											border = p.Accent
+										}
+										btn := ui.ButtonBase().Style(
+											s.Grow(1), s.MinWidth(0), s.Height(24), s.Padding(0, 4), s.Radius(4),
+											s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
+											s.Align(s.Center), s.Justify(s.Center),
+											ColorTransition(reduce),
+										)
+										if disabled {
+											btn.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
 										} else {
-											cur := tc.OutpaintManual.Peek()
-											tc.OutpaintManual.Set(distributeOutpaintAnchor(cur.Left+cur.Right, cur.Top+cur.Bottom, anc))
+											btn.Style(s.Cursor(s.CursorPointer))
+											if selected {
+												btn.Style(s.Hover(s.Background(s.Palette.AccentHover), s.BorderColor(s.Palette.AccentHover)))
+											} else {
+												btn.Style(
+													s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)),
+													s.Pressed(s.Background(s.Palette.SurfacePressed)),
+												)
+											}
+										}
+										btn.Children(func() {
+											ui.Text(opt.Label).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(fg))
+										})
+										if !disabled {
+											btn.OnClick(func() {
+												tc.OutpaintPreset.Set(opt.Value)
+												tc.setOutpaintManualAndSyncDrafts(computeOutpaintPreset(
+													canvas.WorkingWidth, canvas.WorkingHeight, opt.Value, tc.OutpaintAnchor.Peek(),
+												))
+											})
+										}
+									}
+								})
+							}
+						})
+					})
+
+					// Controls row: framed 60x60 3x3 Anchor Grid + persistent 2x2 [label][num][px] side inputs
+					ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8), s.Padding(2, 0, 0, 0)).Children(func() {
+						// Framed 60x60 3x3 Anchor Grid (selected cell shows centered 5x5 white dot)
+						ui.Dynamic(func() {
+							canvas := tc.OutpaintCanvas.Get()
+							cropBusy := tc.OutpaintCropBusy.Get()
+							disabled := canvas == nil || cropBusy
+							curAnchor := tc.OutpaintAnchor.Get()
+							anchors := [3][3]string{
+								{"top-left", "top", "top-right"},
+								{"left", "center", "right"},
+								{"bottom-left", "bottom", "bottom-right"},
+							}
+							ui.Column().Style(
+								s.Width(60), s.Height(60), s.Shrink(0),
+								s.Padding(3), s.Gap(2), s.Radius(4),
+								s.Background(p.InputBg), s.BorderWidth(1), s.BorderColor(p.InputBorder),
+							).Children(func() {
+								for r := 0; r < 3; r++ {
+									rowIdx := r
+									ui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Gap(2)).Children(func() {
+										for col := 0; col < 3; col++ {
+											anc := anchors[rowIdx][col]
+											isAct := anc == curAnchor
+											bg := p.Surface
+											border := s.Transparent
+											if isAct {
+												bg = p.Accent
+												border = p.Accent
+											}
+											cell := ui.ButtonBase().Style(
+												s.Grow(1), s.Height(s.Fill), s.Radius(2),
+												s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
+												s.Align(s.Center), s.Justify(s.Center),
+												ColorTransition(reduce),
+											)
+											if disabled {
+												cell.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
+											} else {
+												cell.Style(s.Cursor(s.CursorPointer))
+												if !isAct {
+													cell.Style(s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)))
+												}
+											}
+											if isAct {
+												cell.Children(func() {
+													ui.Box().Style(s.Width(5), s.Height(5), s.Radius(1), s.Background(p.OnAccent))
+												})
+											}
+											if !disabled {
+												cell.OnClick(func() {
+													tc.OutpaintAnchor.Set(anc)
+													if pr := tc.OutpaintPreset.Peek(); pr != "" {
+														tc.setOutpaintManualAndSyncDrafts(computeOutpaintPreset(
+															canvas.WorkingWidth, canvas.WorkingHeight, pr, anc,
+														))
+													} else {
+														cur := tc.OutpaintManual.Peek()
+														if cur.Left+cur.Right+cur.Top+cur.Bottom > 0 {
+															tc.setOutpaintManualAndSyncDrafts(distributeOutpaintAnchor(
+																cur.Left+cur.Right, cur.Top+cur.Bottom, anc,
+															))
+														}
+													}
+												})
+											}
 										}
 									})
 								}
 							})
-						}
-					})
+						})
 
-					// 2x2 Side Pixel Inputs (Top/Bottom, Left/Right) - commit on Enter to avoid focus loss mid-number
-					renderSide := func(labelKey string, val int, set func(int)) {
-						sig := ui.NewSignal(strconv.Itoa(val))
-						ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(4)).Children(func() {
-							ui.Text(a.T(labelKey)).Style(s.FontSize(11), s.TextColor(p.TextMuted), s.Shrink(0))
-							PsTextField(a, TextFieldOptions{
-								Value: sig, Compact: true,
-								OnSubmit: func(txt string) {
-									if n, err := strconv.Atoi(strings.TrimSpace(txt)); err == nil && n >= 0 {
-										tc.OutpaintPreset.Set("")
-										set(n)
+						// Persistent 2x2 Side Pixel Inputs: unified [label][right-aligned num][px] capsule,
+						// live-updating OutpaintManual on every keystroke without losing focus.
+						renderSideCell := func(key, labelKey string, sig *ui.Signal[string], getVal func(OutpaintExpansion) int, setVal func(*OutpaintExpansion, int)) {
+							focused := ui.NewSignal(false)
+							commitNum := func(n int) {
+								if n < 0 {
+									n = 0
+								}
+								tc.OutpaintPreset.Set("")
+								cur := tc.OutpaintManual.Peek()
+								if getVal(cur) != n {
+									setVal(&cur, n)
+									tc.OutpaintManual.Set(cur)
+								}
+							}
+							ui.Row().Style(
+								s.Grow(1), s.MinWidth(0), s.Height(28), s.Padding(0, 6), s.Gap(3), s.Radius(4),
+								s.Align(s.Center),
+								s.Background(func() s.Color { return a.Palette().InputBg }),
+								s.BorderWidth(1),
+								s.BorderColor(func() s.Color {
+									if focused.Get() {
+										return a.Palette().Accent
 									}
-								},
+									return a.Palette().InputBorder
+								}),
+								s.Opacity(func() float32 {
+									if tc.OutpaintCanvas.Get() == nil || tc.OutpaintCropBusy.Get() {
+										return 0.45
+									}
+									return 1
+								}),
+							).Children(func() {
+								ui.Text(a.T(labelKey)).Style(s.FontSize(11), s.TextColor(p.TextSubtle), s.Shrink(0))
+								inp := ui.TextInput(sig)
+								inp.Key(key)
+								inp.ReadOnly(func() bool {
+									return tc.OutpaintCanvas.Get() == nil || tc.OutpaintCropBusy.Get()
+								})
+								inp.Style(
+									s.Grow(1), s.MinWidth(0), s.Height(26),
+									s.FontSize(11), s.TextAlign(s.End),
+									s.TextColor(func() s.Color { return a.Palette().Text }),
+									s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent), s.Padding(0),
+								)
+								inp.OnFocus(func(on bool) {
+									focused.Set(on)
+									a.OnTextInputFocusChange(on)
+									if !on {
+										clean := digitsOnlyString(sig.Peek())
+										n := 0
+										if clean != "" {
+											if parsed, err := strconv.Atoi(clean); err == nil && parsed > 0 {
+												n = parsed
+											}
+										}
+										commitNum(n)
+										norm := strconv.Itoa(n)
+										if sig.Peek() != norm {
+											sig.Set(norm)
+										}
+									}
+								})
+								inp.OnPointer(func(ev ui.PointerEvent) {
+									if ev.Kind == ui.PointerPress && tc.OutpaintCanvas.Peek() != nil && !tc.OutpaintCropBusy.Peek() {
+										a.ActivateTextInput()
+									}
+								})
+								inp.OnChange(func() {
+									if inp.Composing() {
+										return
+									}
+									raw := sig.Peek()
+									digits := digitsOnlyString(raw)
+									if digits != raw {
+										sig.Set(digits)
+									}
+									if digits == "" {
+										commitNum(0)
+										return
+									}
+									if n, err := strconv.Atoi(digits); err == nil && n >= 0 {
+										commitNum(n)
+									}
+								})
+								inp.OnSubmit(func() {
+									if inp.Composing() {
+										return
+									}
+									a.RestorePhotoshopFocus()
+								})
+								inp.OnTextKey(func(k ui.TextKey) bool {
+									if k.Key == ui.KeyEscape && k.Mods == 0 {
+										a.RestorePhotoshopFocus()
+										return true
+									}
+									if k.Key == ui.KeyUp || k.Key == ui.KeyDown {
+										step := 1
+										if k.Mods&ui.Shift != 0 {
+											step = 10
+										}
+										cur := getVal(tc.OutpaintManual.Peek())
+										if k.Key == ui.KeyUp {
+											cur += step
+										} else {
+											cur = max(0, cur-step)
+										}
+										commitNum(cur)
+										sig.Set(strconv.Itoa(cur))
+										return true
+									}
+									return false
+								})
+								ui.Text("px").Style(s.FontSize(10), s.TextColor(p.TextSubtle), s.Shrink(0))
 							})
-						})
-					}
-					ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(5)).Children(func() {
-						ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-							renderSide("outpaint_side_top", exp.Top, func(n int) {
-								cur := tc.OutpaintManual.Peek()
-								cur.Top = n
-								tc.OutpaintManual.Set(cur)
+						}
+
+						ui.Column().Style(s.Grow(1), s.MinWidth(0), s.Gap(4)).Children(func() {
+							ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+								renderSideCell("op-side-top", "outpaint_side_top", tc.OutpaintSideTop,
+									func(e OutpaintExpansion) int { return e.Top },
+									func(e *OutpaintExpansion, v int) { e.Top = v })
+								renderSideCell("op-side-bottom", "outpaint_side_bottom", tc.OutpaintSideBottom,
+									func(e OutpaintExpansion) int { return e.Bottom },
+									func(e *OutpaintExpansion, v int) { e.Bottom = v })
 							})
-							renderSide("outpaint_side_bottom", exp.Bottom, func(n int) {
-								cur := tc.OutpaintManual.Peek()
-								cur.Bottom = n
-								tc.OutpaintManual.Set(cur)
-							})
-						})
-						ui.Row().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-							renderSide("outpaint_side_left", exp.Left, func(n int) {
-								cur := tc.OutpaintManual.Peek()
-								cur.Left = n
-								tc.OutpaintManual.Set(cur)
-							})
-							renderSide("outpaint_side_right", exp.Right, func(n int) {
-								cur := tc.OutpaintManual.Peek()
-								cur.Right = n
-								tc.OutpaintManual.Set(cur)
+							ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+								renderSideCell("op-side-left", "outpaint_side_left", tc.OutpaintSideLeft,
+									func(e OutpaintExpansion) int { return e.Left },
+									func(e *OutpaintExpansion, v int) { e.Left = v })
+								renderSideCell("op-side-right", "outpaint_side_right", tc.OutpaintSideRight,
+									func(e OutpaintExpansion) int { return e.Right },
+									func(e *OutpaintExpansion, v int) { e.Right = v })
 							})
 						})
 					})
-				})
-			}
-		})
-
-		// Live target dimensions & plan summary
-		if plan := tc.OutpaintPlan.Get(); plan != nil {
-			modeTxt := a.T("outpaint_preview_whole")
-			if plan.EffectiveMode == "strip" {
-				modeTxt = a.T("outpaint_preview_strip", "count", strconv.Itoa(plan.StageCount))
-			}
-			summary := fmt.Sprintf("%d×%d → %d×%d · %s · %s",
-				plan.OrigWidth, plan.OrigHeight, plan.TargetWidth, plan.TargetHeight,
-				modeTxt, a.T("outpaint_calls_count", "count", strconv.Itoa(plan.TotalCalls)))
-			ui.Column().Style(
-				s.Width(s.Fill), s.Padding(6, 8), s.Gap(3), s.Radius(5),
-				s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border),
-			).Children(func() {
-				ui.Text(summary).Style(s.FontSize(11), s.TextColor(p.Text))
-				if plan.WillScaleForNativeLimit {
-					ui.Text(a.T("outpaint_native_scale_limit_tip")).Style(s.FontSize(10), s.TextColor(p.Warning))
 				}
 			})
-		}
 
-		// Outpaint model picker
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(a.T("label_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			mOpts := make([]SelectOption, 0, len(models))
-			for _, m := range models {
-				mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
-			}
-			PsSelect(a, SelectOptions{
-				Value: modelID, Options: mOpts, Searchable: true, ShowGroupPills: true,
-				OnChange: func(v string) { tc.OutpaintModelID.Set(v) },
-			})
-		})
-
-		// Execution mode (non-native models)
-		if !isNative {
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(a.T("outpaint_label_mode")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-				PsRadioButtons(a, []RadioOption{
-					{Value: "auto", Label: a.T("outpaint_mode_auto")},
-					{Value: "whole", Label: a.T("outpaint_mode_whole")},
-					{Value: "strip", Label: a.T("outpaint_mode_strip")},
-				}, execMode, false, func(v string) { tc.OutpaintExecMode.Set(v) })
-			})
-			if uis := tc.OutpaintUIState.Get(); uis != nil && uis.ModelID == modelID {
-				renderModelControls(a, tc.outpaintCreateCtrl, uis, tc.OutpaintControls.Get(), func(mut func(*CreateControls)) {
-					next := tc.OutpaintControls.Peek()
-					mut(&next)
-					tc.OutpaintControls.Set(next)
-				}, func() {})
-			}
-		}
-
-		// Optional outpaint prompt
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(a.T("label_prompt_optional")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			PsTextField(a, TextFieldOptions{
-				Value:       tc.OutpaintPrompt,
-				Placeholder: a.T("outpaint_placeholder_prompt"),
-			})
-		})
-	}, miniDock, func() {
-		lbl := a.T("outpaint_btn_start")
-		icon := IconName("")
-		if tc.OutpaintQueued.Get() {
-			lbl = a.T("btn_task_queued")
-			icon = IconCheck
-		} else if plan := tc.OutpaintPlan.Get(); plan != nil && plan.PriceEstimateText != "" {
-			lbl += "  " + plan.PriceEstimateText
-		}
-		PsButton(a, ButtonOptions{
-			Label: lbl, Icon: icon, Variant: BtnPrimary, FullWidth: true,
-			Disabled: !canSubmit, Loading: tc.OutpaintBusy.Get(),
-			OnClick: func() {
-				if !canSubmit || canvas == nil {
+			// No-document hint & live target dimensions preview bar (inside Expansion field)
+			ui.Dynamic(func() {
+				snap := a.Snapshot.Get()
+				canvas := tc.OutpaintCanvas.Get()
+				if canvas == nil {
+					ui.Text(a.T("outpaint_no_document")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
 					return
 				}
-				tc.OutpaintBusy.Set(true)
-				modeArg := execMode
-				if isNative {
-					modeArg = "whole"
+				hasCropResult, _, cropExp := outpaintCropFlags(snap, canvas)
+				exp := tc.OutpaintManual.Get()
+				if hasCropResult {
+					exp = cropExp
 				}
-				args := map[string]any{
-					"modelId":               modelID,
-					"mode":                  modeArg,
-					"expansion":             exp,
-					"alreadyExpandedByCrop": hasCropResult,
-					"documentId":            canvas.DocumentID,
+				hasExp := exp.Top > 0 || exp.Right > 0 || exp.Bottom > 0 || exp.Left > 0
+				if !hasExp {
+					return
 				}
-				if hasCropResult && snap.OutpaintState.DetectedExpansion != nil {
-					args["originalRect"] = snap.OutpaintState.DetectedExpansion.OriginalRect
-				}
-				if pr := strings.TrimSpace(tc.OutpaintPrompt.Peek()); pr != "" {
-					args["prompt"] = pr
-				}
-				if !isNative {
-					args["controls"] = tc.OutpaintControls.Peek()
-				}
-				var res struct {
-					TaskID string `json:"taskId"`
-					Status string `json:"status"`
-				}
-				a.RPC("outpaint.run", args, &res, func(err error) {
-					tc.OutpaintBusy.Set(false)
-					if err != nil {
-						a.PushToast("error", err.Error())
-						return
+				plan := tc.OutpaintPlan.Get()
+				origW, origH := canvas.WorkingWidth, canvas.WorkingHeight
+				if hasCropResult && snap != nil && snap.OutpaintState.DetectedExpansion != nil && snap.OutpaintState.DetectedExpansion.OriginalRect != nil {
+					or := snap.OutpaintState.DetectedExpansion.OriginalRect
+					if or.Width > 0 && or.Height > 0 {
+						origW = int(math.Round(or.Width))
+						origH = int(math.Round(or.Height))
 					}
-					tc.OutpaintPreset.Set("")
-					tc.OutpaintManual.Set(OutpaintExpansion{})
-					tc.OutpaintPlan.Set(nil)
-					tc.lastOutpaintKey = ""
-					if res.Status == "running" && res.TaskID != "" {
-						tc.OutpaintQueued.Set(true)
-						go func() {
-							time.Sleep(750 * time.Millisecond)
-							a.PostUI(func() { tc.OutpaintQueued.Set(false) })
-						}()
-					} else if res.Status == "completed" {
-						a.PushToast("success", a.T("outpaint_toast_completed"))
+				}
+				if plan != nil && plan.OrigWidth > 0 && plan.OrigHeight > 0 {
+					origW = plan.OrigWidth
+					origH = plan.OrigHeight
+				}
+				targetW := origW + exp.Left + exp.Right
+				targetH := origH + exp.Top + exp.Bottom
+				if plan != nil && plan.TargetWidth > 0 && plan.TargetHeight > 0 {
+					targetW = plan.TargetWidth
+					targetH = plan.TargetHeight
+				}
+				modeSummary := ""
+				if plan != nil && plan.TotalCalls > 0 {
+					if plan.EffectiveMode == "strip" {
+						modeSummary = " · " + a.T("outpaint_preview_strip", "count", strconv.Itoa(plan.TotalCalls))
+					} else {
+						modeSummary = " · " + a.T("outpaint_preview_whole")
+					}
+				}
+				ui.Row().Style(
+					s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
+					s.Padding(4, 8), s.Radius(4),
+					s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(p.Border),
+				).Children(func() {
+					ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(0)).Children(func() {
+						ui.Text(fmt.Sprintf("%d×%d → ", origW, origH)).Style(s.FontSize(11), s.TextColor(p.TextMuted), s.SingleLine(true))
+						ui.Text(fmt.Sprintf("%d×%d", targetW, targetH)).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(p.Text), s.SingleLine(true))
+						if modeSummary != "" {
+							ui.Text(modeSummary).Style(s.FontSize(11), s.TextColor(p.TextMuted), s.SingleLine(true))
+						}
+					})
+					if plan != nil && plan.WillScaleForNativeLimit {
+						warn := ui.Box().Style(s.Width(14), s.Height(14), s.Align(s.Center), s.Justify(s.Center), s.Shrink(0)).
+							Tooltip(a.T("outpaint_native_scale_limit_tip"))
+						warn.Children(func() {
+							if svg := a.Icons.Get(IconAlertTriangle); svg != nil {
+								ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.Warning))
+							}
+						})
 					}
 				})
-			},
-			OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
+			})
+		})
+
+		// 3. Execution mode: full-width equal 3-column options (non-native models only)
+		ui.Dynamic(func() {
+			models := tc.OutpaintModels.Get()
+			modelID := tc.OutpaintModelID.Get()
+			execMode := tc.OutpaintExecMode.Get()
+			cropBusy := tc.OutpaintCropBusy.Get()
+			var selModel *OutpaintModelSummary
+			for i := range models {
+				if models[i].ID == modelID {
+					cp := models[i]
+					selModel = &cp
+					break
+				}
+			}
+			if selModel == nil || selModel.IsNativeOutpaint {
+				return
+			}
+			modeOpts := []RadioOption{
+				{Value: "auto", Label: a.T("outpaint_mode_auto")},
+				{Value: "whole", Label: a.T("outpaint_mode_whole")},
+				{Value: "strip", Label: a.T("outpaint_mode_strip")},
+			}
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(a.T("outpaint_label_mode")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				ui.Row().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					for _, item := range modeOpts {
+						opt := item
+						activeMode := opt.Value == execMode
+						bg := p.Surface
+						fg := p.TextMuted
+						border := p.InputBorder
+						if activeMode {
+							bg = p.Accent
+							fg = p.OnAccent
+							border = p.Accent
+						}
+						btn := ui.ButtonBase().Style(
+							s.Grow(1), s.MinWidth(0), s.Height(26), s.Padding(0, 6), s.Radius(4),
+							s.Background(bg), s.BorderWidth(1), s.BorderColor(border),
+							s.Align(s.Center), s.Justify(s.Center),
+							ColorTransition(reduce),
+						)
+						if cropBusy {
+							btn.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
+						} else {
+							btn.Style(s.Cursor(s.CursorPointer))
+							if !activeMode {
+								btn.Style(
+									s.Hover(s.Background(s.Palette.SurfaceHover), s.BorderColor(s.Palette.BorderStrong)),
+									s.Pressed(s.Background(s.Palette.SurfacePressed)),
+								)
+							}
+						}
+						btn.Children(func() {
+							ui.Text(opt.Label).Style(s.FontSize(11), s.SingleLine(true), s.TextColor(fg))
+						})
+						if !cropBusy {
+							btn.OnClick(func() {
+								if opt.Value != execMode {
+									tc.OutpaintExecMode.Set(opt.Value)
+								}
+							})
+						}
+					}
+				})
+			})
+		})
+
+		// 4. Optional outpaint prompt (persistent 2-line TextArea, positioned ABOVE model controls)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(a.T("label_prompt_optional")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+			promptFocused := ui.NewSignal(false)
+			shell := ui.Column().Style(
+				s.Width(s.Fill), s.Radius(4), s.Padding(6, 8),
+				s.Background(func() s.Color { return a.Palette().InputBg }),
+				s.BorderWidth(1),
+				s.BorderColor(func() s.Color {
+					if promptFocused.Get() {
+						return a.Palette().Accent
+					}
+					return a.Palette().InputBorder
+				}),
+				ColorTransition(reduce),
+			)
+			shell.Children(func() {
+				area := ui.TextArea(tc.OutpaintPrompt).
+					Lines(2, 4).
+					Placeholder(a.T("outpaint_placeholder_prompt"))
+				area.Key("outpaint-prompt")
+				area.Style(
+					s.Width(s.Fill), s.MinHeight(44), s.MaxHeight(96),
+					s.FontSize(12),
+					s.TextColor(func() s.Color { return a.Palette().Text }),
+					s.PlaceholderColor(func() s.Color { return a.Palette().Placeholder }),
+					s.Background(s.Transparent), s.BorderWidth(0), s.BorderColor(s.Transparent), s.Padding(0),
+				)
+				area.OnFocus(func(on bool) {
+					promptFocused.Set(on)
+					a.OnTextInputFocusChange(on)
+				})
+				area.OnPointer(func(ev ui.PointerEvent) {
+					if ev.Kind == ui.PointerPress {
+						a.ActivateTextInput()
+					}
+				})
+				area.OnSubmit(func() {
+					if area.Composing() {
+						return
+					}
+					a.RestorePhotoshopFocus()
+					handleRun()
+				})
+				area.OnTextKey(func(k ui.TextKey) bool {
+					if k.Key == ui.KeyEscape && k.Mods == 0 {
+						a.RestorePhotoshopFocus()
+						return true
+					}
+					return false
+				})
+			})
+		})
+
+		// 5. Slim model controls (non-native models only; batch count hidden)
+		ui.Dynamic(func() {
+			models := tc.OutpaintModels.Get()
+			modelID := tc.OutpaintModelID.Get()
+			isNative := false
+			for i := range models {
+				if models[i].ID == modelID {
+					isNative = models[i].IsNativeOutpaint
+					break
+				}
+			}
+			uis := tc.OutpaintUIState.Get()
+			if isNative || uis == nil || uis.ModelID != modelID {
+				return
+			}
+			slim := *uis
+			slim.Capabilities.Count = false
+			slim.SupportsBatchCount = false
+			renderModelControls(a, tc.outpaintCreateCtrl, &slim, tc.OutpaintControls.Get(), func(mut func(*CreateControls)) {
+				next := tc.OutpaintControls.Peek()
+				mut(&next)
+				tc.OutpaintControls.Set(next)
+			}, nil)
+		})
+	}, miniDock, func() {
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			canvas := tc.OutpaintCanvas.Get()
+			modelID := tc.OutpaintModelID.Get()
+			hasCropResult, isWaitingCrop, cropExp := outpaintCropFlags(snap, canvas)
+			exp := tc.OutpaintManual.Get()
+			if hasCropResult {
+				exp = cropExp
+			}
+			hasExp := exp.Top > 0 || exp.Right > 0 || exp.Bottom > 0 || exp.Left > 0
+			busy := tc.OutpaintBusy.Get()
+			cropBusy := tc.OutpaintCropBusy.Get()
+			canSubmit := modelID != "" && canvas != nil && hasExp && !isWaitingCrop && !busy && !cropBusy
+			runningIDs := runningTaskIDsByTab(snap, "outpaint")
+
+			lbl := a.T("outpaint_btn_start")
+			icon := IconName("")
+			if tc.OutpaintQueued.Get() {
+				lbl = a.T("btn_task_queued")
+				icon = IconCheck
+			} else if plan := tc.OutpaintPlan.Get(); plan != nil && hasExp {
+				priceText := ""
+				if snap != nil && snap.Settings.ShowPriceEstimate {
+					priceText = plan.PriceEstimateText
+				}
+				pill := ""
+				if plan.TotalCalls > 1 {
+					callsText := a.T("outpaint_calls_count", "count", strconv.Itoa(plan.TotalCalls))
+					if priceText != "" {
+						pill = callsText + " · " + priceText
+					} else {
+						pill = callsText
+					}
+				} else if priceText != "" {
+					pill = priceText
+				}
+				if pill != "" {
+					lbl += "  " + pill
+				}
+			}
+			tip := ""
+			if len(runningIDs) > 0 {
+				tip = a.T("tooltip_btn_right_click_cancel")
+			}
+			PsButton(a, ButtonOptions{
+				Label: lbl, Icon: icon, Variant: BtnPrimary, FullWidth: true,
+				Disabled: !canSubmit, Loading: busy, Title: tip,
+				OnClick:        handleRun,
+				OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
+			})
 		})
 	})
 }

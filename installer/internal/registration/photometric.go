@@ -118,45 +118,126 @@ func PrepareSmoothedFrame(frame Frame) PreparedSmoothedFrame {
 	grad := make([]float32, count)
 	lastX := w - 1
 
-	parallelFor(h, 64, func(sy0, ey0 int) {
-		for y := sy0; y < ey0; y++ {
-			row := y * w
-			for x := 0; x < w; x++ {
-				xl := x - 1
-				if xl < 0 {
-					xl = 0
+	if mask == nil {
+		parallelFor(h, 64, func(sy0, ey0 int) {
+			for y := sy0; y < ey0; y++ {
+				row := y * w
+				for x := 0; x < w; x++ {
+					xl := x - 1
+					if xl < 0 {
+						xl = 0
+					}
+					xr := x + 1
+					if xr > lastX {
+						xr = lastX
+					}
+					il, ic, ir := (row+xl)*3, (row+x)*3, (row+xr)*3
+					horiz[ic] = (src[il] + src[ic]*2 + src[ir]) * 0.25
+					horiz[ic+1] = (src[il+1] + src[ic+1]*2 + src[ir+1]) * 0.25
+					horiz[ic+2] = (src[il+2] + src[ic+2]*2 + src[ir+2]) * 0.25
 				}
-				xr := x + 1
-				if xr > lastX {
-					xr = lastX
-				}
-				il, ic, ir := (row+xl)*3, (row+x)*3, (row+xr)*3
-				horiz[ic] = (src[il] + src[ic]*2 + src[ir]) * 0.25
-				horiz[ic+1] = (src[il+1] + src[ic+1]*2 + src[ir+1]) * 0.25
-				horiz[ic+2] = (src[il+2] + src[ic+2]*2 + src[ir+2]) * 0.25
 			}
-		}
-	})
+		})
 
-	parallelFor(h, 64, func(sy0, ey0 int) {
-		for y := sy0; y < ey0; y++ {
-			yu := y - 1
-			if yu < 0 {
-				yu = 0
+		parallelFor(h, 64, func(sy0, ey0 int) {
+			for y := sy0; y < ey0; y++ {
+				yu := y - 1
+				if yu < 0 {
+					yu = 0
+				}
+				yd := y + 1
+				if yd >= h {
+					yd = h - 1
+				}
+				rU, rC, rD := yu*w, y*w, yd*w
+				for x := 0; x < w; x++ {
+					iu, ic, id := (rU+x)*3, (rC+x)*3, (rD+x)*3
+					rgb[ic] = (horiz[iu] + horiz[ic]*2 + horiz[id]) * 0.25
+					rgb[ic+1] = (horiz[iu+1] + horiz[ic+1]*2 + horiz[id+1]) * 0.25
+					rgb[ic+2] = (horiz[iu+2] + horiz[ic+2]*2 + horiz[id+2]) * 0.25
+				}
 			}
-			yd := y + 1
-			if yd >= h {
-				yd = h - 1
+		})
+	} else {
+		// Mask-aware separable [1,2,1] smoothing so masked-off 0 pixels outside validMask
+		// never contaminate boundary seam pixels (exact parity with photometric.ts).
+		invW := [5]float32{0, 1, 0.5, 1.0 / 3.0, 0.25}
+		parallelFor(h, 64, func(sy0, ey0 int) {
+			for y := sy0; y < ey0; y++ {
+				row := y * w
+				for x := 0; x < w; x++ {
+					idx := row + x
+					if mask[idx] == 0 {
+						continue
+					}
+					xl := x - 1
+					if xl < 0 {
+						xl = 0
+					}
+					xr := x + 1
+					if xr > lastX {
+						xr = lastX
+					}
+					wL := unclipped[row+xl]
+					wC := unclipped[idx] << 1
+					wR := unclipped[row+xr]
+					wSum := int(wL) + int(wC) + int(wR)
+					il, ic, ir := (row+xl)*3, idx*3, (row+xr)*3
+					if wSum == 4 {
+						horiz[ic] = (src[il] + src[ic]*2 + src[ir]) * 0.25
+						horiz[ic+1] = (src[il+1] + src[ic+1]*2 + src[ir+1]) * 0.25
+						horiz[ic+2] = (src[il+2] + src[ic+2]*2 + src[ir+2]) * 0.25
+					} else if wSum == 0 {
+						horiz[ic], horiz[ic+1], horiz[ic+2] = src[ic], src[ic+1], src[ic+2]
+					} else {
+						sc := invW[wSum]
+						fL, fC, fR := float32(wL), float32(wC), float32(wR)
+						horiz[ic] = (src[il]*fL + src[ic]*fC + src[ir]*fR) * sc
+						horiz[ic+1] = (src[il+1]*fL + src[ic+1]*fC + src[ir+1]*fR) * sc
+						horiz[ic+2] = (src[il+2]*fL + src[ic+2]*fC + src[ir+2]*fR) * sc
+					}
+				}
 			}
-			rU, rC, rD := yu*w, y*w, yd*w
-			for x := 0; x < w; x++ {
-				iu, ic, id := (rU+x)*3, (rC+x)*3, (rD+x)*3
-				rgb[ic] = (horiz[iu] + horiz[ic]*2 + horiz[id]) * 0.25
-				rgb[ic+1] = (horiz[iu+1] + horiz[ic+1]*2 + horiz[id+1]) * 0.25
-				rgb[ic+2] = (horiz[iu+2] + horiz[ic+2]*2 + horiz[id+2]) * 0.25
+		})
+
+		parallelFor(h, 64, func(sy0, ey0 int) {
+			for y := sy0; y < ey0; y++ {
+				yu := y - 1
+				if yu < 0 {
+					yu = 0
+				}
+				yd := y + 1
+				if yd >= h {
+					yd = h - 1
+				}
+				rU, rC, rD := yu*w, y*w, yd*w
+				for x := 0; x < w; x++ {
+					idx := rC + x
+					if mask[idx] == 0 {
+						continue
+					}
+					wU := unclipped[rU+x]
+					wC := unclipped[idx] << 1
+					wD := unclipped[rD+x]
+					wSum := int(wU) + int(wC) + int(wD)
+					iu, ic, id := (rU+x)*3, idx*3, (rD+x)*3
+					if wSum == 4 {
+						rgb[ic] = (horiz[iu] + horiz[ic]*2 + horiz[id]) * 0.25
+						rgb[ic+1] = (horiz[iu+1] + horiz[ic+1]*2 + horiz[id+1]) * 0.25
+						rgb[ic+2] = (horiz[iu+2] + horiz[ic+2]*2 + horiz[id+2]) * 0.25
+					} else if wSum == 0 {
+						rgb[ic], rgb[ic+1], rgb[ic+2] = horiz[ic], horiz[ic+1], horiz[ic+2]
+					} else {
+						sc := invW[wSum]
+						fU, fC, fD := float32(wU), float32(wC), float32(wD)
+						rgb[ic] = (horiz[iu]*fU + horiz[ic]*fC + horiz[id]*fD) * sc
+						rgb[ic+1] = (horiz[iu+1]*fU + horiz[ic+1]*fC + horiz[id+1]*fD) * sc
+						rgb[ic+2] = (horiz[iu+2]*fU + horiz[ic+2]*fC + horiz[id+2]*fD) * sc
+					}
+				}
 			}
-		}
-	})
+		})
+	}
 
 	parallelFor(h-2, 64, func(sy0, ey0 int) {
 		for y := 1 + sy0; y < 1+ey0; y++ {
@@ -449,6 +530,133 @@ func lumaOf(rgb [3]float64) float64 {
 	return 0.299*rgb[0] + 0.587*rgb[1] + 0.114*rgb[2]
 }
 
+type validMaskSamplingGeom struct {
+	step        int
+	seamDistMap []uint16
+	invSeamSpan float64
+}
+
+func buildValidMaskSamplingGeometry(mask []byte, w, h, maxSamples int) validMaskSamplingGeom {
+	total := w * h
+	if len(mask) < total || total <= 0 {
+		step := int(math.Ceil(math.Sqrt(float64(total) / float64(maxSamples))))
+		if step < 2 {
+			step = 2
+		}
+		return validMaskSamplingGeom{step: step}
+	}
+	validCount := 0
+	minX, maxX := w, -1
+	minY, maxY := h, -1
+	for y := 0; y < h; y++ {
+		row := y * w
+		for x := 0; x < w; x++ {
+			if mask[row+x] != 0 {
+				validCount++
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+		}
+	}
+	validFrac := float64(validCount) / float64(total)
+	var step int
+	if validCount > 0 && validFrac < 0.85 {
+		minStep := 2
+		if validCount < 2000 {
+			minStep = 1
+		}
+		step = int(math.Ceil(math.Sqrt(float64(validCount) / float64(maxSamples))))
+		if step < minStep {
+			step = minStep
+		}
+	} else {
+		step = int(math.Ceil(math.Sqrt(float64(total) / float64(maxSamples))))
+		if step < 2 {
+			step = 2
+		}
+	}
+	if validCount <= 0 || validCount >= total {
+		return validMaskSamplingGeom{step: step}
+	}
+
+	const inf uint16 = 65534
+	dist := make([]uint16, total)
+	for i := 0; i < total; i++ {
+		if mask[i] != 0 {
+			dist[i] = inf
+		}
+	}
+	for y := 0; y < h; y++ {
+		row := y * w
+		for x := 0; x < w; x++ {
+			idx := row + x
+			d := dist[idx]
+			if d == 0 {
+				continue
+			}
+			if x > 0 {
+				if dl := dist[idx-1] + 1; dl < d {
+					d = dl
+				}
+			}
+			if y > 0 {
+				if du := dist[idx-w] + 1; du < d {
+					d = du
+				}
+			}
+			dist[idx] = d
+		}
+	}
+	for y := h - 1; y >= 0; y-- {
+		row := y * w
+		for x := w - 1; x >= 0; x-- {
+			idx := row + x
+			d := dist[idx]
+			if d == 0 {
+				continue
+			}
+			if x+1 < w {
+				if dr := dist[idx+1] + 1; dr < d {
+					d = dr
+				}
+			}
+			if y+1 < h {
+				if dd := dist[idx+w] + 1; dd < d {
+					d = dd
+				}
+			}
+			dist[idx] = d
+		}
+	}
+	validW := maxX - minX + 1
+	validH := maxY - minY + 1
+	if validW < 1 {
+		validW = 1
+	}
+	if validH < 1 {
+		validH = 1
+	}
+	seamSpan := float64(validW)
+	if float64(validH) < seamSpan {
+		seamSpan = float64(validH)
+	}
+	return validMaskSamplingGeom{
+		step:        step,
+		seamDistMap: dist,
+		invSeamSpan: 1.0 / seamSpan,
+	}
+}
+
 // FitPhotometricModel fits & validates a global non-destructive PhotometricModel
 // (affine luminance/RGB, smooth monotone 9-knot RGB Curves, and optional 3x3 Channel Mixer)
 // with OKLab perceptual & tone-band safety gates matching src/core/registration/photometric.ts.
@@ -457,10 +665,8 @@ func FitPhotometricModel(ref, mov Frame, refPrep, movPrep PreparedSmoothedFrame)
 	if w != mov.Width || h != mov.Height || w < 16 || h < 16 {
 		return &PhotometricModel{Gains: [3]float64{1, 1, 1}, Kind: "identity", BrightnessGain: 1, SaturationScale: 1, RejectionReason: "invalid-frame"}
 	}
-	step := int(math.Ceil(math.Sqrt(float64(w*h) / float64(photoMaxSamples))))
-	if step < 2 {
-		step = 2
-	}
+	geom := buildValidMaskSamplingGeometry(refPrep.ValidMask, w, h, photoMaxSamples)
+	step := geom.step
 	start := step / 2
 	if start < 1 {
 		start = 1
@@ -480,11 +686,19 @@ func FitPhotometricModel(ref, mov Frame, refPrep, movPrep PreparedSmoothedFrame)
 			grad := math.Max(float64(refPrep.Gradient[idx]), float64(movPrep.Gradient[idx]))
 			flatW := 1.0 / (1.0 + (grad/22.0)*(grad/22.0))
 			nx := (float64(x) + 0.5) / float64(w)
-			edgeDist := math.Min(math.Min(nx, 1-nx), math.Min(ny, 1-ny))
-			isSeam := edgeDist < 0.20
-			seamW := 1.0
-			if isSeam {
-				seamW = 1.65
+			var isSeam bool
+			var seamW float64
+			if geom.seamDistMap != nil {
+				normEdgeDist := math.Min(1.0, float64(geom.seamDistMap[idx])*geom.invSeamSpan)
+				isSeam = normEdgeDist < 0.22
+				seamW = 1.0 + 2.2*math.Exp(-normEdgeDist/0.16)
+			} else {
+				edgeDist := math.Min(math.Min(nx, 1-nx), math.Min(ny, 1-ny))
+				isSeam = edgeDist < 0.20
+				seamW = 1.0
+				if isSeam {
+					seamW = 1.65
+				}
 			}
 			gx, gy := x/step, y/step
 			hash := uint32(gx*73856093) ^ uint32(gy*19349663)
@@ -1079,6 +1293,17 @@ func FitSpatialColorField(
 	globalModel *PhotometricModel,
 	refPrep, movPrep PreparedSmoothedFrame,
 ) *SpatialColorField {
+	return FitSpatialColorFieldWithMode(ref, mov, globalModel, refPrep, movPrep, false)
+}
+
+// FitSpatialColorFieldWithMode supports standard full-frame mode and outpaint seam mode
+// (anchored on validMask interior seams with stronger screened outward decay to 0).
+func FitSpatialColorFieldWithMode(
+	ref, mov Frame,
+	globalModel *PhotometricModel,
+	refPrep, movPrep PreparedSmoothedFrame,
+	outpaintMode bool,
+) *SpatialColorField {
 	w, h := ref.Width, ref.Height
 	if w != mov.Width || h != mov.Height || w < 24 || h < 24 {
 		return nil
@@ -1088,10 +1313,22 @@ func FitSpatialColorField(
 		compiled = CompilePhotometric(globalModel)
 	}
 
-	step := int(math.Ceil(math.Sqrt(float64(w*h) / float64(spatialMaxSamples))))
-	if step < 2 {
-		step = 2
+	maxDelta := spatialMaxDelta
+	if outpaintMode {
+		maxDelta = 18.0
 	}
+
+	var geom validMaskSamplingGeom
+	if outpaintMode && len(refPrep.ValidMask) == w*h {
+		geom = buildValidMaskSamplingGeometry(refPrep.ValidMask, w, h, spatialMaxSamples)
+	} else {
+		step := int(math.Ceil(math.Sqrt(float64(w*h) / float64(spatialMaxSamples))))
+		if step < 2 {
+			step = 2
+		}
+		geom.step = step
+	}
+	step := geom.step
 	start := step / 2
 	if start < 1 {
 		start = 1
@@ -1115,7 +1352,13 @@ func FitSpatialColorField(
 			grad := math.Max(float64(refPrep.Gradient[idx]), float64(movPrep.Gradient[idx]))
 			flatW := 1.0 / (1.0 + (grad/24.0)*(grad/24.0))
 			nx := (float64(x) + 0.5) / float64(w)
-			edgeD := math.Min(math.Min(nx, 1-nx), math.Min(ny, 1-ny))
+			var isSeam bool
+			if geom.seamDistMap != nil {
+				isSeam = float64(geom.seamDistMap[idx])*geom.invSeamSpan < 0.22
+			} else {
+				edgeD := math.Min(math.Min(nx, 1-nx), math.Min(ny, 1-ny))
+				isSeam = edgeD < 0.20
+			}
 			gx, gy := x/step, y/step
 			hash := uint32(gx*73856093) ^ uint32(gy*19349663)
 			samples = append(samples, spatialSample{
@@ -1124,7 +1367,7 @@ func FitSpatialColorField(
 				refLuma:    0.299*r0 + 0.587*r1 + 0.114*r2,
 				delta:      [3]float64{r0 - g0, r1 - g1, r2 - g2},
 				flatW:      flatW,
-				isSeam:     edgeD < 0.20,
+				isSeam:     isSeam,
 				validation: (hash & 3) == 0,
 			})
 		}
@@ -1175,6 +1418,59 @@ func FitSpatialColorField(
 	anchoredCells := 0
 	anchoredLumaSum := 0.0
 
+	var validCellFlags, seamCellFlags []byte
+	validCellCount := cellCount
+	totalSeamBoundaryCells := 0
+	if outpaintMode && len(refPrep.ValidMask) == w*h {
+		validCellFlags = make([]byte, cellCount)
+		cellValidPx := make([]int, cellCount)
+		cellTotalPx := make([]int, cellCount)
+		scanStep := step
+		if scanStep > 4 {
+			scanStep = 4
+		}
+		if scanStep < 1 {
+			scanStep = 1
+		}
+		for y := 0; y < h; y += scanStep {
+			cy := clampI(int(((float64(y)+0.5)/float64(h))*float64(gridH)), 0, gridH-1)
+			rowOff := y * w
+			cellRow := cy * gridW
+			for x := 0; x < w; x += scanStep {
+				cx := clampI(int(((float64(x)+0.5)/float64(w))*float64(gridW)), 0, gridW-1)
+				cIdx := cellRow + cx
+				cellTotalPx[cIdx]++
+				if refPrep.ValidMask[rowOff+x] != 0 {
+					cellValidPx[cIdx]++
+				}
+			}
+		}
+		validCellCount = 0
+		for i := 0; i < cellCount; i++ {
+			if cellTotalPx[i] > 0 && float64(cellValidPx[i])/float64(cellTotalPx[i]) >= 0.20 {
+				validCellFlags[i] = 1
+				validCellCount++
+			}
+		}
+		seamCellFlags = make([]byte, cellCount)
+		for cy := 0; cy < gridH; cy++ {
+			for cx := 0; cx < gridW; cx++ {
+				idx := cy*gridW + cx
+				if validCellFlags[idx] == 0 {
+					continue
+				}
+				touchesExp := (cx > 0 && validCellFlags[idx-1] == 0) ||
+					(cx+1 < gridW && validCellFlags[idx+1] == 0) ||
+					(cy > 0 && validCellFlags[idx-gridW] == 0) ||
+					(cy+1 < gridH && validCellFlags[idx+gridW] == 0)
+				if touchesExp {
+					seamCellFlags[idx] = 1
+					totalSeamBoundaryCells++
+				}
+			}
+		}
+	}
+
 	for cy := 0; cy < gridH; cy++ {
 		for cx := 0; cx < gridW; cx++ {
 			idx := cy*gridW + cx
@@ -1184,7 +1480,11 @@ func FitSpatialColorField(
 			}
 			anchoredCells++
 			borderScale := 1.0
-			if cx < 2 || cx >= gridW-2 || cy < 2 || cy >= gridH-2 {
+			if outpaintMode && seamCellFlags != nil {
+				if seamCellFlags[idx] != 0 {
+					borderScale = 2.5
+				}
+			} else if cx < 2 || cx >= gridW-2 || cy < 2 || cy >= gridH-2 {
 				borderScale = 2.0
 			}
 			cellWeight[idx] = float32(borderScale * math.Min(1.0, float64(len(bkt))/8.0))
@@ -1311,6 +1611,7 @@ func FitSpatialColorField(
 	copy(deltas, target)
 	const lambdaLap = 1.8
 	const lambdaZero = 0.04
+	const outpaintUnanchoredLambdaZero = 0.18
 	const omega = 1.45
 	for iter := 0; iter < 80; iter++ {
 		for cy := 0; cy < gridH; cy++ {
@@ -1350,14 +1651,18 @@ func FitSpatialColorField(
 					s2 += float64(deltas[n+2]) * ew
 					nbW += ew
 				}
-				den := wt + lambdaLap*nbW + lambdaZero
+				cellZero := lambdaZero
+				if outpaintMode && validCellFlags != nil && validCellFlags[idx] == 0 {
+					cellZero = outpaintUnanchoredLambdaZero
+				}
+				den := wt + lambdaLap*nbW + cellZero
 				o := idx * 3
 				gs0 := (wt*float64(target[o]) + lambdaLap*s0) / den
 				gs1 := (wt*float64(target[o+1]) + lambdaLap*s1) / den
 				gs2 := (wt*float64(target[o+2]) + lambdaLap*s2) / den
-				deltas[o] = float32(clampF(float64(deltas[o])+omega*(gs0-float64(deltas[o])), -spatialMaxDelta, spatialMaxDelta))
-				deltas[o+1] = float32(clampF(float64(deltas[o+1])+omega*(gs1-float64(deltas[o+1])), -spatialMaxDelta, spatialMaxDelta))
-				deltas[o+2] = float32(clampF(float64(deltas[o+2])+omega*(gs2-float64(deltas[o+2])), -spatialMaxDelta, spatialMaxDelta))
+				deltas[o] = float32(clampF(float64(deltas[o])+omega*(gs0-float64(deltas[o])), -maxDelta, maxDelta))
+				deltas[o+1] = float32(clampF(float64(deltas[o+1])+omega*(gs1-float64(deltas[o+1])), -maxDelta, maxDelta))
+				deltas[o+2] = float32(clampF(float64(deltas[o+2])+omega*(gs2-float64(deltas[o+2])), -maxDelta, maxDelta))
 			}
 		}
 	}
@@ -1369,35 +1674,60 @@ func FitSpatialColorField(
 		}
 	}
 
-	// Perimeter anchor check
+	// Perimeter / seam anchor check
 	anchoredFrac := float64(anchoredCells) / float64(cellCount)
-	sideHit := func(pred func(cx, cy int) bool) bool {
-		tot, hit := 0, 0
-		for cy := 0; cy < gridH; cy++ {
-			for cx := 0; cx < gridW; cx++ {
-				if !pred(cx, cy) {
-					continue
-				}
-				tot++
-				if hasLuma[cy*gridW+cx] != 0 {
-					hit++
-				}
-			}
+	if outpaintMode && validCellFlags != nil {
+		denom := validCellCount
+		if denom < 1 {
+			denom = 1
 		}
-		return tot > 0 && float64(hit)/float64(tot) >= 0.25
+		anchoredFrac = float64(anchoredCells) / float64(denom)
 	}
 	anchoredSides := 0
-	if sideHit(func(cx, cy int) bool { return cy < 2 }) {
-		anchoredSides++
-	}
-	if sideHit(func(cx, cy int) bool { return cy >= gridH-2 }) {
-		anchoredSides++
-	}
-	if sideHit(func(cx, cy int) bool { return cx < 2 }) {
-		anchoredSides++
-	}
-	if sideHit(func(cx, cy int) bool { return cx >= gridW-2 }) {
-		anchoredSides++
+	outpaintSeamAnchored := true
+	if outpaintMode && seamCellFlags != nil && totalSeamBoundaryCells > 0 {
+		anchoredSeamCells := 0
+		for i := 0; i < cellCount; i++ {
+			if seamCellFlags[i] != 0 && hasLuma[i] != 0 {
+				anchoredSeamCells++
+			}
+		}
+		seamFrac := float64(anchoredSeamCells) / float64(totalSeamBoundaryCells)
+		outpaintSeamAnchored = anchoredSeamCells >= 2 && seamFrac >= 0.35
+		if outpaintSeamAnchored {
+			anchoredSides = anchoredSeamCells
+			if anchoredSides > 4 {
+				anchoredSides = 4
+			}
+		}
+	} else {
+		sideHit := func(pred func(cx, cy int) bool) bool {
+			tot, hit := 0, 0
+			for cy := 0; cy < gridH; cy++ {
+				for cx := 0; cx < gridW; cx++ {
+					if !pred(cx, cy) {
+						continue
+					}
+					tot++
+					if hasLuma[cy*gridW+cx] != 0 {
+						hit++
+					}
+				}
+			}
+			return tot > 0 && float64(hit)/float64(tot) >= 0.25
+		}
+		if sideHit(func(cx, cy int) bool { return cy < 2 }) {
+			anchoredSides++
+		}
+		if sideHit(func(cx, cy int) bool { return cy >= gridH-2 }) {
+			anchoredSides++
+		}
+		if sideHit(func(cx, cy int) bool { return cx < 2 }) {
+			anchoredSides++
+		}
+		if sideHit(func(cx, cy int) bool { return cx >= gridW-2 }) {
+			anchoredSides++
+		}
 	}
 
 	// Held-out validation check
@@ -1431,7 +1761,8 @@ func FitSpatialColorField(
 	}
 
 	var baseSq, afterSq, baseSeamSq, afterSeamSq float64
-	valCnt, seamCnt := 0, 0
+	var baseShadowSq, afterShadowSq, baseShDa, baseShDb, afterShDa, afterShDb float64
+	valCnt, seamCnt, shadowCnt := 0, 0, 0
 	for _, s := range samples {
 		if !s.validation || s.excluded {
 			continue
@@ -1462,27 +1793,61 @@ func FitSpatialColorField(
 			afterSeamSq += aSq
 			seamCnt++
 		}
+		if s.refLuma < shadowLumaMax {
+			baseShadowSq += bSq
+			afterShadowSq += aSq
+			shadowCnt++
+			_, rA, rB := rgbToOklab(s.ref[0], s.ref[1], s.ref[2])
+			_, bA, bBl := rgbToOklab(bR, bG, bB)
+			baseShDa += bA - rA
+			baseShDb += bBl - rB
+			_, aA, aBl := rgbToOklab(clampF(bR+p0, 0, 255), clampF(bG+p1, 0, 255), clampF(bB+p2, 0, 255))
+			afterShDa += aA - rA
+			afterShDb += aBl - rB
+		}
 	}
 
 	baseRmse := math.Sqrt(baseSq / math.Max(1, float64(valCnt)))
 	rmse := math.Sqrt(afterSq / math.Max(1, float64(valCnt)))
 	baseSeamRmse := math.Sqrt(baseSeamSq / math.Max(1, float64(seamCnt)))
 	seamRmse := math.Sqrt(afterSeamSq / math.Max(1, float64(seamCnt)))
+	baseShadowRmse := math.Sqrt(baseShadowSq / math.Max(1, float64(shadowCnt)))
+	shadowRmse := math.Sqrt(afterShadowSq / math.Max(1, float64(shadowCnt)))
+	baseShadowBias := 0.0
+	afterShadowBias := 0.0
+	if shadowCnt > 0 {
+		baseShadowBias = math.Hypot(baseShDa/float64(shadowCnt), baseShDb/float64(shadowCnt))
+		afterShadowBias = math.Hypot(afterShDa/float64(shadowCnt), afterShDb/float64(shadowCnt))
+	}
+	shadowDegraded := shadowCnt >= 32 && (shadowRmse > baseShadowRmse+0.15 || afterShadowBias > baseShadowBias+0.45)
+
 	overallGain := baseRmse - rmse
 	overallRel := overallGain / math.Max(1.0, baseRmse)
 	seamGain := baseSeamRmse - seamRmse
 	seamRel := seamGain / math.Max(1.0, baseSeamRmse)
+	seamGainThresh := 0.55
+	seamRelThresh := 0.10
+	if outpaintMode {
+		seamGainThresh = 0.45
+		seamRelThresh = 0.08
+	}
 
 	rej := ""
-	if anchoredFrac < spatialMinAnchoredFrac || anchoredSides < spatialMinAnchoredSides {
+	insufficientAnchors := anchoredFrac < spatialMinAnchoredFrac || anchoredSides < spatialMinAnchoredSides
+	if outpaintMode {
+		insufficientAnchors = anchoredFrac < spatialMinAnchoredFrac || !outpaintSeamAnchored
+	}
+	if insufficientAnchors {
 		rej = "insufficient spatial anchors"
 	} else if valCnt < spatialMinValidationSamples {
 		rej = "insufficient validation samples"
 	} else if maxAbs < spatialMinPeakDelta {
 		rej = "spatial residual is negligible"
+	} else if shadowDegraded {
+		rej = "spatial field degraded shadow tone or chroma"
 	} else if rmse > baseRmse-0.1 || (seamCnt >= 16 && seamRmse > baseSeamRmse) {
 		rej = "spatial field did not improve validation error"
-	} else if !(overallGain >= 0.35 && overallRel >= 0.06) && !(seamCnt >= 16 && seamGain >= 0.55 && seamRel >= 0.10) {
+	} else if !(overallGain >= 0.35 && overallRel >= 0.06) && !(seamCnt >= 16 && seamGain >= seamGainThresh && seamRel >= seamRelThresh) {
 		rej = "spatial improvement is too small"
 	}
 

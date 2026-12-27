@@ -1206,8 +1206,8 @@ func (r *Runtime) runPrePlacement(reqID int32, packed []byte) {
 	}
 	plan, overrideBytes, autoMaskBytes := registration.RunPrePlacementPipeline(meta, imgBytes, refData, refMask)
 	r.logMsg("INFO", fmt.Sprintf(
-		"[native] prePlacement mode=%s preBaked=%v autoMask=%dB total=%dms (decode=%d render=%d global=%d cm=%d local=%d rb=%d flow=%d mask=%d photo=%d spatial=%d bake=%d) override=%dB",
-		plan.Mode, plan.PreBakedSmartObject, len(autoMaskBytes), plan.Timing.PrecomputeTotalMs,
+		"[native] prePlacement outpaint=%v mode=%s preBaked=%v autoMask=%dB total=%dms (decode=%d render=%d global=%d cm=%d local=%d rb=%d flow=%d mask=%d photo=%d spatial=%d bake=%d) override=%dB",
+		meta.OutpaintMode, plan.Mode, plan.PreBakedSmartObject, len(autoMaskBytes), plan.Timing.PrecomputeTotalMs,
 		plan.Timing.DecodeMs, plan.Timing.RenderMs, plan.Timing.GlobalMs, plan.Timing.ChangeMaskMs,
 		plan.Timing.LocalDeformMs, plan.Timing.RollbackMs, plan.Timing.OpticalFlowMs, plan.Timing.AutoMaskMs,
 		plan.Timing.PhotometricMs, plan.Timing.SpatialMs, plan.Timing.BakeMs, len(overrideBytes),

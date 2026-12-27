@@ -536,6 +536,9 @@ func stripOpaqueAlpha(rgba []byte) ([]byte, int) {
 // local Bezier deformation, diffeomorphic optical flow, OKLab global photometric +
 // bilateral spatial harmonization, and native Catmull-Rom + PNG pre-bake in multi-core Go.
 func RunPrePlacementPipeline(meta PrePlacementMeta, imageBytes, refData, refValidMask []byte) (PrePlacementPlan, []byte, []byte) {
+	if meta.OutpaintMode {
+		return runOutpaintPrePlacementPipeline(meta, imageBytes, refData, refValidMask)
+	}
 	tTotal := time.Now()
 	var timing PrePlacementTiming
 
@@ -998,4 +1001,352 @@ func RunPrePlacementPipeline(meta PrePlacementMeta, imageBytes, refData, refVali
 		OverrideExtension:        overrideExt,
 		Timing:                   timing,
 	}, overrideBytes, autoMaskBytes
+}
+
+const (
+	outpaintCoverEps         = 1e-4
+	outpaintMinPhysicalScale = 0.78
+	outpaintMaxPhysicalScale = 1.28
+	outpaintMaxSafeBoost     = 1.08
+)
+
+func registrationPlacementParams(t SimilarityTransform, frameW, frameH int, regionW, regionH float64) (scaleX, scaleY, angleDeg, offsetX, offsetY float64) {
+	a, b, c, d := t.components()
+	scaleX = math.Hypot(a, b)
+	scaleY = math.Hypot(c, d)
+	angleDeg = math.Atan2(b, a) * 180.0 / math.Pi
+	cx := float64(frameW-1) / 2.0
+	cy := float64(frameH-1) / 2.0
+	mcx := a*cx + c*cy + t.Tx
+	mcy := b*cx + d*cy + t.Ty
+	offsetX = (mcx - cx) * regionW / math.Max(1, float64(frameW))
+	offsetY = (mcy - cy) * regionH / math.Max(1, float64(frameH))
+	return
+}
+
+func doesTransformCoverRegionGo(placed RectBounds, t SimilarityTransform, req RectBounds, frameW, frameH int, placementRegion RectBounds) bool {
+	if placed.Width <= 0 || placed.Height <= 0 || req.Width <= 0 || req.Height <= 0 {
+		return false
+	}
+	scaleX, scaleY, angle, offX, offY := registrationPlacementParams(t, frameW, frameH, placementRegion.Width, placementRegion.Height)
+	if !isFinite(scaleX) || !isFinite(scaleY) || !isFinite(angle) || !isFinite(offX) || !isFinite(offY) || scaleX <= 0 || scaleY <= 0 {
+		return false
+	}
+	ncx := placed.Left + placed.Width/2.0 + offX
+	ncy := placed.Top + placed.Height/2.0 + offY
+	shw := (placed.Width / 2.0) * scaleX
+	shh := (placed.Height / 2.0) * scaleY
+	rad := angle * math.Pi / 180.0
+	cosA, sinA := math.Cos(rad), math.Sin(rad)
+	corners := [4][2]float64{
+		{req.Left, req.Top},
+		{req.Right, req.Top},
+		{req.Right, req.Bottom},
+		{req.Left, req.Bottom},
+	}
+	for _, pt := range corners {
+		dx := pt[0] - ncx
+		dy := pt[1] - ncy
+		lx := dx*cosA + dy*sinA
+		ly := -dx*sinA + dy*cosA
+		if math.Abs(lx) > shw+outpaintCoverEps || math.Abs(ly) > shh+outpaintCoverEps {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveCoverSafeTransformGo(
+	placed RectBounds,
+	t SimilarityTransform,
+	req RectBounds,
+	frameW, frameH int,
+	placementRegion RectBounds,
+) (apply bool, safe SimilarityTransform, status string, requiredBoost float64) {
+	scaleX, scaleY, angle, offX, offY := registrationPlacementParams(t, frameW, frameH, placementRegion.Width, placementRegion.Height)
+	if !isFinite(scaleX) || !isFinite(scaleY) || !isFinite(angle) || !isFinite(offX) || !isFinite(offY) ||
+		scaleX < outpaintMinPhysicalScale || scaleX > outpaintMaxPhysicalScale ||
+		scaleY < outpaintMinPhysicalScale || scaleY > outpaintMaxPhysicalScale {
+		return false, identityTransform(), "invalid_transform", math.Inf(1)
+	}
+	if doesTransformCoverRegionGo(placed, t, req, frameW, frameH, placementRegion) {
+		return true, t, "passed", 1.0
+	}
+	ncx := placed.Left + placed.Width/2.0 + offX
+	ncy := placed.Top + placed.Height/2.0 + offY
+	shw := (placed.Width / 2.0) * scaleX
+	shh := (placed.Height / 2.0) * scaleY
+	rad := angle * math.Pi / 180.0
+	cosA, sinA := math.Cos(rad), math.Sin(rad)
+	corners := [4][2]float64{
+		{req.Left, req.Top},
+		{req.Right, req.Top},
+		{req.Right, req.Bottom},
+		{req.Left, req.Bottom},
+	}
+	maxLX, maxLY := 0.0, 0.0
+	for _, pt := range corners {
+		dx := pt[0] - ncx
+		dy := pt[1] - ncy
+		if v := math.Abs(dx*cosA + dy*sinA); v > maxLX {
+			maxLX = v
+		}
+		if v := math.Abs(-dx*sinA + dy*cosA); v > maxLY {
+			maxLY = v
+		}
+	}
+	boostX := math.Inf(1)
+	if shw > 0 {
+		boostX = maxLX / shw
+	}
+	boostY := math.Inf(1)
+	if shh > 0 {
+		boostY = maxLY / shh
+	}
+	requiredBoost = math.Max(1.0, math.Max(boostX, boostY))
+	if !isFinite(requiredBoost) || requiredBoost > outpaintMaxSafeBoost {
+		return false, identityTransform(), "coverage_guard_rejected", requiredBoost
+	}
+	kX := 1.0
+	if boostX > 1.0+outpaintCoverEps {
+		kX = boostX + 2e-4
+	}
+	kY := 1.0
+	if boostY > 1.0+outpaintCoverEps {
+		kY = boostY + 2e-4
+	}
+	if scaleX*kX > outpaintMaxPhysicalScale || scaleY*kY > outpaintMaxPhysicalScale {
+		return false, identityTransform(), "coverage_guard_rejected", requiredBoost
+	}
+	a, b, c, d := t.components()
+	fcx := float64(frameW-1) / 2.0
+	fcy := float64(frameH-1) / 2.0
+	mcx := a*fcx + c*fcy + t.Tx
+	mcy := b*fcx + d*fcy + t.Ty
+	na, nb := a*kX, b*kX
+	nc, nd := c*kY, d*kY
+	comp := SimilarityTransform{
+		A:  na,
+		B:  nb,
+		C:  ptrFloat(nc),
+		D:  ptrFloat(nd),
+		Tx: mcx - (na*fcx + nc*fcy),
+		Ty: mcy - (nb*fcx + nd*fcy),
+	}
+	if doesTransformCoverRegionGo(placed, comp, req, frameW, frameH, placementRegion) {
+		return true, comp, "compensated", requiredBoost
+	}
+	return false, identityTransform(), "coverage_guard_rejected", requiredBoost
+}
+
+// runOutpaintPrePlacementPipeline executes Outpaint's Layer 1 validMask global alignment,
+// cover-safe guard, seam-focused Stage 1+2 Global Photometric (Curves + Channel Mixer),
+// Stage 3a outpaint-safe bilateral spatial harmonization (with outward screened decay to 0),
+// and native-resolution spatial pre-bake in multi-core Go (<0.5s vs ~30s in QuickJS).
+func runOutpaintPrePlacementPipeline(meta PrePlacementMeta, imageBytes, refData, refValidMask []byte) (PrePlacementPlan, []byte, []byte) {
+	tTotal := time.Now()
+	var timing PrePlacementTiming
+
+	fallback := func(reason string) (PrePlacementPlan, []byte, []byte) {
+		timing.PrecomputeTotalMs = time.Since(tTotal).Milliseconds()
+		return PrePlacementPlan{
+			Mode:           "ps_fallback",
+			FallbackReason: reason,
+			Timing:         timing,
+		}, nil, nil
+	}
+
+	if !meta.AutoAlignmentEnabled && !meta.ColorCorrectionEnabled {
+		return fallback("postprocess-disabled")
+	}
+	if meta.Media.IsVector {
+		return fallback("vector-media")
+	}
+	if meta.RefWidth <= 0 || meta.RefHeight <= 0 || len(refData) < meta.RefWidth*meta.RefHeight*meta.RefComponents {
+		return fallback("missing-registration-reference")
+	}
+	placeW := meta.TargetRegion.Width
+	if placeW <= 0 {
+		placeW = meta.TargetRegion.Right - meta.TargetRegion.Left
+	}
+	placeH := meta.TargetRegion.Height
+	if placeH <= 0 {
+		placeH = meta.TargetRegion.Bottom - meta.TargetRegion.Top
+	}
+	if placeW <= 0 || placeH <= 0 {
+		return fallback("invalid-placement-region")
+	}
+	docPlacement := RectBounds{
+		Left:   meta.TargetRegion.Left,
+		Top:    meta.TargetRegion.Top,
+		Right:  meta.TargetRegion.Left + placeW,
+		Bottom: meta.TargetRegion.Top + placeH,
+		Width:  placeW,
+		Height: placeH,
+	}
+	reqCov := docPlacement
+	if meta.OutpaintRequiredCoverage != nil && meta.OutpaintRequiredCoverage.Width > 0 && meta.OutpaintRequiredCoverage.Height > 0 {
+		reqCov = *meta.OutpaintRequiredCoverage
+	}
+
+	var refMask []byte
+	if len(refValidMask) == meta.RefWidth*meta.RefHeight {
+		refMask = refValidMask
+	}
+	regRef := Frame{
+		Width:      meta.RefWidth,
+		Height:     meta.RefHeight,
+		Components: meta.RefComponents,
+		Data:       refData,
+		ValidMask:  refMask,
+	}
+
+	// Step 1: Decode image once at full native resolution.
+	tDecode := time.Now()
+	srcRGBA, srcW, srcH, decOK := decodeImageFullRGBA(imageBytes)
+	timing.DecodeMs = time.Since(tDecode).Milliseconds()
+	if !decOK {
+		return fallback("decode-unavailable")
+	}
+
+	// Step 2: Project in docPlacementRegion-local space with strict "cover" fit so
+	// negative superset margins stay aligned 1:1 with registrationReference.
+	tRender := time.Now()
+	localPlace := RectBounds{Left: 0, Top: 0, Right: placeW, Bottom: placeH, Width: placeW, Height: placeH}
+	localDoc := DocSize{Width: int(math.Round(placeW)), Height: int(math.Round(placeH))}
+	if localDoc.Width < 1 {
+		localDoc.Width = 1
+	}
+	if localDoc.Height < 1 {
+		localDoc.Height = 1
+	}
+	baselineFrame, rOK := RenderSourceToReferenceFrame(
+		srcRGBA, srcW, srcH, srcW, srcH,
+		localPlace, localDoc,
+		regRef.Width, regRef.Height, "cover",
+	)
+	timing.RenderMs = time.Since(tRender).Milliseconds()
+	if !rOK {
+		return fallback("baseline-render-unavailable")
+	}
+
+	// Step 3: Strictly Layer 1 Global Registration on validMask + Cover-Safe Guard.
+	var regResult *RegistrationResult
+	var safeTransform *SimilarityTransform
+	applyGlobal := false
+	coverStatus := "not_applicable"
+	var reqBoostPtr *float64
+	alignedFrame := baselineFrame
+
+	if meta.AutoAlignmentEnabled {
+		tGlobal := time.Now()
+		prof := meta.RegistrationProfile
+		prof.UseValidMaskCoverage = true
+		res := RegisterImages(regRef, baselineFrame, prof)
+		timing.GlobalMs = time.Since(tGlobal).Milliseconds()
+		res.Diagnostics.ElapsedMs = timing.GlobalMs
+		regResult = &res
+
+		if res.Success {
+			geomW := float64(srcW)
+			geomH := float64(srcH)
+			if meta.Media.Width > 0 && meta.Media.Height > 0 {
+				geomW = float64(meta.Media.Width)
+				geomH = float64(meta.Media.Height)
+			}
+			placedRect := ComputePlacedRect(geomW, geomH, docPlacement, "cover")
+			okCover, guarded, st, boost := resolveCoverSafeTransformGo(
+				placedRect, res.Transform, reqCov, regRef.Width, regRef.Height, docPlacement,
+			)
+			coverStatus = st
+			if isFinite(boost) {
+				reqBoostPtr = ptrFloat(boost)
+			}
+			if okCover {
+				applyGlobal = true
+				gt := guarded
+				safeTransform = &gt
+				alignedFrame = WarpFrameByGlobalTransform(baselineFrame, guarded)
+			}
+		}
+	}
+
+	// Step 4: Seam-focused Stage 1+2 Global Photometric + Stage 3a Outpaint-Safe Spatial Harmonization.
+	var photometric *PhotometricModel
+	var spatialField *SpatialColorField
+	if meta.ColorCorrectionEnabled {
+		tPhoto := time.Now()
+		colorRef := DownsampleFrameBox(regRef, analysisSharedMaxEdge)
+		if regRef.ValidMask != nil {
+			colorRef.ValidMask = DownsampleValidMaskStrict(regRef.ValidMask, regRef.Width, regRef.Height, colorRef.Width, colorRef.Height, colorRef.ValidMask)
+		}
+		colorMov := DownsampleFrameBox(alignedFrame, analysisSharedMaxEdge)
+		if alignedFrame.ValidMask != nil {
+			colorMov.ValidMask = DownsampleValidMaskStrict(alignedFrame.ValidMask, alignedFrame.Width, alignedFrame.Height, colorMov.Width, colorMov.Height, colorMov.ValidMask)
+		}
+		refPrep := PrepareSmoothedFrame(colorRef)
+		movPrep := PrepareSmoothedFrame(colorMov)
+		photometric = FitPhotometricModel(colorRef, colorMov, refPrep, movPrep)
+		timing.PhotometricMs = time.Since(tPhoto).Milliseconds()
+
+		// Only run pixel pre-bake spatial harmonization on RGB sRGB-compatible documents.
+		if isRgbDocumentMode(meta.DocumentMode) && !meta.Media.HasNonSrgbIcc {
+			tSpatial := time.Now()
+			spatialField = FitSpatialColorFieldWithMode(colorRef, colorMov, photometric, refPrep, movPrep, true)
+			timing.SpatialMs = time.Since(tSpatial).Milliseconds()
+		}
+	}
+
+	// Step 5: Pre-bake accepted outpaint spatial harmonization at full native resolution
+	// (no warp; preserves editable Photoshop Curves / Channel Mixer Smart Filters via G^-1 pre-compensation).
+	preBaked := false
+	var overrideBytes []byte
+	overrideExt := ""
+	if meta.ColorCorrectionEnabled && spatialField != nil && spatialField.Accepted && srcW*srcH <= maxPrebakePixels {
+		tBake := time.Now()
+		mapping := BuildSourceToFieldAffine(
+			srcW, srcH, localPlace, localPlace, "cover",
+			regRef.Width, regRef.Height, safeTransform,
+		)
+		det := mapping.UAx*mapping.VAy - mapping.UAy*mapping.VAx
+		if isFinite(det) && math.Abs(det) > 1e-12 {
+			compactPix, compactCh := stripOpaqueAlpha(srcRGBA)
+			baked := ApplyFusedPreBakeMapped(
+				compactPix, srcW, srcH, compactCh,
+				mapping, nil, spatialField, photometric,
+				nil, regRef.Width, regRef.Height,
+			)
+			encoded := EncodePNGFast(baked, srcW, srcH, compactCh, 1)
+			if len(encoded) > 0 {
+				preBaked = true
+				overrideBytes = encoded
+				overrideExt = "png"
+			}
+		}
+		timing.BakeMs = time.Since(tBake).Milliseconds()
+	}
+
+	timing.PrecomputeTotalMs = time.Since(tTotal).Milliseconds()
+	colorMode := "independent"
+	if meta.AutoAlignmentEnabled {
+		if applyGlobal {
+			colorMode = "aligned"
+		} else {
+			colorMode = "rejected_fallback"
+		}
+	}
+	return PrePlacementPlan{
+		Mode:                      "in_memory",
+		RegistrationResult:        regResult,
+		ApplyGlobalTransform:      applyGlobal,
+		SafeRegistrationTransform: safeTransform,
+		OutpaintCoverGuardStatus:  coverStatus,
+		OutpaintRequiredBoost:     reqBoostPtr,
+		Photometric:               photometric,
+		SpatialField:              spatialField,
+		ColorMode:                 colorMode,
+		PreBakedSmartObject:       preBaked,
+		OverrideExtension:         overrideExt,
+		Timing:                    timing,
+	}, overrideBytes, nil
 }

@@ -26,9 +26,9 @@ const DEFAULT_CONTEXT_EXPANSION_RATIO = 1.35;
 const MIN_CONTEXT_EXPANSION_RATIO = 1.0;
 const DEFAULT_OUTER_BLEED_RATIO = 0.04;
 const MAX_OUTER_BLEED_RATIO = 0.25;
-const DEFAULT_FEATHER_RATIO = 0.025;
-const MIN_DEFAULT_FEATHER_PX = 8;
-const MAX_DEFAULT_FEATHER_PX = 48;
+const DEFAULT_FEATHER_RATIO = 0.045;
+const MIN_DEFAULT_FEATHER_PX = 16;
+const MAX_DEFAULT_FEATHER_PX = 72;
 
 const ASPECT_RATIO_PRESETS: Readonly<Record<string, readonly [number, number]>> =
   {
@@ -74,11 +74,13 @@ export function computeDefaultFeatherWidth(
   validH: number,
 ): number {
   const minEdge = Math.max(0, Math.min(validW, validH));
-  return clamp(
+  if (minEdge <= 0) return 0;
+  const clamped = clamp(
     Math.round(minEdge * DEFAULT_FEATHER_RATIO),
     MIN_DEFAULT_FEATHER_PX,
     MAX_DEFAULT_FEATHER_PX,
   );
+  return Math.min(clamped, Math.max(1, Math.floor(minEdge * 0.25)));
 }
 
 function distributeByAnchor(

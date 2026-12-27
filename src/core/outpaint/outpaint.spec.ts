@@ -538,9 +538,10 @@ describe("buildInwardFeatheredOutpaintMask", () => {
   });
 
   it("handles four-sided expansion with default clamped feather width", () => {
-    expect(computeDefaultFeatherWidth(100, 100)).toBe(8);
-    expect(computeDefaultFeatherWidth(1000, 1000)).toBe(25);
-    expect(computeDefaultFeatherWidth(4000, 4000)).toBe(48);
+    expect(computeDefaultFeatherWidth(100, 100)).toBe(16);
+    expect(computeDefaultFeatherWidth(1000, 1000)).toBe(45);
+    expect(computeDefaultFeatherWidth(4000, 4000)).toBe(72);
+    expect(computeDefaultFeatherWidth(24, 24)).toBe(6);
 
     const width = 120;
     const height = 120;
@@ -854,10 +855,15 @@ describe("chooseLeastPresentVividColor & fillOutpaintRegionMirrorBlur", () => {
     });
     const at = (x: number, y: number) => mask[y * width + x];
 
-    // Inside expanded right strip (x=100): smooth linear ramp 0 -> 255 over y in [0..30]
+    // Inside expanded right strip (x=100): smooth raised-cosine ramp 0 -> 255 over y in [0..30]
     expect(at(100, 0)).toBe(0);
-    expect(at(100, 15)).toBe(128);
+    expect(at(100, 15)).toBe(
+      Math.round(255 * 0.5 * (1 - Math.cos((Math.PI * 15) / 30))),
+    );
     expect(at(100, 30)).toBe(255);
+    // Raised-cosine starts & ends gently (slope=0 at endpoints), avoiding linear Mach-band kinks
+    expect(at(100, 3)).toBeLessThan(Math.round((255 * 3) / 30));
+    expect(at(100, 27)).toBeGreaterThan(Math.round((255 * 27) / 30));
     for (let y = 1; y <= 30; y += 1) {
       expect(at(100, y)).toBeGreaterThanOrEqual(at(100, y - 1));
     }

@@ -275,7 +275,7 @@ func RegisterImages(reference, moving Frame, profile Profile) RegistrationResult
 		}
 	}
 
-	coverage := computeInlierCoverage(inliers, reference.Width, reference.Height)
+	coverage := computeInlierCoverage(inliers, reference.Width, reference.Height, reference.ValidMask, profile.UseValidMaskCoverage)
 	inlierRatio := 0.0
 	if len(matches) > 0 {
 		inlierRatio = float64(len(inliers)) / float64(len(matches))
@@ -940,7 +940,7 @@ func ransacTransform(matches []pointMatch, iters int, thresh, maxScaleChange flo
 	return bestT, bestInl, bestMed
 }
 
-func computeInlierCoverage(inliers []pointMatch, w, h int) float64 {
+func computeInlierCoverage(inliers []pointMatch, w, h int, validMask []byte, useValidMask bool) float64 {
 	if len(inliers) < 3 || w <= 0 || h <= 0 {
 		return 0
 	}
@@ -961,7 +961,19 @@ func computeInlierCoverage(inliers []pointMatch, w, h int) float64 {
 		}
 	}
 	area := math.Max(0, maxX-minX) * math.Max(0, maxY-minY)
-	return clampF(area/float64(w*h), 0, 1)
+	denom := float64(w * h)
+	if useValidMask && len(validMask) >= w*h {
+		validCount := 0
+		for i := 0; i < w*h; i++ {
+			if validMask[i] != 0 {
+				validCount++
+			}
+		}
+		if validCount > 0 {
+			denom = float64(validCount)
+		}
+	}
+	return clampF(area/denom, 0, 1)
 }
 
 func estimateChangedFraction(ref, mov grayImage, t SimilarityTransform) float64 {

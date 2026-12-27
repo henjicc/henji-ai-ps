@@ -609,13 +609,16 @@ export function buildInwardFeatheredOutpaintMask(
         : 0;
     if (topW <= 0 && bottomW <= 0 && leftW <= 0 && rightW <= 0) return;
 
+    const cosineRamp = (dist: number, span: number) =>
+      0.5 * (1 - Math.cos((Math.PI * dist) / span));
+
     for (let y = 0; y < height; y += 1) {
       let fy = 1;
       if (topW > 0 && y < topW) {
-        fy = Math.min(fy, y / topW);
+        fy = Math.min(fy, cosineRamp(y, topW));
       }
       if (bottomW > 0 && height - 1 - y < bottomW) {
-        fy = Math.min(fy, (height - 1 - y) / bottomW);
+        fy = Math.min(fy, cosineRamp(height - 1 - y, bottomW));
       }
       const rowOffset = y * width;
       if (fy < 1) {
@@ -623,9 +626,9 @@ export function buildInwardFeatheredOutpaintMask(
           const val = mask[rowOffset + x];
           if (val === 0) continue;
           let f = fy;
-          if (leftW > 0 && x < leftW) f = Math.min(f, x / leftW);
+          if (leftW > 0 && x < leftW) f = Math.min(f, cosineRamp(x, leftW));
           if (rightW > 0 && width - 1 - x < rightW) {
-            f = Math.min(f, (width - 1 - x) / rightW);
+            f = Math.min(f, cosineRamp(width - 1 - x, rightW));
           }
           mask[rowOffset + x] = Math.round(val * f);
         }
@@ -633,9 +636,9 @@ export function buildInwardFeatheredOutpaintMask(
         for (let x = 0; x < leftW; x += 1) {
           const val = mask[rowOffset + x];
           if (val === 0) continue;
-          let f = x / leftW;
+          let f = cosineRamp(x, leftW);
           if (rightW > 0 && width - 1 - x < rightW) {
-            f = Math.min(f, (width - 1 - x) / rightW);
+            f = Math.min(f, cosineRamp(width - 1 - x, rightW));
           }
           mask[rowOffset + x] = Math.round(val * f);
         }
@@ -643,7 +646,7 @@ export function buildInwardFeatheredOutpaintMask(
         for (let x = rightStart; x < width; x += 1) {
           const val = mask[rowOffset + x];
           if (val === 0) continue;
-          const f = (width - 1 - x) / rightW;
+          const f = cosineRamp(width - 1 - x, rightW);
           mask[rowOffset + x] = Math.round(val * f);
         }
       }
