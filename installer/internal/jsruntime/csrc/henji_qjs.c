@@ -52,6 +52,16 @@ enum {
     OP_ENCODE_PNG = 16,
     OP_INSPECT_IMAGE = 17,
     OP_PREPLACE_PIPELINE = 18,
+    OP_ENCODE_JPEG = 19,
+    OP_DECODE_PNG = 20,
+    OP_BOX_DOWNSCALE = 21,
+    OP_CONVERT_SRGB_PNG = 22,
+    OP_SHA256_HEX = 23,
+    OP_OUTPAINT_MIRROR_BLUR = 24,
+    OP_UPSCALE_MASK = 25,
+    OP_FS_READ_BINARY = 26,
+    OP_FS_WRITE_BINARY = 27,
+    OP_PS_CAPTURE_PIXELS = 28,
 };
 
 HQJS_EXPORT void *hqjs_alloc(size_t n) {
@@ -271,6 +281,35 @@ static JSValue js_native_base64_to_bytes(JSContext *ctx, JSValueConst this_val, 
     return res;
 }
 
+// Native pure-C UTF-8 encoder using QuickJS's internal C string conversion (~1000x faster than JS loops).
+static JSValue js_native_utf8_encode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1 || JS_IsUndefined(argv[0])) {
+        return JS_NewUint8ArrayCopy(ctx, NULL, 0);
+    }
+    size_t len = 0;
+    const char *str = JS_ToCStringLen(ctx, &len, argv[0]);
+    if (!str) return JS_EXCEPTION;
+    JSValue res = JS_NewUint8ArrayCopy(ctx, (const uint8_t *)str, len);
+    JS_FreeCString(ctx, str);
+    return res;
+}
+
+// Native pure-C UTF-8 decoder directly from TypedArray / ArrayBuffer into a JS string.
+static JSValue js_native_utf8_decode(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NewString(ctx, "");
+    JSValue ab = JS_UNDEFINED;
+    const uint8_t *src = NULL;
+    size_t len = 0;
+    if (!get_binary_view(ctx, argv[0], &ab, &src, &len)) {
+        return JS_ThrowTypeError(ctx, "utf8Decode expects a TypedArray or ArrayBuffer");
+    }
+    JSValue res = (len > 0 && src) ? JS_NewStringLen(ctx, (const char *)src, len) : JS_NewString(ctx, "");
+    if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+    return res;
+}
+
 static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
     (void)this_val;
     HQJS *eng = (HQJS *)JS_GetContextOpaque(ctx);
@@ -283,7 +322,7 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
     int free_s2 = 1;
     char *packed_s1 = NULL;
     JSValue held_ab = JS_UNDEFINED;
-    int32_t png_meta[4] = {0, 0, 0, 0};
+    int32_t int_meta[6] = {0, 0, 0, 0, 0, 0};
 
     switch (magic) {
     case OP_LOG:
@@ -318,6 +357,15 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
     case OP_FETCH_START:
         if (argc >= 1) JS_ToInt32(ctx, &a1, argv[0]);
         if (argc >= 2) s1 = JS_ToCStringLen(ctx, &s1_len, argv[1]);
+        if (argc >= 3 && !JS_IsNull(argv[2]) && !JS_IsUndefined(argv[2])) {
+            const uint8_t *body_ptr = NULL;
+            size_t body_len = 0;
+            if (get_binary_view(ctx, argv[2], &held_ab, &body_ptr, &body_len)) {
+                s2 = (const char *)body_ptr;
+                s2_len = body_len;
+                free_s2 = 0;
+            }
+        }
         break;
     case OP_WS_SEND:
         if (argc >= 1) JS_ToInt32(ctx, &a1, argv[0]);
@@ -346,22 +394,102 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
         if (argc >= 4) JS_ToInt32(ctx, &a2, argv[3]);
         break;
     case OP_ENCODE_PNG:
+    case OP_ENCODE_JPEG:
+    case OP_BOX_DOWNSCALE:
+    case OP_UPSCALE_MASK:
         if (argc >= 5) {
             const uint8_t *pix_ptr = NULL;
             size_t pix_len = 0;
             if (!get_binary_view(ctx, argv[0], &held_ab, &pix_ptr, &pix_len)) {
                 return JS_NULL;
             }
-            JS_ToInt32(ctx, &png_meta[0], argv[1]); // width
-            JS_ToInt32(ctx, &png_meta[1], argv[2]); // height
-            JS_ToInt32(ctx, &png_meta[2], argv[3]); // channels
-            JS_ToInt32(ctx, &png_meta[3], argv[4]); // level
+            JS_ToInt32(ctx, &int_meta[0], argv[1]);
+            JS_ToInt32(ctx, &int_meta[1], argv[2]);
+            JS_ToInt32(ctx, &int_meta[2], argv[3]);
+            JS_ToInt32(ctx, &int_meta[3], argv[4]);
             s1 = (const char *)pix_ptr;
             s1_len = pix_len;
             free_s1 = 0;
-            s2 = (const char *)png_meta;
-            s2_len = sizeof(png_meta);
+            s2 = (const char *)int_meta;
+            s2_len = 4 * sizeof(int32_t);
             free_s2 = 0;
+        }
+        break;
+    case OP_OUTPAINT_MIRROR_BLUR:
+        if (argc >= 7) {
+            const uint8_t *pix_ptr = NULL;
+            size_t pix_len = 0;
+            if (!get_binary_view(ctx, argv[0], &held_ab, &pix_ptr, &pix_len)) {
+                return JS_NULL;
+            }
+            for (int i = 0; i < 6; i++) {
+                JS_ToInt32(ctx, &int_meta[i], argv[i + 1]);
+            }
+            s1 = (const char *)pix_ptr;
+            s1_len = pix_len;
+            free_s1 = 0;
+            s2 = (const char *)int_meta;
+            s2_len = 6 * sizeof(int32_t);
+            free_s2 = 0;
+        }
+        break;
+    case OP_DECODE_PNG:
+        if (argc >= 1) {
+            const uint8_t *bin_ptr = NULL;
+            size_t bin_len = 0;
+            if (!get_binary_view(ctx, argv[0], &held_ab, &bin_ptr, &bin_len)) {
+                return JS_NULL;
+            }
+            s1 = (const char *)bin_ptr;
+            s1_len = bin_len;
+            free_s1 = 0;
+        }
+        if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+            JS_ToInt32(ctx, &a1, argv[1]); // maxEdge
+        }
+        break;
+    case OP_CONVERT_SRGB_PNG:
+        if (argc >= 2) {
+            const uint8_t *bin_ptr = NULL;
+            size_t bin_len = 0;
+            if (!get_binary_view(ctx, argv[0], &held_ab, &bin_ptr, &bin_len)) {
+                return JS_NULL;
+            }
+            s1 = (const char *)bin_ptr;
+            s1_len = bin_len;
+            free_s1 = 0;
+            s2 = JS_ToCStringLen(ctx, &s2_len, argv[1]);
+        }
+        break;
+    case OP_SHA256_HEX:
+        if (argc >= 1) {
+            const uint8_t *bin_ptr = NULL;
+            size_t bin_len = 0;
+            if (!get_binary_view(ctx, argv[0], &held_ab, &bin_ptr, &bin_len)) {
+                return JS_ThrowTypeError(ctx, "sha256Hex expects a TypedArray or ArrayBuffer");
+            }
+            s1 = (const char *)bin_ptr;
+            s1_len = bin_len;
+            free_s1 = 0;
+        }
+        break;
+    case OP_FS_READ_BINARY:
+    case OP_PS_CAPTURE_PIXELS:
+        if (argc >= 1) JS_ToInt32(ctx, &a1, argv[0]); // reqId
+        if (argc >= 2) s1 = JS_ToCStringLen(ctx, &s1_len, argv[1]); // path or reqJson
+        break;
+    case OP_FS_WRITE_BINARY:
+        if (argc >= 3) {
+            JS_ToInt32(ctx, &a1, argv[0]); // reqId
+            s1 = JS_ToCStringLen(ctx, &s1_len, argv[1]); // path
+            const uint8_t *bin_ptr = NULL;
+            size_t bin_len = 0;
+            if (get_binary_view(ctx, argv[2], &held_ab, &bin_ptr, &bin_len)) {
+                s2 = (const char *)bin_ptr;
+                s2_len = bin_len;
+                free_s2 = 0;
+            }
+            if (argc >= 4) a2 = JS_ToBool(ctx, argv[3]) ? 1 : 0; // append
         }
         break;
     case OP_NOTIFY_BOOT:
@@ -449,7 +577,15 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
         double v = 0;
         memcpy(&v, out_ptr, sizeof(double));
         ret = JS_NewFloat64(ctx, v);
-    } else if (magic == OP_ENCODE_PNG) {
+    } else if (
+        magic == OP_ENCODE_PNG ||
+        magic == OP_ENCODE_JPEG ||
+        magic == OP_DECODE_PNG ||
+        magic == OP_BOX_DOWNSCALE ||
+        magic == OP_CONVERT_SRGB_PNG ||
+        magic == OP_OUTPAINT_MIRROR_BLUR ||
+        magic == OP_UPSCALE_MASK
+    ) {
         if (out_ptr && out_len > 0) {
             ret = JS_NewUint8ArrayCopy(ctx, (const uint8_t *)out_ptr, out_len);
         } else {
@@ -489,19 +625,31 @@ HQJS_EXPORT HQJS *hqjs_new(size_t memory_limit, size_t max_stack, hqjs_host_cb c
     bind_native_fn(eng->ctx, nat, "randomBytesBase64", OP_RANDOM_B64, 1);
     bind_native_fn(eng->ctx, nat, "desktopCall", OP_DESKTOP_CALL, 3);
     bind_native_fn(eng->ctx, nat, "postToUI", OP_POST_TO_UI, 1);
-    bind_native_fn(eng->ctx, nat, "fetchStart", OP_FETCH_START, 2);
+    bind_native_fn(eng->ctx, nat, "fetchStart", OP_FETCH_START, 3);
     bind_native_fn(eng->ctx, nat, "fetchAbort", OP_FETCH_ABORT, 1);
     bind_native_fn(eng->ctx, nat, "wsConnect", OP_WS_CONNECT, 3);
     bind_native_fn(eng->ctx, nat, "wsSend", OP_WS_SEND, 3);
     bind_native_fn(eng->ctx, nat, "wsClose", OP_WS_CLOSE, 3);
     bind_native_fn(eng->ctx, nat, "decodeImage", OP_DECODE_IMAGE, 4);
     bind_native_fn(eng->ctx, nat, "encodePng", OP_ENCODE_PNG, 5);
+    bind_native_fn(eng->ctx, nat, "encodeJpeg", OP_ENCODE_JPEG, 5);
+    bind_native_fn(eng->ctx, nat, "decodePng", OP_DECODE_PNG, 2);
+    bind_native_fn(eng->ctx, nat, "boxDownscaleRgba", OP_BOX_DOWNSCALE, 5);
+    bind_native_fn(eng->ctx, nat, "convertSrgbPng", OP_CONVERT_SRGB_PNG, 2);
+    bind_native_fn(eng->ctx, nat, "sha256Hex", OP_SHA256_HEX, 1);
+    bind_native_fn(eng->ctx, nat, "outpaintMirrorBlur", OP_OUTPAINT_MIRROR_BLUR, 7);
+    bind_native_fn(eng->ctx, nat, "upscaleMask", OP_UPSCALE_MASK, 5);
     bind_native_fn(eng->ctx, nat, "inspectImage", OP_INSPECT_IMAGE, 2);
     bind_native_fn(eng->ctx, nat, "runPrePlacement", OP_PREPLACE_PIPELINE, 5);
+    bind_native_fn(eng->ctx, nat, "fsReadBinary", OP_FS_READ_BINARY, 2);
+    bind_native_fn(eng->ctx, nat, "fsWriteBinary", OP_FS_WRITE_BINARY, 4);
+    bind_native_fn(eng->ctx, nat, "psCapturePixels", OP_PS_CAPTURE_PIXELS, 2);
     bind_native_fn(eng->ctx, nat, "notifyBoot", OP_NOTIFY_BOOT, 2);
     bind_native_fn(eng->ctx, nat, "notifyFlushDone", OP_NOTIFY_FLUSH_DONE, 2);
     JS_SetPropertyStr(eng->ctx, nat, "bytesToBase64", JS_NewCFunction(eng->ctx, js_native_bytes_to_base64, "bytesToBase64", 1));
     JS_SetPropertyStr(eng->ctx, nat, "base64ToBytes", JS_NewCFunction(eng->ctx, js_native_base64_to_bytes, "base64ToBytes", 2));
+    JS_SetPropertyStr(eng->ctx, nat, "utf8Encode", JS_NewCFunction(eng->ctx, js_native_utf8_encode, "utf8Encode", 1));
+    JS_SetPropertyStr(eng->ctx, nat, "utf8Decode", JS_NewCFunction(eng->ctx, js_native_utf8_decode, "utf8Decode", 1));
     JS_SetPropertyStr(eng->ctx, global, "__NATIVE__", nat);
     JS_FreeValue(eng->ctx, global);
     return eng;
@@ -737,7 +885,7 @@ HQJS_EXPORT int32_t hqjs_resolve_decode_image(
     return hqjs_drain_jobs(eng, err_buf, err_cap);
 }
 
-// Delivers native pre-placement plan JSON + optional raw PNG overrideBytes directly as Uint8Array.
+// Delivers native pre-placement plan JSON + optional raw PNG overrideBytes & autoMaskBytes directly as Uint8Array.
 HQJS_EXPORT int32_t hqjs_resolve_preplace(
     HQJS *eng,
     int32_t req_id,
@@ -746,6 +894,8 @@ HQJS_EXPORT int32_t hqjs_resolve_preplace(
     size_t plan_len,
     const uint8_t *override_bytes,
     size_t override_len,
+    const uint8_t *mask_bytes,
+    size_t mask_len,
     char *err_buf,
     size_t err_cap
 ) {
@@ -764,11 +914,59 @@ HQJS_EXPORT int32_t hqjs_resolve_preplace(
         return -1;
     }
 
-    JSValue argv[4];
+    JSValue argv[5];
     argv[0] = JS_NewInt32(ctx, req_id);
     argv[1] = JS_NewBool(ctx, ok != 0);
     argv[2] = (plan_json && plan_len > 0) ? JS_NewStringLen(ctx, plan_json, plan_len) : JS_NewString(ctx, "");
     argv[3] = (ok && override_bytes && override_len > 0) ? JS_NewUint8ArrayCopy(ctx, override_bytes, override_len) : JS_NULL;
+    argv[4] = (ok && mask_bytes && mask_len > 0) ? JS_NewUint8ArrayCopy(ctx, mask_bytes, mask_len) : JS_NULL;
+
+    JSValue res = JS_Call(ctx, fn, events, 5, argv);
+    for (int i = 0; i < 5; i++) JS_FreeValue(ctx, argv[i]);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, events);
+
+    if (JS_IsException(res)) {
+        write_err(ctx, err_buf, err_cap);
+        return -1;
+    }
+    JS_FreeValue(ctx, res);
+    return hqjs_drain_jobs(eng, err_buf, err_cap);
+}
+
+// Delivers an async zero-Base64 binary I/O result (fsReadBinary, fsWriteBinary, psCapturePixels)
+// directly to __HOST_EVENTS__.onBinaryCallDoneRaw(reqId, ok, metaOrErrStr, rawBytesOrNull).
+HQJS_EXPORT int32_t hqjs_resolve_binary(
+    HQJS *eng,
+    int32_t req_id,
+    int32_t ok,
+    const char *meta_str,
+    size_t meta_len,
+    const uint8_t *raw_bytes,
+    size_t raw_len,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (!eng) return -1;
+    JS_UpdateStackTop(eng->rt);
+    JSContext *ctx = eng->ctx;
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue events = JS_GetPropertyStr(ctx, global, "__HOST_EVENTS__");
+    JSValue fn = JS_GetPropertyStr(ctx, events, "onBinaryCallDoneRaw");
+    JS_FreeValue(ctx, global);
+
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        JS_FreeValue(ctx, events);
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "missing __HOST_EVENTS__.onBinaryCallDoneRaw");
+        return -1;
+    }
+
+    JSValue argv[4];
+    argv[0] = JS_NewInt32(ctx, req_id);
+    argv[1] = JS_NewBool(ctx, ok != 0);
+    argv[2] = (meta_str && meta_len > 0) ? JS_NewStringLen(ctx, meta_str, meta_len) : JS_NewString(ctx, "");
+    argv[3] = (ok && raw_bytes && raw_len > 0) ? JS_NewUint8ArrayCopy(ctx, raw_bytes, raw_len) : JS_NULL;
 
     JSValue res = JS_Call(ctx, fn, events, 4, argv);
     for (int i = 0; i < 4; i++) JS_FreeValue(ctx, argv[i]);

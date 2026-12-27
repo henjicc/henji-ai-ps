@@ -119,7 +119,7 @@ func TestFull2048PrePlacementPipelineAccuracyAndSpeed(t *testing.T) {
 		},
 	}
 
-	plan, overrideBytes := RunPrePlacementPipeline(meta, pngBytes, refData, nil)
+	plan, overrideBytes, _ := RunPrePlacementPipeline(meta, pngBytes, refData, nil)
 	t.Logf("2048x2048 Native Go Pipeline: mode=%s preBaked=%v flow=%v spatial=%v total=%dms timing=%+v",
 		plan.Mode,
 		plan.PreBakedSmartObject,

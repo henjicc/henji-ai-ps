@@ -20,9 +20,19 @@ const (
 	opDecodeImage     = 13
 	opNotifyBoot      = 14
 	opNotifyFlushDone  = 15
-	opEncodePng        = 16
-	opInspectImage     = 17
-	opPrePlacePipeline = 18
+	opEncodePng          = 16
+	opInspectImage       = 17
+	opPrePlacePipeline   = 18
+	opEncodeJpeg         = 19
+	opDecodePng          = 20
+	opBoxDownscale       = 21
+	opConvertSrgbPng     = 22
+	opSha256Hex          = 23
+	opOutpaintMirrorBlur = 24
+	opUpscaleMask        = 25
+	opFsReadBinary       = 26
+	opFsWriteBinary      = 27
+	opPsCapturePixels    = 28
 )
 
 type hostCallbackFunc func(op, a1, a2 int32, s1, s2 string) (out []byte)
@@ -52,5 +62,6 @@ func (e *nativeEngine) evalBytecode([]byte) error                 { return error
 func (e *nativeEngine) emitEvent(string, []byte) error                        { return errors.New("unsupported") }
 func (e *nativeEngine) emitFetchChunk(int32, []byte) error                    { return errors.New("unsupported") }
 func (e *nativeEngine) resolveDecodeImage(int32, bool, int, int, int, int, []byte) error { return errors.New("unsupported") }
-func (e *nativeEngine) resolvePrePlace(int32, bool, []byte, []byte) error                { return errors.New("unsupported") }
+func (e *nativeEngine) resolvePrePlace(int32, bool, []byte, []byte, []byte) error        { return errors.New("unsupported") }
+func (e *nativeEngine) resolveBinary(int32, bool, string, []byte) error                  { return errors.New("unsupported") }
 func (e *nativeEngine) readBlob(string) ([]byte, string, error)                          { return nil, "", errors.New("unsupported") }

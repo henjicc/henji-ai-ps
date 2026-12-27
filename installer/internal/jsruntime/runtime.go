@@ -35,6 +35,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
+	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/registration"
 )
 
@@ -400,10 +401,18 @@ func (r *Runtime) resolveDecodeImage(reqID int32, ok bool, w, h, sw, sh int, rgb
 	})
 }
 
-func (r *Runtime) resolvePrePlace(reqID int32, ok bool, planJSON, overrideBytes []byte) {
+func (r *Runtime) resolvePrePlace(reqID int32, ok bool, planJSON, overrideBytes, maskBytes []byte) {
 	r.postActor(func(eng *nativeEngine) {
-		if err := eng.resolvePrePlace(reqID, ok, planJSON, overrideBytes); err != nil {
+		if err := eng.resolvePrePlace(reqID, ok, planJSON, overrideBytes, maskBytes); err != nil {
 			r.logMsg("ERROR", fmt.Sprintf("resolvePrePlace(%d) failed: %v", reqID, err))
+		}
+	})
+}
+
+func (r *Runtime) resolveBinary(reqID int32, ok bool, metaOrErr string, rawBytes []byte) {
+	r.postActor(func(eng *nativeEngine) {
+		if err := eng.resolveBinary(reqID, ok, metaOrErr, rawBytes); err != nil {
+			r.logMsg("ERROR", fmt.Sprintf("resolveBinary(%d) failed: %v", reqID, err))
 		}
 	})
 }
@@ -459,7 +468,11 @@ func (r *Runtime) handleNativeOp(op, a1, a2 int32, s1, s2 string) []byte {
 	case opFetchStart:
 		reqID := a1
 		specRaw := []byte(s1)
-		go r.runFetch(reqID, specRaw)
+		var bodyRaw []byte
+		if len(s2) > 0 {
+			bodyRaw = []byte(s2)
+		}
+		go r.runFetch(reqID, specRaw, bodyRaw)
 		return nil
 	case opFetchAbort:
 		r.abortFetch(a1)
@@ -512,6 +525,103 @@ func (r *Runtime) handleNativeOp(op, a1, a2 int32, s1, s2 string) []byte {
 		reqID := a1
 		packed := []byte(s1)
 		go r.runPrePlacement(reqID, packed)
+		return nil
+	case opEncodeJpeg:
+		if len(s2) < 16 || len(s1) == 0 {
+			return nil
+		}
+		w := int(int32(binary.LittleEndian.Uint32([]byte(s2[0:4]))))
+		h := int(int32(binary.LittleEndian.Uint32([]byte(s2[4:8]))))
+		ch := int(int32(binary.LittleEndian.Uint32([]byte(s2[8:12]))))
+		q := int(int32(binary.LittleEndian.Uint32([]byte(s2[12:16]))))
+		t0 := time.Now()
+		encoded := registration.EncodeJPEGFast([]byte(s1), w, h, ch, q)
+		if dur := time.Since(t0).Milliseconds(); dur >= 30 {
+			r.logMsg("INFO", fmt.Sprintf("[native] encodeJpeg %dx%dx%d q=%d -> %dB in %dms", w, h, ch, q, len(encoded), dur))
+		}
+		return encoded
+	case opDecodePng:
+		if len(s1) == 0 {
+			return nil
+		}
+		t0 := time.Now()
+		rgba, dw, dh, sw, sh, ok := registration.DecodePNGToRGBA([]byte(s1), int(a1))
+		if !ok || len(rgba) == 0 {
+			return nil
+		}
+		if dur := time.Since(t0).Milliseconds(); dur >= 30 {
+			r.logMsg("INFO", fmt.Sprintf("[native] decodePng %dx%d -> %dx%d in %dms", sw, sh, dw, dh, dur))
+		}
+		out := make([]byte, 16+len(rgba))
+		binary.LittleEndian.PutUint32(out[0:4], uint32(dw))
+		binary.LittleEndian.PutUint32(out[4:8], uint32(dh))
+		binary.LittleEndian.PutUint32(out[8:12], uint32(sw))
+		binary.LittleEndian.PutUint32(out[12:16], uint32(sh))
+		copy(out[16:], rgba)
+		return out
+	case opBoxDownscale:
+		if len(s2) < 16 || len(s1) == 0 {
+			return nil
+		}
+		sw := int(int32(binary.LittleEndian.Uint32([]byte(s2[0:4]))))
+		sh := int(int32(binary.LittleEndian.Uint32([]byte(s2[4:8]))))
+		dw := int(int32(binary.LittleEndian.Uint32([]byte(s2[8:12]))))
+		dh := int(int32(binary.LittleEndian.Uint32([]byte(s2[12:16]))))
+		return registration.BoxDownscaleRGBA([]byte(s1), sw, sh, dw, dh)
+	case opConvertSrgbPng:
+		if len(s1) == 0 || s2 == "" {
+			return nil
+		}
+		t0 := time.Now()
+		converted := registration.ConvertSRGBPNGForTargetProfile([]byte(s1), s2)
+		if dur := time.Since(t0).Milliseconds(); dur >= 30 {
+			r.logMsg("INFO", fmt.Sprintf("[native] convertSrgbPng profile=%q %dB -> %dB in %dms", s2, len(s1), len(converted), dur))
+		}
+		return converted
+	case opSha256Hex:
+		sum := sha256.Sum256([]byte(s1))
+		return []byte(hex.EncodeToString(sum[:]))
+	case opOutpaintMirrorBlur:
+		if len(s2) < 24 || len(s1) == 0 {
+			return nil
+		}
+		w := int(int32(binary.LittleEndian.Uint32([]byte(s2[0:4]))))
+		h := int(int32(binary.LittleEndian.Uint32([]byte(s2[4:8]))))
+		vL := int(int32(binary.LittleEndian.Uint32([]byte(s2[8:12]))))
+		vT := int(int32(binary.LittleEndian.Uint32([]byte(s2[12:16]))))
+		vR := int(int32(binary.LittleEndian.Uint32([]byte(s2[16:20]))))
+		vB := int(int32(binary.LittleEndian.Uint32([]byte(s2[20:24]))))
+		t0 := time.Now()
+		out := registration.OutpaintMirrorBlur([]byte(s1), w, h, vL, vT, vR, vB)
+		if dur := time.Since(t0).Milliseconds(); dur >= 20 {
+			r.logMsg("INFO", fmt.Sprintf("[native] outpaintMirrorBlur %dx%d in %dms", w, h, dur))
+		}
+		return out
+	case opUpscaleMask:
+		if len(s2) < 16 || len(s1) == 0 {
+			return nil
+		}
+		sw := int(int32(binary.LittleEndian.Uint32([]byte(s2[0:4]))))
+		sh := int(int32(binary.LittleEndian.Uint32([]byte(s2[4:8]))))
+		dw := int(int32(binary.LittleEndian.Uint32([]byte(s2[8:12]))))
+		dh := int(int32(binary.LittleEndian.Uint32([]byte(s2[12:16]))))
+		return registration.UpscaleGrayscaleMask([]byte(s1), sw, sh, dw, dh)
+	case opFsReadBinary:
+		reqID := a1
+		p := s1
+		go r.runFsReadBinary(reqID, p)
+		return nil
+	case opFsWriteBinary:
+		reqID := a1
+		p := s1
+		raw := []byte(s2)
+		appendMode := a2 != 0
+		go r.runFsWriteBinary(reqID, p, raw, appendMode)
+		return nil
+	case opPsCapturePixels:
+		reqID := a1
+		reqRaw := []byte(s1)
+		go r.runPsCapturePixels(reqID, reqRaw)
 		return nil
 	case opNotifyBoot:
 		ok := a1 != 0
@@ -686,7 +796,7 @@ func (r *Runtime) abortFetch(reqID int32) {
 	}
 }
 
-func (r *Runtime) runFetch(reqID int32, specRaw []byte) {
+func (r *Runtime) runFetch(reqID int32, specRaw []byte, bodyRaw []byte) {
 	var spec fetchSpec
 	if err := json.Unmarshal(specRaw, &spec); err != nil {
 		r.emitEvent("onFetchEnd", reqID, "invalid fetch spec: "+err.Error(), "NETWORK_ERROR")
@@ -723,7 +833,9 @@ func (r *Runtime) runFetch(reqID int32, specRaw []byte) {
 	}()
 
 	var bodyReader io.Reader
-	if spec.BodyBase64 != "" {
+	if len(bodyRaw) > 0 {
+		bodyReader = bytes.NewReader(bodyRaw)
+	} else if spec.BodyBase64 != "" {
 		rawBody, derr := base64.StdEncoding.DecodeString(spec.BodyBase64)
 		if derr != nil {
 			r.emitEvent("onFetchEnd", reqID, "invalid request body: "+derr.Error(), "NETWORK_ERROR")
@@ -1044,29 +1156,74 @@ func unpackBinary4(packed []byte) (a, b, c, d []byte, ok bool) {
 func (r *Runtime) runPrePlacement(reqID int32, packed []byte) {
 	metaRaw, imgBytes, refData, refMask, ok := unpackBinary4(packed)
 	if !ok {
-		r.resolvePrePlace(reqID, false, nil, nil)
+		r.resolvePrePlace(reqID, false, nil, nil, nil)
 		return
 	}
 	var meta registration.PrePlacementMeta
 	if err := json.Unmarshal(metaRaw, &meta); err != nil {
 		r.logMsg("ERROR", fmt.Sprintf("[native] runPrePlacement unmarshal meta failed: %v", err))
-		r.resolvePrePlace(reqID, false, nil, nil)
+		r.resolvePrePlace(reqID, false, nil, nil, nil)
 		return
 	}
-	plan, overrideBytes := registration.RunPrePlacementPipeline(meta, imgBytes, refData, refMask)
+	plan, overrideBytes, autoMaskBytes := registration.RunPrePlacementPipeline(meta, imgBytes, refData, refMask)
 	r.logMsg("INFO", fmt.Sprintf(
-		"[native] prePlacement mode=%s preBaked=%v total=%dms (decode=%d render=%d global=%d cm=%d local=%d rb=%d flow=%d photo=%d spatial=%d bake=%d) override=%dB",
-		plan.Mode, plan.PreBakedSmartObject, plan.Timing.PrecomputeTotalMs,
+		"[native] prePlacement mode=%s preBaked=%v autoMask=%dB total=%dms (decode=%d render=%d global=%d cm=%d local=%d rb=%d flow=%d mask=%d photo=%d spatial=%d bake=%d) override=%dB",
+		plan.Mode, plan.PreBakedSmartObject, len(autoMaskBytes), plan.Timing.PrecomputeTotalMs,
 		plan.Timing.DecodeMs, plan.Timing.RenderMs, plan.Timing.GlobalMs, plan.Timing.ChangeMaskMs,
-		plan.Timing.LocalDeformMs, plan.Timing.RollbackMs, plan.Timing.OpticalFlowMs,
+		plan.Timing.LocalDeformMs, plan.Timing.RollbackMs, plan.Timing.OpticalFlowMs, plan.Timing.AutoMaskMs,
 		plan.Timing.PhotometricMs, plan.Timing.SpatialMs, plan.Timing.BakeMs, len(overrideBytes),
 	))
 	planJSON, err := json.Marshal(plan)
 	if err != nil {
-		r.resolvePrePlace(reqID, false, nil, nil)
+		r.resolvePrePlace(reqID, false, nil, nil, nil)
 		return
 	}
-	r.resolvePrePlace(reqID, true, planJSON, overrideBytes)
+	r.resolvePrePlace(reqID, true, planJSON, overrideBytes, autoMaskBytes)
+}
+
+func (r *Runtime) runFsReadBinary(reqID int32, path string) {
+	raw, err := r.cfg.HostService.FsReadBinaryBytes(path)
+	if err != nil {
+		r.resolveBinary(reqID, false, err.Error(), nil)
+		return
+	}
+	r.resolveBinary(reqID, true, "", raw)
+}
+
+func (r *Runtime) runFsWriteBinary(reqID int32, path string, raw []byte, appendMode bool) {
+	if err := r.cfg.HostService.FsWriteBinaryBytes(path, raw, appendMode); err != nil {
+		r.resolveBinary(reqID, false, err.Error(), nil)
+		return
+	}
+	r.resolveBinary(reqID, true, "", nil)
+}
+
+func (r *Runtime) runPsCapturePixels(reqID int32, reqRaw []byte) {
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	go func() {
+		select {
+		case <-r.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	var req psbridge.CaptureRegionRequest
+	if err := json.Unmarshal(reqRaw, &req); err != nil {
+		r.resolveBinary(reqID, false, "invalid capture request: "+err.Error(), nil)
+		return
+	}
+	meta, pix, err := r.cfg.HostService.PsCapturePixelsRaw(ctx, req)
+	if err != nil {
+		r.resolveBinary(reqID, false, err.Error(), nil)
+		return
+	}
+	metaJSON, merr := json.Marshal(meta)
+	if merr != nil {
+		r.resolveBinary(reqID, false, merr.Error(), nil)
+		return
+	}
+	r.resolveBinary(reqID, true, string(metaJSON), pix)
 }
 
 // --- Public API for MyGo Native UI ---

@@ -958,6 +958,23 @@ export function convertSrgbPngForTargetProfile(
     return pngBytes;
   }
 
+  const nativeConvert = (
+    globalThis as {
+      __NATIVE__?: {
+        convertSrgbPng?: (
+          raw: Uint8Array,
+          profileName: string,
+        ) => Uint8Array | null;
+      };
+    }
+  ).__NATIVE__?.convertSrgbPng;
+  if (typeof nativeConvert === "function" && targetProfileName) {
+    const fast = nativeConvert(pngBytes, targetProfileName);
+    if (fast && fast.byteLength > 0) {
+      return fast;
+    }
+  }
+
   const decoded = decodePngToRgba(pngBytes);
   if (!decoded) return pngBytes;
 

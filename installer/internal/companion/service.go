@@ -989,12 +989,16 @@ func (s *HostService) FsReadText(path string) (string, error) {
 	return string(raw), nil
 }
 
-func (s *HostService) FsReadBinary(path string) (string, error) {
+func (s *HostService) FsReadBinaryBytes(path string) ([]byte, error) {
 	abs, err := s.assertPathAllowed(path, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	raw, err := os.ReadFile(abs)
+	return os.ReadFile(abs)
+}
+
+func (s *HostService) FsReadBinary(path string) (string, error) {
+	raw, err := s.FsReadBinaryBytes(path)
 	if err != nil {
 		return "", err
 	}
@@ -1007,6 +1011,14 @@ func (s *HostService) FsWriteText(path, content string, appendMode bool) error {
 		return err
 	}
 	return writeFileBytes(abs, []byte(content), appendMode)
+}
+
+func (s *HostService) FsWriteBinaryBytes(path string, raw []byte, appendMode bool) error {
+	abs, err := s.assertPathAllowed(path, true)
+	if err != nil {
+		return err
+	}
+	return writeFileBytes(abs, raw, appendMode)
 }
 
 func (s *HostService) FsWriteBinary(path, dataBase64 string, appendMode bool) error {
@@ -1508,11 +1520,11 @@ func (s *HostService) PsDomOp(ctx context.Context, args map[string]any) (any, er
 	return res, err
 }
 
-func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, error) {
+func (s *HostService) PsCapturePixelsRaw(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, []byte, error) {
 	t0 := time.Now()
 	host, err := s.activeHost()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if req.DocumentWidth <= 0 || req.DocumentHeight <= 0 {
 		if w, h := s.docDimensionsFromLastState(req.DocumentID); w > 0 && h > 0 {
@@ -1524,7 +1536,7 @@ func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureR
 	got, err := host.CaptureRegion(ctx, req)
 	if err != nil {
 		applog.Warn("psbridge", "PsCapturePixels doc=%d failed in %dms: %v", req.DocumentID, time.Since(t0).Milliseconds(), err)
-		return nil, err
+		return nil, nil, err
 	}
 	applog.Info("psbridge", "PsCapturePixels doc=%d %dx%dx%d (%d bytes) in %dms", req.DocumentID, got.Width, got.Height, got.Components, len(got.Data), time.Since(t0).Milliseconds())
 	return &CapturePixelsResponse{
@@ -1532,9 +1544,17 @@ func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureR
 		Height:       got.Height,
 		Components:   got.Components,
 		SourceBounds: got.SourceBounds,
-		DataBase64:   base64.StdEncoding.EncodeToString(got.Data),
 		HasSelection: got.HasSelection,
-	}, nil
+	}, got.Data, nil
+}
+
+func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, error) {
+	meta, raw, err := s.PsCapturePixelsRaw(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	meta.DataBase64 = base64.StdEncoding.EncodeToString(raw)
+	return meta, nil
 }
 
 func (s *HostService) PsCaptureLayerThumbnails(ctx context.Context, req psbridge.LayerThumbnailsRequest) (*psbridge.LayerThumbnailsResult, error) {

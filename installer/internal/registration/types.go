@@ -382,24 +382,52 @@ type PrePlacementMeta struct {
 	RegistrationProfile    Profile        `json:"registrationProfile"`
 }
 
+// SelectiveCompositeMaskDiagnostics mirrors the key diagnostics consumed by place-result.ts & change-mask.ts.
+type SelectiveCompositeMaskDiagnostics struct {
+	Width          int     `json:"width"`
+	Height         int     `json:"height"`
+	ValidPixels    int     `json:"validPixels"`
+	MaskPixels     int     `json:"maskPixels"`
+	MaskFraction   float64 `json:"maskFraction"`
+	BorderFraction float64 `json:"borderFraction"`
+	Confidence     float64 `json:"confidence"`
+	Reliable       bool    `json:"reliable"`
+	FallbackReason string  `json:"fallbackReason,omitempty"`
+}
+
+// SelectiveCompositeMaskMeta carries the JSON metadata for ChangeMaskResult (raw `data` bytes travel binary).
+type SelectiveCompositeMaskMeta struct {
+	Width       int                               `json:"width"`
+	Height      int                               `json:"height"`
+	Diagnostics SelectiveCompositeMaskDiagnostics `json:"diagnostics"`
+}
+
+// SelectiveCompositeResult mirrors SelectiveCompositeResult in selective-composite.ts.
+type SelectiveCompositeResult struct {
+	Applied       bool                        `json:"applied"`
+	Mask          *SelectiveCompositeMaskMeta `json:"mask"`
+	Reason        string                      `json:"reason,omitempty"`
+	CaptureStable bool                        `json:"captureStable,omitempty"`
+}
+
 // PrePlacementPlan mirrors PrePlacementPlan (both in_memory & ps_fallback) in TS.
 type PrePlacementPlan struct {
-	Mode                     string                  `json:"mode"` // "in_memory" | "ps_fallback"
-	FallbackReason           string                  `json:"fallbackReason,omitempty"`
-	RegistrationResult       *RegistrationResult     `json:"registrationResult"`
-	ApplyGlobalTransform     bool                    `json:"applyGlobalTransform"`
-	LocalDeformation         *LocalDeformationResult `json:"localDeformation"`
-	LocalDeformationScale    *float64                `json:"localDeformationScale"`
-	OpticalFlowField         *DenseOpticalFlowField  `json:"opticalFlowField"`
-	Photometric              *PhotometricModel       `json:"photometric"`
-	SpatialField             *SpatialColorField      `json:"spatialField"`
-	ColorSkipReason          *string                 `json:"colorSkipReason"`
-	ColorMode                string                  `json:"colorMode"`
-	SelectiveComposite       any                     `json:"selectiveComposite"`
-	PreBakedSmartObject      bool                    `json:"preBakedSmartObject"`
-	LocalDeformationPreBaked bool                    `json:"localDeformationPreBaked,omitempty"`
-	OverrideExtension        string                  `json:"overrideExtension,omitempty"`
-	Timing                   PrePlacementTiming      `json:"timing"`
+	Mode                     string                    `json:"mode"` // "in_memory" | "ps_fallback"
+	FallbackReason           string                    `json:"fallbackReason,omitempty"`
+	RegistrationResult       *RegistrationResult       `json:"registrationResult"`
+	ApplyGlobalTransform     bool                      `json:"applyGlobalTransform"`
+	LocalDeformation         *LocalDeformationResult   `json:"localDeformation"`
+	LocalDeformationScale    *float64                  `json:"localDeformationScale"`
+	OpticalFlowField         *DenseOpticalFlowField    `json:"opticalFlowField"`
+	Photometric              *PhotometricModel         `json:"photometric"`
+	SpatialField             *SpatialColorField        `json:"spatialField"`
+	ColorSkipReason          *string                   `json:"colorSkipReason"`
+	ColorMode                string                    `json:"colorMode"`
+	SelectiveComposite       *SelectiveCompositeResult `json:"selectiveComposite"`
+	PreBakedSmartObject      bool                      `json:"preBakedSmartObject"`
+	LocalDeformationPreBaked bool                      `json:"localDeformationPreBaked,omitempty"`
+	OverrideExtension        string                    `json:"overrideExtension,omitempty"`
+	Timing                   PrePlacementTiming        `json:"timing"`
 }
 
 // SourceToFieldAffine maps native source pixel centers -> normalized [0,1]^2 field coords.

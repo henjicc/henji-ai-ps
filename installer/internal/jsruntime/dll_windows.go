@@ -34,9 +34,19 @@ const (
 	opDecodeImage     = 13
 	opNotifyBoot      = 14
 	opNotifyFlushDone  = 15
-	opEncodePng        = 16
-	opInspectImage     = 17
-	opPrePlacePipeline = 18
+	opEncodePng          = 16
+	opInspectImage       = 17
+	opPrePlacePipeline   = 18
+	opEncodeJpeg         = 19
+	opDecodePng          = 20
+	opBoxDownscale       = 21
+	opConvertSrgbPng     = 22
+	opSha256Hex          = 23
+	opOutpaintMirrorBlur = 24
+	opUpscaleMask        = 25
+	opFsReadBinary       = 26
+	opFsWriteBinary      = 27
+	opPsCapturePixels    = 28
 )
 
 type hostCallbackFunc func(op, a1, a2 int32, s1, s2 string) (out []byte)
@@ -59,6 +69,7 @@ type dllLib struct {
 	pEmitFetchChunk   *syscall.LazyProc
 	pResolveDecodeImg *syscall.LazyProc
 	pResolvePrePlace  *syscall.LazyProc
+	pResolveBinary    *syscall.LazyProc
 	pReadBlob         *syscall.LazyProc
 }
 
@@ -190,13 +201,14 @@ func resolveDLL(dllPath string, dllGzip []byte, cacheDir string) (*dllLib, error
 		pEmitFetchChunk:   d.NewProc("hqjs_emit_fetch_chunk"),
 		pResolveDecodeImg: d.NewProc("hqjs_resolve_decode_image"),
 		pResolvePrePlace:  d.NewProc("hqjs_resolve_preplace"),
+		pResolveBinary:    d.NewProc("hqjs_resolve_binary"),
 		pReadBlob:         d.NewProc("hqjs_read_blob"),
 	}
 	for _, p := range []*syscall.LazyProc{
 		lib.pAlloc, lib.pFreeBuf, lib.pNew, lib.pFree, lib.pGC,
 		lib.pSetGlobal, lib.pDrain, lib.pEval, lib.pCompile,
 		lib.pEvalBC, lib.pEmitEvent, lib.pEmitFetchChunk,
-		lib.pResolveDecodeImg, lib.pResolvePrePlace, lib.pReadBlob,
+		lib.pResolveDecodeImg, lib.pResolvePrePlace, lib.pResolveBinary, lib.pReadBlob,
 	} {
 		if err := p.Find(); err != nil {
 			return nil, fmt.Errorf("missing export %s in %s: %w", p.Name, resolved, err)
@@ -500,18 +512,20 @@ func (e *nativeEngine) resolveDecodeImage(reqID int32, ok bool, w, h, sw, sh int
 	return nil
 }
 
-func (e *nativeEngine) resolvePrePlace(reqID int32, ok bool, planJSON []byte, overrideBytes []byte) error {
+func (e *nativeEngine) resolvePrePlace(reqID int32, ok bool, planJSON, overrideBytes, maskBytes []byte) error {
 	okFlag := uintptr(0)
 	if ok {
 		okFlag = 1
 	}
-	var pPtr uintptr
+	var pPtr, oPtr, mPtr uintptr
 	if len(planJSON) > 0 {
 		pPtr = uintptr(unsafe.Pointer(&planJSON[0]))
 	}
-	var oPtr uintptr
 	if len(overrideBytes) > 0 {
 		oPtr = uintptr(unsafe.Pointer(&overrideBytes[0]))
+	}
+	if len(maskBytes) > 0 {
+		mPtr = uintptr(unsafe.Pointer(&maskBytes[0]))
 	}
 	errBuf := make([]byte, 4096)
 	r, _, _ := e.lib.pResolvePrePlace.Call(
@@ -522,6 +536,40 @@ func (e *nativeEngine) resolvePrePlace(reqID int32, ok bool, planJSON []byte, ov
 		uintptr(len(planJSON)),
 		oPtr,
 		uintptr(len(overrideBytes)),
+		mPtr,
+		uintptr(len(maskBytes)),
+		uintptr(unsafe.Pointer(&errBuf[0])),
+		uintptr(len(errBuf)),
+	)
+	if int32(r) != 0 {
+		return errFromBuf(errBuf)
+	}
+	return nil
+}
+
+func (e *nativeEngine) resolveBinary(reqID int32, ok bool, metaStr string, rawBytes []byte) error {
+	okFlag := uintptr(0)
+	if ok {
+		okFlag = 1
+	}
+	var metaPtr, rawPtr uintptr
+	var metaBuf []byte
+	if len(metaStr) > 0 {
+		metaBuf = []byte(metaStr)
+		metaPtr = uintptr(unsafe.Pointer(&metaBuf[0]))
+	}
+	if len(rawBytes) > 0 {
+		rawPtr = uintptr(unsafe.Pointer(&rawBytes[0]))
+	}
+	errBuf := make([]byte, 4096)
+	r, _, _ := e.lib.pResolveBinary.Call(
+		e.handle,
+		uintptr(uint32(reqID)),
+		okFlag,
+		metaPtr,
+		uintptr(len(metaBuf)),
+		rawPtr,
+		uintptr(len(rawBytes)),
 		uintptr(unsafe.Pointer(&errBuf[0])),
 		uintptr(len(errBuf)),
 	)

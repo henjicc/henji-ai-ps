@@ -10,7 +10,11 @@ export interface NativeHostBridge {
   randomBytesBase64: (n: number) => string;
   desktopCall: (reqId: number, method: string, argsJson: string) => void;
   postToUI: (msgJson: string) => void;
-  fetchStart: (reqId: number, specJson: string) => void;
+  fetchStart: (
+    reqId: number,
+    specJson: string,
+    bodyBytes?: Uint8Array | null,
+  ) => void;
   fetchAbort: (reqId: number) => void;
   wsConnect: (wsId: number, url: string, protocolsJson: string) => void;
   wsSend: (wsId: number, data: string, isBinary: boolean) => void;
@@ -28,6 +32,42 @@ export interface NativeHostBridge {
     channels: number,
     level: number,
   ) => Uint8Array | null;
+  encodeJpeg?: (
+    pixels: Uint8Array,
+    width: number,
+    height: number,
+    channels: number,
+    quality: number,
+  ) => Uint8Array | null;
+  decodePng?: (bytes: Uint8Array, maxEdge?: number) => Uint8Array | null;
+  boxDownscaleRgba?: (
+    rgba: Uint8Array,
+    srcW: number,
+    srcH: number,
+    dstW: number,
+    dstH: number,
+  ) => Uint8Array | null;
+  convertSrgbPng?: (
+    pngBytes: Uint8Array,
+    targetProfileName: string,
+  ) => Uint8Array | null;
+  sha256Hex?: (bytes: Uint8Array) => string;
+  outpaintMirrorBlur?: (
+    rgba: Uint8Array,
+    width: number,
+    height: number,
+    vL: number,
+    vT: number,
+    vR: number,
+    vB: number,
+  ) => Uint8Array | null;
+  upscaleMask?: (
+    mask: Uint8Array,
+    srcW: number,
+    srcH: number,
+    dstW: number,
+    dstH: number,
+  ) => Uint8Array | null;
   inspectImage?: (bytes: Uint8Array, mimeHint?: string) => string | null;
   runPrePlacement?: (
     reqId: number,
@@ -36,8 +76,18 @@ export interface NativeHostBridge {
     refData: Uint8Array,
     refValidMask: Uint8Array | null,
   ) => void;
+  fsReadBinary?: (reqId: number, path: string) => void;
+  fsWriteBinary?: (
+    reqId: number,
+    path: string,
+    bytes: Uint8Array,
+    append: boolean,
+  ) => void;
+  psCapturePixels?: (reqId: number, reqJson: string) => void;
   bytesToBase64?: (bytes: Uint8Array) => string;
   base64ToBytes?: (b64: string, maxBytes?: number) => Uint8Array;
+  utf8Encode?: (str: string) => Uint8Array;
+  utf8Decode?: (bytes: Uint8Array) => string;
   notifyBoot: (ok: boolean, errMsg: string) => void;
   notifyFlushDone: (reqId: number, ok: boolean) => void;
 }
@@ -74,6 +124,13 @@ export interface HeadlessHostEvents {
     ok: boolean,
     planJson: string,
     overrideBytes: Uint8Array | null,
+    autoMaskBytes: Uint8Array | null,
+  ) => void;
+  onBinaryCallDoneRaw: (
+    reqId: number,
+    ok: boolean,
+    metaOrErr: string,
+    rawBytes: Uint8Array | null,
   ) => void;
   onUIMessage: (msgJson: string) => void;
   onPsStatus: (statusJson: string) => void;
@@ -115,6 +172,21 @@ export interface HeadlessRuntimeEnv {
 export interface NativePrePlaceResult {
   planJson: string;
   overrideBytes: Uint8Array | null;
+  autoMaskBytes: Uint8Array | null;
+}
+
+export interface NativeBinaryFsBridge {
+  readBinary: (path: string) => Promise<Uint8Array>;
+  writeBinary: (
+    path: string,
+    bytes: Uint8Array,
+    append?: boolean,
+  ) => Promise<void>;
+}
+
+export interface NativePsCaptureRawResult {
+  metaJson: string;
+  bytes: Uint8Array;
 }
 
 declare global {
@@ -128,6 +200,10 @@ declare global {
         refData: Uint8Array,
         refValidMask?: Uint8Array | null,
       ) => Promise<NativePrePlaceResult | null>)
+    | undefined;
+  var __HENJI_NATIVE_FS__: NativeBinaryFsBridge | undefined;
+  var __HENJI_NATIVE_PS_CAPTURE__:
+    | ((reqJson: string) => Promise<NativePsCaptureRawResult>)
     | undefined;
 }
 
@@ -198,6 +274,11 @@ export function base64ToBytes(b64: string): Uint8Array {
 }
 
 export function utf8Encode(str: string): Uint8Array {
+  if (str.length === 0) return new Uint8Array(0);
+  const nativeFn = globalThis.__NATIVE__?.utf8Encode;
+  if (typeof nativeFn === "function") {
+    return nativeFn(str);
+  }
   const out: number[] = [];
   for (let i = 0; i < str.length; i++) {
     let cp = str.charCodeAt(i);
@@ -236,6 +317,13 @@ export function utf8Decode(bytes: Uint8Array, pending?: number[]): string {
       ? new Uint8Array([...pending, ...bytes])
       : bytes;
   if (pending) pending.length = 0;
+  if (buf.length === 0) return "";
+  if (!pending) {
+    const nativeFn = globalThis.__NATIVE__?.utf8Decode;
+    if (typeof nativeFn === "function") {
+      return nativeFn(buf);
+    }
+  }
   let out = "";
   let i = 0;
   const len = buf.length;
@@ -1375,31 +1463,29 @@ export function installHeadlessPolyfills(
     }
   >();
 
-  async function serializeBody(
+  async function serializeBodyBytes(
     body: unknown,
     headers: PolyHeaders,
-  ): Promise<string> {
-    if (body == null) return "";
-    if (typeof body === "string") return bytesToBase64(utf8Encode(body));
-    if (body instanceof Uint8Array) return bytesToBase64(body);
+  ): Promise<Uint8Array | null> {
+    if (body == null) return null;
+    if (typeof body === "string") return utf8Encode(body);
+    if (body instanceof Uint8Array) return body;
     if (ArrayBuffer.isView(body)) {
-      return bytesToBase64(
-        new Uint8Array(body.buffer, body.byteOffset, body.byteLength),
-      );
+      return new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
     }
     if (body instanceof ArrayBuffer) {
-      return bytesToBase64(new Uint8Array(body));
+      return new Uint8Array(body);
     }
     if (body instanceof PolyBlob) {
       if (!headers.has("content-type") && body.type) {
         headers.set("content-type", body.type);
       }
-      return bytesToBase64(body._bytes);
+      return body._bytes;
     }
     if (body instanceof PolyFormData) {
       const { contentType, bytes } = body._encodeMultipart();
       headers.set("content-type", contentType);
-      return bytesToBase64(bytes);
+      return bytes;
     }
     if (body instanceof PolyURLSearchParams) {
       if (!headers.has("content-type")) {
@@ -1408,9 +1494,9 @@ export function installHeadlessPolyfills(
           "application/x-www-form-urlencoded;charset=UTF-8",
         );
       }
-      return bytesToBase64(utf8Encode(body.toString()));
+      return utf8Encode(body.toString());
     }
-    return bytesToBase64(utf8Encode(String(body)));
+    return utf8Encode(String(body));
   }
 
   g.fetch = async (
@@ -1459,7 +1545,7 @@ export function installHeadlessPolyfills(
     }
 
     const reqId = nextFetchId++;
-    const bodyBase64 = await serializeBody(req.body, req.headers);
+    const bodyBytes = await serializeBodyBytes(req.body, req.headers);
     const stream = new PolyReadableStream<Uint8Array>({
       cancel() {
         native.fetchAbort(reqId);
@@ -1493,15 +1579,30 @@ export function installHeadlessPolyfills(
         cleanupAbort,
       });
 
-      native.fetchStart(
-        reqId,
-        JSON.stringify({
-          url: req.url,
-          method: req.method,
-          headers: req.headers.toRecord(),
-          bodyBase64,
-        }),
-      );
+      if (native.fetchStart.length >= 3) {
+        native.fetchStart(
+          reqId,
+          JSON.stringify({
+            url: req.url,
+            method: req.method,
+            headers: req.headers.toRecord(),
+          }),
+          bodyBytes,
+        );
+      } else {
+        native.fetchStart(
+          reqId,
+          JSON.stringify({
+            url: req.url,
+            method: req.method,
+            headers: req.headers.toRecord(),
+            bodyBase64:
+              bodyBytes && bodyBytes.byteLength > 0
+                ? bytesToBase64(bodyBytes)
+                : "",
+          }),
+        );
+      }
     });
   };
 
@@ -1597,6 +1698,13 @@ export function installHeadlessPolyfills(
     number,
     { resolve: (v: NativePrePlaceResult | null) => void }
   >();
+  const pendingBinaryCalls = new Map<
+    number,
+    {
+      resolve: (v: { meta: string; bytes: Uint8Array }) => void;
+      reject: (e: Error) => void;
+    }
+  >();
   if (typeof native.runPrePlacement === "function") {
     g.__HENJI_NATIVE_PREPLACE__ = (
       metaJson: string,
@@ -1619,6 +1727,51 @@ export function installHeadlessPolyfills(
           pendingPrePlaces.delete(id);
           resolve(null);
         }
+      });
+    };
+  }
+  if (
+    typeof native.fsReadBinary === "function" &&
+    typeof native.fsWriteBinary === "function"
+  ) {
+    g.__HENJI_NATIVE_FS__ = {
+      readBinary(path: string): Promise<Uint8Array> {
+        const id = nextReqId++;
+        return new Promise<Uint8Array>((resolve, reject) => {
+          pendingBinaryCalls.set(id, {
+            resolve: (v) => resolve(v.bytes),
+            reject,
+          });
+          native.fsReadBinary!(id, path);
+        });
+      },
+      writeBinary(
+        path: string,
+        bytes: Uint8Array,
+        append = false,
+      ): Promise<void> {
+        const id = nextReqId++;
+        return new Promise<void>((resolve, reject) => {
+          pendingBinaryCalls.set(id, {
+            resolve: () => resolve(),
+            reject,
+          });
+          native.fsWriteBinary!(id, path, bytes, Boolean(append));
+        });
+      },
+    };
+  }
+  if (typeof native.psCapturePixels === "function") {
+    g.__HENJI_NATIVE_PS_CAPTURE__ = (
+      reqJson: string,
+    ): Promise<NativePsCaptureRawResult> => {
+      const id = nextReqId++;
+      return new Promise<NativePsCaptureRawResult>((resolve, reject) => {
+        pendingBinaryCalls.set(id, {
+          resolve: (v) => resolve({ metaJson: v.meta, bytes: v.bytes }),
+          reject,
+        });
+        native.psCapturePixels!(id, reqJson);
       });
     };
   }
@@ -1872,6 +2025,7 @@ export function installHeadlessPolyfills(
       ok: boolean,
       planJson: string,
       overrideBytes: Uint8Array | null,
+      autoMaskBytes: Uint8Array | null,
     ) {
       const p = pendingPrePlaces.get(reqId);
       if (!p) return;
@@ -1884,6 +2038,26 @@ export function installHeadlessPolyfills(
         planJson,
         overrideBytes:
           overrideBytes && overrideBytes.byteLength > 0 ? overrideBytes : null,
+        autoMaskBytes:
+          autoMaskBytes && autoMaskBytes.byteLength > 0 ? autoMaskBytes : null,
+      });
+    },
+    onBinaryCallDoneRaw(
+      reqId: number,
+      ok: boolean,
+      metaOrErr: string,
+      rawBytes: Uint8Array | null,
+    ) {
+      const p = pendingBinaryCalls.get(reqId);
+      if (!p) return;
+      pendingBinaryCalls.delete(reqId);
+      if (!ok) {
+        p.reject(new Error(metaOrErr || "Native binary call failed"));
+        return;
+      }
+      p.resolve({
+        meta: metaOrErr || "",
+        bytes: rawBytes ?? new Uint8Array(0),
       });
     },
     onUIMessage(msgJson: string) {

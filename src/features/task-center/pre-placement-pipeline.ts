@@ -1043,10 +1043,11 @@ export async function runPrePlacementPipeline(
       ) => Promise<{
         planJson: string;
         overrideBytes: Uint8Array | null;
+        autoMaskBytes?: Uint8Array | null;
       } | null>;
     }
   ).__HENJI_NATIVE_PREPLACE__;
-  if (typeof nativePrePlace === "function" && !automaticMaskEnabled) {
+  if (typeof nativePrePlace === "function") {
     checkCancelled();
     try {
       const metaJson = JSON.stringify({
@@ -1102,6 +1103,25 @@ export async function runPrePlacementPipeline(
               parsed.spatialField.cellLuma = new Float32Array(
                 parsed.spatialField.cellLuma,
               );
+            }
+          }
+          if (parsed.selectiveComposite?.mask) {
+            if (
+              nativeRes.autoMaskBytes &&
+              nativeRes.autoMaskBytes.byteLength ===
+                parsed.selectiveComposite.mask.width *
+                  parsed.selectiveComposite.mask.height
+            ) {
+              parsed.selectiveComposite.mask.data = nativeRes.autoMaskBytes;
+            } else {
+              parsed.selectiveComposite = {
+                applied: false,
+                mask: null,
+                reason:
+                  parsed.selectiveComposite.reason ??
+                  "final mask is unavailable",
+                captureStable: true,
+              };
             }
           }
           if (nativeRes.overrideBytes && nativeRes.overrideBytes.byteLength > 0) {

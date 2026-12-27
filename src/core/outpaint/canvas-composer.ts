@@ -336,6 +336,28 @@ export function fillOutpaintRegionMirrorBlur(
     return out;
   }
 
+  const nativeBlur = (
+    globalThis as {
+      __NATIVE__?: {
+        outpaintMirrorBlur?: (
+          buf: Uint8Array,
+          width: number,
+          height: number,
+          l: number,
+          t: number,
+          r: number,
+          b: number,
+        ) => Uint8Array | null;
+      };
+    }
+  ).__NATIVE__?.outpaintMirrorBlur;
+  if (typeof nativeBlur === "function") {
+    const fast = nativeBlur(out, w, h, vL, vT, vR, vB);
+    if (fast && fast.byteLength === byteLength) {
+      return fast;
+    }
+  }
+
   // 1. Build mirror-reflected full RGB canvas from validRect pixels.
   const bufA = new Float32Array(w * h * 3);
   const bufB = new Float32Array(w * h * 3);

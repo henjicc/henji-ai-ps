@@ -23,6 +23,13 @@ const SHA256_K = new Uint32Array([
  * Replaces unpaired surrogates with U+FFFD to match WHATWG UTF-8 encoding.
  */
 export function encodeUtf8(text: string): Uint8Array {
+  if (text.length === 0) return new Uint8Array(0);
+  const nativeFn = (
+    globalThis as { __NATIVE__?: { utf8Encode?: (s: string) => Uint8Array } }
+  ).__NATIVE__?.utf8Encode;
+  if (typeof nativeFn === "function") {
+    return nativeFn(text);
+  }
   const bytes: number[] = [];
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
@@ -61,6 +68,13 @@ export function encodeUtf8(text: string): Uint8Array {
  * Pure JS UTF-8 decoder (no TextDecoder / Node Buffer assumption).
  */
 export function decodeUtf8(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) return "";
+  const nativeFn = (
+    globalThis as { __NATIVE__?: { utf8Decode?: (b: Uint8Array) => string } }
+  ).__NATIVE__?.utf8Decode;
+  if (typeof nativeFn === "function") {
+    return nativeFn(bytes);
+  }
   const chunks: string[] = [];
   let current = "";
   let i = 0;
@@ -149,6 +163,13 @@ export function decodeUtf8(bytes: Uint8Array): string {
  * Streams full 64-byte blocks directly from `bytes` without copying multi-MB media buffers.
  */
 export function sha256Hex(bytes: Uint8Array): string {
+  const nativeSha = (
+    globalThis as { __NATIVE__?: { sha256Hex?: (b: Uint8Array) => string } }
+  ).__NATIVE__?.sha256Hex;
+  if (typeof nativeSha === "function") {
+    const h = nativeSha(bytes);
+    if (h && h.length === 64) return h;
+  }
   const byteLen = bytes.byteLength;
   const fullBlocksLen = byteLen & ~63;
   const rem = byteLen - fullBlocksLen;

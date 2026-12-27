@@ -535,17 +535,17 @@ func stripOpaqueAlpha(rgba []byte) ([]byte, int) {
 // RunPrePlacementPipeline executes the complete in-memory pre-placement alignment,
 // local Bezier deformation, diffeomorphic optical flow, OKLab global photometric +
 // bilateral spatial harmonization, and native Catmull-Rom + PNG pre-bake in multi-core Go.
-func RunPrePlacementPipeline(meta PrePlacementMeta, imageBytes, refData, refValidMask []byte) (PrePlacementPlan, []byte) {
+func RunPrePlacementPipeline(meta PrePlacementMeta, imageBytes, refData, refValidMask []byte) (PrePlacementPlan, []byte, []byte) {
 	tTotal := time.Now()
 	var timing PrePlacementTiming
 
-	fallback := func(reason string) (PrePlacementPlan, []byte) {
+	fallback := func(reason string) (PrePlacementPlan, []byte, []byte) {
 		timing.PrecomputeTotalMs = time.Since(tTotal).Milliseconds()
 		return PrePlacementPlan{
 			Mode:           "ps_fallback",
 			FallbackReason: reason,
 			Timing:         timing,
-		}, nil
+		}, nil, nil
 	}
 
 	if !meta.AutoAlignmentEnabled && !meta.ColorCorrectionEnabled {
@@ -835,6 +835,9 @@ func RunPrePlacementPipeline(meta PrePlacementMeta, imageBytes, refData, refVali
 						} else {
 							flowField = &scaled
 							res.Diagnostics.OpticalFlowApplied = ptrBool(true)
+							if meta.AutomaticMaskEnabled {
+								colorInputFrame = WarpFrameByOpticalFlow(alignedFrame, scaled)
+							}
 							warpedSmall := WarpFrameByOpticalFlow(sa, scaled)
 							sharedSmallAligned = &warpedSmall
 						}
@@ -842,14 +845,34 @@ func RunPrePlacementPipeline(meta PrePlacementMeta, imageBytes, refData, refVali
 				}
 				timing.OpticalFlowMs = time.Since(tFlow).Milliseconds()
 			}
-			colorInputFrame = alignedFrame
+			if flowField == nil || !meta.AutomaticMaskEnabled {
+				colorInputFrame = alignedFrame
+			}
 		} else {
 			colorInputFrame = baselineFrame
 		}
 		regResult = &res
 	}
 
-	// Step 6: Shared 512px Global Photometric (Curves + Channel Mixer) + Stage 3a Spatial Harmonization
+	// Step 6a: Automatic selective composite change mask (when enabled)
+	var selectiveComposite *SelectiveCompositeResult
+	var autoMaskBytes []byte
+	if meta.AutomaticMaskEnabled && regResult != nil {
+		tMask := time.Now()
+		if !regResult.Success || regResult.Diagnostics.Forced {
+			selectiveComposite = &SelectiveCompositeResult{
+				Applied: false,
+				Reason:  "registration is not safe for selective compositing",
+			}
+		} else {
+			sc, mBytes := ComputeSelectiveCompositeMask(regRef, colorInputFrame, meta.TargetRegion, meta.FeatherRadius)
+			selectiveComposite = &sc
+			autoMaskBytes = mBytes
+		}
+		timing.AutoMaskMs = time.Since(tMask).Milliseconds()
+	}
+
+	// Step 6b: Shared 512px Global Photometric (Curves + Channel Mixer) + Stage 3a Spatial Harmonization
 	var photometric *PhotometricModel
 	var spatialField *SpatialColorField
 	var colorSkipReason *string
@@ -969,10 +992,10 @@ func RunPrePlacementPipeline(meta PrePlacementMeta, imageBytes, refData, refVali
 		SpatialField:             spatialField,
 		ColorSkipReason:          colorSkipReason,
 		ColorMode:                colorMode,
-		SelectiveComposite:       nil,
+		SelectiveComposite:       selectiveComposite,
 		PreBakedSmartObject:      preBaked,
 		LocalDeformationPreBaked: localPreBaked,
 		OverrideExtension:        overrideExt,
 		Timing:                   timing,
-	}, overrideBytes
+	}, overrideBytes, autoMaskBytes
 }

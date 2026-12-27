@@ -58,11 +58,19 @@ class DesktopFsEntry {
 
   async read(options?: { format?: symbol }): Promise<string | ArrayBuffer> {
     if (options?.format === FORMAT_BINARY) {
-      const b64 = await this.bridge.call<string>(
-        "DesktopHost.FsReadBinary",
-        this.nativePath,
-      );
-      const bytes = base64ToUint8Array(b64);
+      const nativeFs = (
+        globalThis as {
+          __HENJI_NATIVE_FS__?: { readBinary: (p: string) => Promise<Uint8Array> };
+        }
+      ).__HENJI_NATIVE_FS__;
+      const bytes = nativeFs
+        ? await nativeFs.readBinary(this.nativePath)
+        : base64ToUint8Array(
+            await this.bridge.call<string>(
+              "DesktopHost.FsReadBinary",
+              this.nativePath,
+            ),
+          );
       return bytes.buffer.slice(
         bytes.byteOffset,
         bytes.byteOffset + bytes.byteLength,
@@ -78,12 +86,27 @@ class DesktopFsEntry {
     const append = Boolean(options?.append);
     if (options?.format === FORMAT_BINARY || typeof data !== "string") {
       const bytes = toBytes(data);
-      await this.bridge.call<void>(
-        "DesktopHost.FsWriteBinary",
-        this.nativePath,
-        uint8ArrayToBase64(bytes),
-        append,
-      );
+      const nativeFs = (
+        globalThis as {
+          __HENJI_NATIVE_FS__?: {
+            writeBinary: (
+              p: string,
+              b: Uint8Array,
+              a?: boolean,
+            ) => Promise<void>;
+          };
+        }
+      ).__HENJI_NATIVE_FS__;
+      if (nativeFs) {
+        await nativeFs.writeBinary(this.nativePath, bytes, append);
+      } else {
+        await this.bridge.call<void>(
+          "DesktopHost.FsWriteBinary",
+          this.nativePath,
+          uint8ArrayToBase64(bytes),
+          append,
+        );
+      }
       this.cachedSize = append
         ? (this.cachedSize !== null ? this.cachedSize + bytes.byteLength : null)
         : bytes.byteLength;

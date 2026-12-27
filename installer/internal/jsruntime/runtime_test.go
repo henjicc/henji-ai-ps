@@ -588,3 +588,131 @@ func TestNativeInspectAndPrePlacementEndToEnd(t *testing.T) {
 		t.Fatal("timed out waiting for native preplace E2E test")
 	}
 }
+
+func TestNativeSuperAccelerationOpsEndToEnd(t *testing.T) {
+	bundleJS, dllPath := requireBuildArtifacts(t)
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	hostSvc, err := companion.NewHostService(companion.Options{
+		ConfigDir:   filepath.Join(tmp, "cfg"),
+		DataDir:     dataDir,
+		TempDir:     filepath.Join(tmp, "tmp"),
+		HomeDir:     tmp,
+		Locale:      "zh-CN",
+		Secrets:     &memSecrets{m: map[string][]byte{}},
+		EmitStatus:  func(companion.BridgeStatus) {},
+		EmitPsEvent: func(companion.PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer hostSvc.Cleanup()
+
+	// Echo POST server to verify zero-Base64 raw binary fetch upload
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(r.Body)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(buf.Bytes())
+	}))
+	defer srv.Close()
+
+	doneCh := make(chan UIMessage, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	rt, err := Start(ctx, Config{
+		HostService: hostSvc,
+		BundleJS:    bundleJS,
+		DLLPath:     dllPath,
+		CacheDir:    filepath.Join(tmp, "rt-cache"),
+		OnUIMessage: func(msg UIMessage) {
+			if msg.Kind == "accel-ok" || msg.Kind == "accel-err" {
+				select {
+				case doneCh <- msg:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer rt.Close()
+
+	testFile := filepath.Join(dataDir, "native-bin-test.bin")
+	js := fmt.Sprintf(`
+	(async () => {
+	  // 1. C UTF-8 encode/decode roundtrip (CJK + emoji + ASCII)
+	  const sampleStr = "痕迹AI 🚀 Native C UTF-8 加速测试 12345";
+	  const u8 = new TextEncoder().encode(sampleStr);
+	  const back = new TextDecoder().decode(u8);
+	  if (back !== sampleStr) throw new Error("utf8 roundtrip mismatch: " + back);
+
+	  // 2. Native Go SHA-256
+	  const hash = __NATIVE__.sha256Hex(new TextEncoder().encode("abc"));
+	  if (hash !== "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") {
+	    throw new Error("sha256 mismatch: " + hash);
+	  }
+
+	  // 3. Native JPEG encode + sync PNG decode + boxDownscaleRgba + wide-gamut P3 + outpaintMirrorBlur + upscaleMask
+	  const w = 128, h = 128;
+	  const rgb = new Uint8Array(w * h * 3);
+	  const rgba = new Uint8Array(w * h * 4);
+	  for (let i = 0; i < w * h; i++) {
+	    rgb[i*3] = (i * 7) & 255; rgb[i*3+1] = (i * 13) & 255; rgb[i*3+2] = (i * 19) & 255;
+	    rgba[i*4] = rgb[i*3]; rgba[i*4+1] = rgb[i*3+1]; rgba[i*4+2] = rgb[i*3+2]; rgba[i*4+3] = 255;
+	  }
+	  const jpg = __NATIVE__.encodeJpeg(rgb, w, h, 3, 92);
+	  if (!jpg || jpg[0] !== 0xff || jpg[1] !== 0xd8) throw new Error("encodeJpeg failed");
+
+	  const png = __NATIVE__.encodePng(rgb, w, h, 3, 1);
+	  const decPacked = __NATIVE__.decodePng(png, 64);
+	  if (!decPacked || decPacked.byteLength !== 16 + 64 * 64 * 4) throw new Error("decodePng failed");
+
+	  const down = __NATIVE__.boxDownscaleRgba(rgba, w, h, 64, 64);
+	  if (!down || down.byteLength !== 64 * 64 * 4) throw new Error("boxDownscaleRgba failed");
+
+	  const p3 = __NATIVE__.convertSrgbPng(png, "Display P3");
+	  if (!p3 || p3.byteLength === png.byteLength) throw new Error("convertSrgbPng failed");
+
+	  const blurred = __NATIVE__.outpaintMirrorBlur(rgba, w, h, 24, 24, 104, 104);
+	  if (!blurred || blurred.byteLength !== rgba.byteLength) throw new Error("outpaintMirrorBlur failed");
+
+	  const smallMask = new Uint8Array(32 * 32).fill(200);
+	  const bigMask = __NATIVE__.upscaleMask(smallMask, 32, 32, 128, 128);
+	  if (!bigMask || bigMask.byteLength !== 128 * 128 || bigMask[500] !== 200) throw new Error("upscaleMask failed");
+
+	  // 4. Zero-Base64 fetch POST body roundtrip
+	  const postPayload = new Uint8Array([0, 1, 2, 255, 128, 64, 42, 99]);
+	  const resp = await fetch(%q, { method: "POST", body: postPayload });
+	  const echoed = await resp.bytes();
+	  if (echoed.length !== postPayload.length || echoed[3] !== 255 || echoed[7] !== 99) {
+	    throw new Error("raw binary fetch POST mismatch");
+	  }
+
+	  // 5. Zero-Base64 FsWriteBinary / FsReadBinary roundtrip
+	  const binPath = %q;
+	  await globalThis.__HENJI_NATIVE_FS__.writeBinary(binPath, postPayload, false);
+	  const readBack = await globalThis.__HENJI_NATIVE_FS__.readBinary(binPath);
+	  if (readBack.length !== postPayload.length || readBack[3] !== 255 || readBack[6] !== 42) {
+	    throw new Error("raw binary fs roundtrip mismatch");
+	  }
+
+	  __NATIVE__.postToUI(JSON.stringify({ kind: "accel-ok", message: "all 10 native ops verified" }));
+	})().catch((e) => __NATIVE__.postToUI(JSON.stringify({ kind: "accel-err", error: String(e) })));
+	`, srv.URL, testFile)
+
+	if err := rt.EvalForTest(ctx, js); err != nil {
+		t.Fatalf("EvalForTest: %v", err)
+	}
+	select {
+	case msg := <-doneCh:
+		if msg.Kind != "accel-ok" {
+			t.Fatalf("native acceleration E2E failed: %s", msg.Error)
+		}
+		t.Logf("Native super-acceleration E2E: %s", msg.Message)
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for native acceleration E2E test")
+	}
+}
