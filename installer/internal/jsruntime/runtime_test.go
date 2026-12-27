@@ -425,3 +425,166 @@ func TestNativeFastCodecsAndBinaryDecode(t *testing.T) {
 		t.Fatal("timed out waiting for native codec test")
 	}
 }
+
+func TestNativeInspectAndPrePlacementEndToEnd(t *testing.T) {
+	bundleJS, dllPath := requireBuildArtifacts(t)
+	tmp := t.TempDir()
+	hostSvc, err := companion.NewHostService(companion.Options{
+		ConfigDir:   filepath.Join(tmp, "cfg"),
+		DataDir:     filepath.Join(tmp, "data"),
+		TempDir:     filepath.Join(tmp, "tmp"),
+		HomeDir:     tmp,
+		Locale:      "zh-CN",
+		Secrets:     &memSecrets{m: map[string][]byte{}},
+		EmitStatus:  func(companion.BridgeStatus) {},
+		EmitPsEvent: func(companion.PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer hostSvc.Cleanup()
+
+	doneCh := make(chan UIMessage, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+
+	rt, err := Start(ctx, Config{
+		HostService: hostSvc,
+		BundleJS:    bundleJS,
+		DLLPath:     dllPath,
+		CacheDir:    filepath.Join(tmp, "rt-cache"),
+		OnUIMessage: func(msg UIMessage) {
+			if msg.Kind == "preplace-ok" || msg.Kind == "preplace-err" {
+				select {
+				case doneCh <- msg:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer rt.Close()
+
+	js := `
+	(async () => {
+	  // 1. __NATIVE__.inspectImage on opaque RGBA vs transparent RGBA PNG
+	  const w = 128, h = 128;
+	  const opaque = new Uint8Array(w * h * 4);
+	  const transp = new Uint8Array(w * h * 4);
+	  for (let y = 0; y < h; y++) {
+	    for (let x = 0; x < w; x++) {
+	      const i = (y * w + x) * 4;
+	      const v = ((x * 5 + y * 3) ^ ((x >> 2) * 37)) & 255;
+	      opaque[i] = v; opaque[i + 1] = (v * 3) & 255; opaque[i + 2] = (255 - v); opaque[i + 3] = 255;
+	      transp[i] = v; transp[i + 1] = v; transp[i + 2] = v; transp[i + 3] = (x < 32 ? 0 : 255);
+	    }
+	  }
+	  const opaquePng = __NATIVE__.encodePng(opaque, w, h, 4, 1);
+	  const transpPng = __NATIVE__.encodePng(transp, w, h, 4, 1);
+	  const inspOpaque = JSON.parse(__NATIVE__.inspectImage(opaquePng, "image/png"));
+	  const inspTransp = JSON.parse(__NATIVE__.inspectImage(transpPng, "image/png"));
+	  if (inspOpaque.format !== "png" || inspOpaque.width !== w || !inspOpaque.hasAlphaChannel || inspOpaque.hasMeaningfulAlpha) {
+	    throw new Error("unexpected opaque inspect: " + JSON.stringify(inspOpaque));
+	  }
+	  if (!inspTransp.hasMeaningfulAlpha) {
+	    throw new Error("expected meaningful alpha: " + JSON.stringify(inspTransp));
+	  }
+
+	  // 2. __HENJI_NATIVE_PREPLACE__ end-to-end on shifted + color-drifted 512x512 textured image
+	  const sz = 512;
+	  const refRgb = new Uint8Array(sz * sz * 3);
+	  const srcRgb = new Uint8Array(sz * sz * 3);
+	  const pat = (x, y) => {
+	    const gx = Math.sin(x * 0.09) * 55 + Math.cos(y * 0.07) * 45 + Math.sin((x + y) * 0.05) * 35;
+	    const chk = (((x >> 4) + (y >> 4)) & 1) ? 28 : -28;
+	    return [
+	      Math.max(10, Math.min(245, Math.round(125 + gx + chk))),
+	      Math.max(10, Math.min(245, Math.round(120 + gx * 0.8 - chk * 0.5))),
+	      Math.max(10, Math.min(245, Math.round(115 - gx * 0.6 + chk * 0.7))),
+	    ];
+	  };
+	  for (let y = 0; y < sz; y++) {
+	    for (let x = 0; x < sz; x++) {
+	      const p = pat(x, y);
+	      const o = (y * sz + x) * 3;
+	      refRgb[o] = p[0]; refRgb[o + 1] = p[1]; refRgb[o + 2] = p[2];
+	      // Shift by (+2, -1) and add warm color drift + gentle spatial vignette
+	      const ps = pat(Math.max(0, Math.min(sz - 1, x - 2)), Math.max(0, Math.min(sz - 1, y + 1)));
+	      const vx = (x / sz - 0.5) * 14;
+	      srcRgb[o] = Math.max(0, Math.min(255, Math.round(ps[0] * 1.06 + 8 + vx)));
+	      srcRgb[o + 1] = Math.max(0, Math.min(255, Math.round(ps[1] * 0.98 - 2)));
+	      srcRgb[o + 2] = Math.max(0, Math.min(255, Math.round(ps[2] * 0.92 - 6 - vx)));
+	    }
+	  }
+	  const srcPng = __NATIVE__.encodePng(srcRgb, sz, sz, 3, 1);
+	  const meta = {
+	    media: { format: "png", mimeType: "image/png", extension: "png", width: sz, height: sz, hasAlphaChannel: false, hasMeaningfulAlpha: false, hasNonSrgbIcc: false, isVector: false },
+	    documentMode: "RGBColorMode",
+	    documentBounds: { width: sz, height: sz },
+	    targetRegion: { left: 0, top: 0, right: sz, bottom: sz, width: sz, height: sz },
+	    refWidth: sz,
+	    refHeight: sz,
+	    refComponents: 3,
+	    autoAlignmentEnabled: true,
+	    colorCorrectionEnabled: true,
+	    automaticMaskEnabled: false,
+	    featherRadius: 0,
+	    registrationProfile: {
+	      quality: "balanced",
+	      frameMaxEdge: 1024,
+	      featureMaxEdge: 768,
+	      maxKeypoints: 1800,
+	      ransacIterations: 2200,
+	      enableAnisotropicRefinement: true,
+	      refinementSchedule: {
+	        translationSteps: [4, 2, 1, 0.5, 0.25, 0.125],
+	        angleStepsDegrees: [0, 0, 0, 0, 0, 0],
+	        scaleSteps: [0.008, 0.004, 0.002, 0.001, 0.0005, 0.00025],
+	        scoreStrides: [3, 3, 2, 2, 1, 1],
+	        maxPassesPerLevel: 2,
+	        translationOnlyFromLevel: 3,
+	      },
+	    },
+	  };
+	  const t0 = performance.now();
+	  const res = await globalThis.__HENJI_NATIVE_PREPLACE__(JSON.stringify(meta), srcPng, refRgb, null);
+	  const elapsed = Math.round(performance.now() - t0);
+	  if (!res || !res.planJson) throw new Error("native preplace returned null");
+	  const plan = JSON.parse(res.planJson);
+	  if (plan.mode !== "in_memory") throw new Error("unexpected mode: " + plan.mode + " reason=" + plan.fallbackReason);
+	  if (!plan.registrationResult || !plan.registrationResult.success) {
+	    throw new Error("global registration did not succeed: " + JSON.stringify(plan.registrationResult));
+	  }
+	  if (plan.preBakedSmartObject && (!res.overrideBytes || res.overrideBytes.byteLength < 64 || res.overrideBytes[0] !== 137)) {
+	    throw new Error("invalid prebaked overrideBytes");
+	  }
+	  __NATIVE__.postToUI(JSON.stringify({
+	    kind: "preplace-ok",
+	    message: JSON.stringify({
+	      elapsedMs: elapsed,
+	      tx: Number(plan.registrationResult.transform.tx.toFixed(2)),
+	      ty: Number(plan.registrationResult.transform.ty.toFixed(2)),
+	      preBaked: plan.preBakedSmartObject,
+	      overrideLen: res.overrideBytes ? res.overrideBytes.byteLength : 0,
+	      photoAccepted: plan.photometric ? plan.photometric.accepted : false,
+	      spatialAccepted: plan.spatialField ? plan.spatialField.accepted : false,
+	      timing: plan.timing,
+	    }),
+	  }));
+	})().catch((e) => __NATIVE__.postToUI(JSON.stringify({ kind: "preplace-err", error: String(e) })));
+	`
+	if err := rt.EvalForTest(ctx, js); err != nil {
+		t.Fatalf("EvalForTest: %v", err)
+	}
+	select {
+	case msg := <-doneCh:
+		if msg.Kind != "preplace-ok" {
+			t.Fatalf("native preplace end-to-end failed: %s", msg.Error)
+		}
+		t.Logf("QuickJS -> Go -> QuickJS prePlacement E2E: %s", msg.Message)
+	case <-time.After(20 * time.Second):
+		t.Fatal("timed out waiting for native preplace E2E test")
+	}
+}

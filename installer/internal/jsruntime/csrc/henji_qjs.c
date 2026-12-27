@@ -50,6 +50,8 @@ enum {
     OP_NOTIFY_BOOT = 14,
     OP_NOTIFY_FLUSH_DONE = 15,
     OP_ENCODE_PNG = 16,
+    OP_INSPECT_IMAGE = 17,
+    OP_PREPLACE_PIPELINE = 18,
 };
 
 HQJS_EXPORT void *hqjs_alloc(size_t n) {
@@ -279,6 +281,7 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
     size_t s1_len = 0, s2_len = 0;
     int free_s1 = 1;
     int free_s2 = 1;
+    char *packed_s1 = NULL;
     JSValue held_ab = JS_UNDEFINED;
     int32_t png_meta[4] = {0, 0, 0, 0};
 
@@ -369,12 +372,74 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
         if (argc >= 1) JS_ToInt32(ctx, &a1, argv[0]);
         if (argc >= 2) a2 = JS_ToBool(ctx, argv[1]) ? 1 : 0;
         break;
+    case OP_INSPECT_IMAGE:
+        if (argc >= 1) {
+            const uint8_t *bin_ptr = NULL;
+            size_t bin_len = 0;
+            if (!get_binary_view(ctx, argv[0], &held_ab, &bin_ptr, &bin_len)) {
+                return JS_NULL;
+            }
+            s1 = (const char *)bin_ptr;
+            s1_len = bin_len;
+            free_s1 = 0;
+        }
+        if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+            s2 = JS_ToCStringLen(ctx, &s2_len, argv[1]);
+        }
+        break;
+    case OP_PREPLACE_PIPELINE:
+        if (argc >= 4) {
+            JS_ToInt32(ctx, &a1, argv[0]); // reqId
+            size_t meta_len = 0;
+            const char *meta_str = JS_ToCStringLen(ctx, &meta_len, argv[1]);
+            if (!meta_str) return JS_EXCEPTION;
+
+            JSValue ab_img = JS_UNDEFINED, ab_ref = JS_UNDEFINED, ab_mask = JS_UNDEFINED;
+            const uint8_t *img_ptr = NULL, *ref_ptr = NULL, *mask_ptr = NULL;
+            size_t img_len = 0, ref_len = 0, mask_len = 0;
+            int ok_img = get_binary_view(ctx, argv[2], &ab_img, &img_ptr, &img_len);
+            int ok_ref = get_binary_view(ctx, argv[3], &ab_ref, &ref_ptr, &ref_len);
+            if (argc >= 5 && !JS_IsNull(argv[4]) && !JS_IsUndefined(argv[4])) {
+                get_binary_view(ctx, argv[4], &ab_mask, &mask_ptr, &mask_len);
+            }
+            if (!ok_img || !ok_ref) {
+                JS_FreeCString(ctx, meta_str);
+                if (!JS_IsUndefined(ab_img)) JS_FreeValue(ctx, ab_img);
+                if (!JS_IsUndefined(ab_ref)) JS_FreeValue(ctx, ab_ref);
+                if (!JS_IsUndefined(ab_mask)) JS_FreeValue(ctx, ab_mask);
+                return JS_ThrowTypeError(ctx, "runPrePlacement expects binary imageBytes and refData");
+            }
+            size_t total = 16 + meta_len + img_len + ref_len + mask_len;
+            packed_s1 = (char *)malloc(total);
+            if (packed_s1) {
+                uint32_t lens[4] = { (uint32_t)meta_len, (uint32_t)img_len, (uint32_t)ref_len, (uint32_t)mask_len };
+                size_t pos = 0;
+                memcpy(packed_s1 + pos, &lens[0], 4); pos += 4;
+                if (meta_len > 0) { memcpy(packed_s1 + pos, meta_str, meta_len); pos += meta_len; }
+                memcpy(packed_s1 + pos, &lens[1], 4); pos += 4;
+                if (img_len > 0) { memcpy(packed_s1 + pos, img_ptr, img_len); pos += img_len; }
+                memcpy(packed_s1 + pos, &lens[2], 4); pos += 4;
+                if (ref_len > 0) { memcpy(packed_s1 + pos, ref_ptr, ref_len); pos += ref_len; }
+                memcpy(packed_s1 + pos, &lens[3], 4); pos += 4;
+                if (mask_len > 0) { memcpy(packed_s1 + pos, mask_ptr, mask_len); pos += mask_len; }
+                s1 = packed_s1;
+                s1_len = total;
+                free_s1 = 0;
+            }
+            JS_FreeCString(ctx, meta_str);
+            if (!JS_IsUndefined(ab_img)) JS_FreeValue(ctx, ab_img);
+            if (!JS_IsUndefined(ab_ref)) JS_FreeValue(ctx, ab_ref);
+            if (!JS_IsUndefined(ab_mask)) JS_FreeValue(ctx, ab_mask);
+            if (!packed_s1) return JS_ThrowOutOfMemory(ctx);
+        }
+        break;
     }
 
     char *out_ptr = NULL;
     size_t out_len = 0;
     eng->cb(eng->user_data, magic, a1, a2, s1, s1_len, s2, s2_len, &out_ptr, &out_len);
 
+    if (packed_s1) free(packed_s1);
     if (s1 && free_s1) JS_FreeCString(ctx, s1);
     if (s2 && free_s2) JS_FreeCString(ctx, s2);
     if (!JS_IsUndefined(held_ab)) JS_FreeValue(ctx, held_ab);
@@ -431,6 +496,8 @@ HQJS_EXPORT HQJS *hqjs_new(size_t memory_limit, size_t max_stack, hqjs_host_cb c
     bind_native_fn(eng->ctx, nat, "wsClose", OP_WS_CLOSE, 3);
     bind_native_fn(eng->ctx, nat, "decodeImage", OP_DECODE_IMAGE, 4);
     bind_native_fn(eng->ctx, nat, "encodePng", OP_ENCODE_PNG, 5);
+    bind_native_fn(eng->ctx, nat, "inspectImage", OP_INSPECT_IMAGE, 2);
+    bind_native_fn(eng->ctx, nat, "runPrePlacement", OP_PREPLACE_PIPELINE, 5);
     bind_native_fn(eng->ctx, nat, "notifyBoot", OP_NOTIFY_BOOT, 2);
     bind_native_fn(eng->ctx, nat, "notifyFlushDone", OP_NOTIFY_FLUSH_DONE, 2);
     JS_SetPropertyStr(eng->ctx, nat, "bytesToBase64", JS_NewCFunction(eng->ctx, js_native_bytes_to_base64, "bytesToBase64", 1));
@@ -659,6 +726,52 @@ HQJS_EXPORT int32_t hqjs_resolve_decode_image(
 
     JSValue res = JS_Call(ctx, fn, events, 7, argv);
     for (int i = 0; i < 7; i++) JS_FreeValue(ctx, argv[i]);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, events);
+
+    if (JS_IsException(res)) {
+        write_err(ctx, err_buf, err_cap);
+        return -1;
+    }
+    JS_FreeValue(ctx, res);
+    return hqjs_drain_jobs(eng, err_buf, err_cap);
+}
+
+// Delivers native pre-placement plan JSON + optional raw PNG overrideBytes directly as Uint8Array.
+HQJS_EXPORT int32_t hqjs_resolve_preplace(
+    HQJS *eng,
+    int32_t req_id,
+    int32_t ok,
+    const char *plan_json,
+    size_t plan_len,
+    const uint8_t *override_bytes,
+    size_t override_len,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (!eng) return -1;
+    JS_UpdateStackTop(eng->rt);
+    JSContext *ctx = eng->ctx;
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue events = JS_GetPropertyStr(ctx, global, "__HOST_EVENTS__");
+    JSValue fn = JS_GetPropertyStr(ctx, events, "onPrePlaceDoneRaw");
+    JS_FreeValue(ctx, global);
+
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        JS_FreeValue(ctx, events);
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "missing __HOST_EVENTS__.onPrePlaceDoneRaw");
+        return -1;
+    }
+
+    JSValue argv[4];
+    argv[0] = JS_NewInt32(ctx, req_id);
+    argv[1] = JS_NewBool(ctx, ok != 0);
+    argv[2] = (plan_json && plan_len > 0) ? JS_NewStringLen(ctx, plan_json, plan_len) : JS_NewString(ctx, "");
+    argv[3] = (ok && override_bytes && override_len > 0) ? JS_NewUint8ArrayCopy(ctx, override_bytes, override_len) : JS_NULL;
+
+    JSValue res = JS_Call(ctx, fn, events, 4, argv);
+    for (int i = 0; i < 4; i++) JS_FreeValue(ctx, argv[i]);
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, events);
 

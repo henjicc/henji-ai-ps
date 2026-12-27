@@ -35,6 +35,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
+	"github.com/henjicc/henji-ai-ps/installer/internal/registration"
 )
 
 const (
@@ -399,6 +400,14 @@ func (r *Runtime) resolveDecodeImage(reqID int32, ok bool, w, h, sw, sh int, rgb
 	})
 }
 
+func (r *Runtime) resolvePrePlace(reqID int32, ok bool, planJSON, overrideBytes []byte) {
+	r.postActor(func(eng *nativeEngine) {
+		if err := eng.resolvePrePlace(reqID, ok, planJSON, overrideBytes); err != nil {
+			r.logMsg("ERROR", fmt.Sprintf("resolvePrePlace(%d) failed: %v", reqID, err))
+		}
+	})
+}
+
 func (r *Runtime) logMsg(level, msg string) {
 	if r.cfg.LogFunc != nil {
 		r.cfg.LogFunc(level, msg)
@@ -483,11 +492,27 @@ func (r *Runtime) handleNativeOp(op, a1, a2 int32, s1, s2 string) []byte {
 		ch := int(int32(binary.LittleEndian.Uint32([]byte(s2[8:12]))))
 		lvl := int(int32(binary.LittleEndian.Uint32([]byte(s2[12:16]))))
 		t0 := time.Now()
-		encoded := encodePNGNative([]byte(s1), w, h, ch, lvl)
+		encoded := registration.EncodePNGFast([]byte(s1), w, h, ch, lvl)
 		if dur := time.Since(t0).Milliseconds(); dur >= 30 {
 			r.logMsg("INFO", fmt.Sprintf("[native] encodePng %dx%dx%d lvl=%d -> %dB in %dms", w, h, ch, lvl, len(encoded), dur))
 		}
 		return encoded
+	case opInspectImage:
+		if len(s1) == 0 {
+			return nil
+		}
+		t0 := time.Now()
+		info := registration.InspectImageBytes([]byte(s1), s2)
+		if dur := time.Since(t0).Milliseconds(); dur >= 20 {
+			r.logMsg("INFO", fmt.Sprintf("[native] inspectImage fmt=%s %dx%d alpha=%v in %dms", info.Format, info.Width, info.Height, info.HasMeaningfulAlpha, dur))
+		}
+		b, _ := json.Marshal(info)
+		return b
+	case opPrePlacePipeline:
+		reqID := a1
+		packed := []byte(s1)
+		go r.runPrePlacement(reqID, packed)
+		return nil
 	case opNotifyBoot:
 		ok := a1 != 0
 		errMsg := s1
@@ -989,6 +1014,59 @@ func (r *Runtime) runDecodeImage(reqID int32, raw []byte, _ string, maxEdge int)
 		r.logMsg("INFO", fmt.Sprintf("[native] decodeImage %dx%d -> %dx%d (raw=%dB) in %dms", sw, sh, dw, dh, len(raw), dur))
 	}
 	r.resolveDecodeImage(reqID, true, dw, dh, sw, sh, dst.Pix)
+}
+
+// --- Native multi-core Go pre-placement CV pipeline (replaces slow QuickJS registration) ---
+
+func unpackBinary4(packed []byte) (a, b, c, d []byte, ok bool) {
+	pos := 0
+	readPart := func() ([]byte, bool) {
+		if pos+4 > len(packed) {
+			return nil, false
+		}
+		n := int(binary.LittleEndian.Uint32(packed[pos : pos+4]))
+		pos += 4
+		if n < 0 || pos+n > len(packed) {
+			return nil, false
+		}
+		s := packed[pos : pos+n]
+		pos += n
+		return s, true
+	}
+	var ok1, ok2, ok3, ok4 bool
+	a, ok1 = readPart()
+	b, ok2 = readPart()
+	c, ok3 = readPart()
+	d, ok4 = readPart()
+	return a, b, c, d, ok1 && ok2 && ok3 && ok4
+}
+
+func (r *Runtime) runPrePlacement(reqID int32, packed []byte) {
+	metaRaw, imgBytes, refData, refMask, ok := unpackBinary4(packed)
+	if !ok {
+		r.resolvePrePlace(reqID, false, nil, nil)
+		return
+	}
+	var meta registration.PrePlacementMeta
+	if err := json.Unmarshal(metaRaw, &meta); err != nil {
+		r.logMsg("ERROR", fmt.Sprintf("[native] runPrePlacement unmarshal meta failed: %v", err))
+		r.resolvePrePlace(reqID, false, nil, nil)
+		return
+	}
+	plan, overrideBytes := registration.RunPrePlacementPipeline(meta, imgBytes, refData, refMask)
+	r.logMsg("INFO", fmt.Sprintf(
+		"[native] prePlacement mode=%s preBaked=%v total=%dms (decode=%d render=%d global=%d cm=%d local=%d rb=%d flow=%d photo=%d spatial=%d bake=%d) override=%dB",
+		plan.Mode, plan.PreBakedSmartObject, plan.Timing.PrecomputeTotalMs,
+		plan.Timing.DecodeMs, plan.Timing.RenderMs, plan.Timing.GlobalMs, plan.Timing.ChangeMaskMs,
+		plan.Timing.LocalDeformMs, plan.Timing.RollbackMs, plan.Timing.OpticalFlowMs,
+		plan.Timing.PhotometricMs, plan.Timing.SpatialMs, plan.Timing.BakeMs, len(overrideBytes),
+	))
+	planJSON, err := json.Marshal(plan)
+	if err != nil {
+		r.resolvePrePlace(reqID, false, nil, nil)
+		return
+	}
+	r.resolvePrePlace(reqID, true, planJSON, overrideBytes)
 }
 
 // --- Public API for MyGo Native UI ---

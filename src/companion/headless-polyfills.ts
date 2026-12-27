@@ -28,6 +28,14 @@ export interface NativeHostBridge {
     channels: number,
     level: number,
   ) => Uint8Array | null;
+  inspectImage?: (bytes: Uint8Array, mimeHint?: string) => string | null;
+  runPrePlacement?: (
+    reqId: number,
+    metaJson: string,
+    imageBytes: Uint8Array,
+    refData: Uint8Array,
+    refValidMask: Uint8Array | null,
+  ) => void;
   bytesToBase64?: (bytes: Uint8Array) => string;
   base64ToBytes?: (b64: string, maxBytes?: number) => Uint8Array;
   notifyBoot: (ok: boolean, errMsg: string) => void;
@@ -60,6 +68,12 @@ export interface HeadlessHostEvents {
     sourceWidth: number,
     sourceHeight: number,
     rgba: Uint8Array | null,
+  ) => void;
+  onPrePlaceDoneRaw: (
+    reqId: number,
+    ok: boolean,
+    planJson: string,
+    overrideBytes: Uint8Array | null,
   ) => void;
   onUIMessage: (msgJson: string) => void;
   onPsStatus: (statusJson: string) => void;
@@ -98,13 +112,23 @@ export interface HeadlessRuntimeEnv {
   setFlushHandler: (fn: () => Promise<void>) => void;
 }
 
+export interface NativePrePlaceResult {
+  planJson: string;
+  overrideBytes: Uint8Array | null;
+}
+
 declare global {
-  // eslint-disable-next-line no-var
   var __NATIVE__: NativeHostBridge;
-  // eslint-disable-next-line no-var
   var __HOST_EVENTS__: HeadlessHostEvents;
-  // eslint-disable-next-line no-var
   var __HENJI_BLOB_STORE__: Map<string, HeadlessBlobEntry> | undefined;
+  var __HENJI_NATIVE_PREPLACE__:
+    | ((
+        metaJson: string,
+        imageBytes: Uint8Array,
+        refData: Uint8Array,
+        refValidMask?: Uint8Array | null,
+      ) => Promise<NativePrePlaceResult | null>)
+    | undefined;
 }
 
 const B64_CHARS =
@@ -1569,6 +1593,35 @@ export function installHeadlessPolyfills(
     number,
     { resolve: (v: DecodedNativeImage | null) => void }
   >();
+  const pendingPrePlaces = new Map<
+    number,
+    { resolve: (v: NativePrePlaceResult | null) => void }
+  >();
+  if (typeof native.runPrePlacement === "function") {
+    g.__HENJI_NATIVE_PREPLACE__ = (
+      metaJson: string,
+      imageBytes: Uint8Array,
+      refData: Uint8Array,
+      refValidMask?: Uint8Array | null,
+    ): Promise<NativePrePlaceResult | null> => {
+      const id = nextReqId++;
+      return new Promise((resolve) => {
+        pendingPrePlaces.set(id, { resolve });
+        try {
+          native.runPrePlacement!(
+            id,
+            metaJson,
+            imageBytes,
+            refData,
+            refValidMask ?? null,
+          );
+        } catch {
+          pendingPrePlaces.delete(id);
+          resolve(null);
+        }
+      });
+    };
+  }
 
   let uiMessageHandler: ((msg: unknown) => void) | null = null;
   let psStatusHandler: ((status: unknown) => void) | null = null;
@@ -1812,6 +1865,25 @@ export function installHeadlessPolyfills(
         sourceWidth: sourceWidth || width,
         sourceHeight: sourceHeight || height,
         rgba,
+      });
+    },
+    onPrePlaceDoneRaw(
+      reqId: number,
+      ok: boolean,
+      planJson: string,
+      overrideBytes: Uint8Array | null,
+    ) {
+      const p = pendingPrePlaces.get(reqId);
+      if (!p) return;
+      pendingPrePlaces.delete(reqId);
+      if (!ok || !planJson) {
+        p.resolve(null);
+        return;
+      }
+      p.resolve({
+        planJson,
+        overrideBytes:
+          overrideBytes && overrideBytes.byteLength > 0 ? overrideBytes : null,
       });
     },
     onUIMessage(msgJson: string) {

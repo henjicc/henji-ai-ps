@@ -1045,6 +1045,49 @@ export function inspectImageBytes(
     bytes[6] === 0x1a &&
     bytes[7] === 0x0a
   ) {
+    // Fast path: in the embedded QuickJS-NG companion, delegate PNG header/ICC/alpha
+    // inspection to compiled Go `image/png` (~15ms vs ~5-12s pure-JS fflate.Unzlib).
+    const nativeInspect = (
+      globalThis as {
+        __NATIVE__?: {
+          inspectImage?: (raw: Uint8Array, hint?: string) => string | null;
+        };
+      }
+    ).__NATIVE__?.inspectImage;
+    if (typeof nativeInspect === "function") {
+      try {
+        const jsonStr = nativeInspect(bytes, mimeHint ?? "image/png");
+        if (jsonStr) {
+          const parsed = JSON.parse(jsonStr) as {
+            format?: string;
+            width?: number;
+            height?: number;
+            hasAlphaChannel?: boolean;
+            hasMeaningfulAlpha?: boolean;
+            hasNonSrgbIcc?: boolean;
+          };
+          if (parsed && parsed.format === "png") {
+            return {
+              format: "png",
+              mimeType: "image/png",
+              extension: "png",
+              isVector: false,
+              hasAlphaChannel: Boolean(parsed.hasAlphaChannel),
+              hasMeaningfulAlpha: Boolean(parsed.hasMeaningfulAlpha),
+              hasNonSrgbIcc: Boolean(parsed.hasNonSrgbIcc),
+              ...(typeof parsed.width === "number" && parsed.width > 0
+                ? { width: parsed.width }
+                : {}),
+              ...(typeof parsed.height === "number" && parsed.height > 0
+                ? { height: parsed.height }
+                : {}),
+            };
+          }
+        }
+      } catch {
+        // Fall back to pure-TS inspection below.
+      }
+    }
     const png = inspectPng(bytes);
     return {
       format: "png",

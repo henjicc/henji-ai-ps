@@ -19,8 +19,10 @@ const (
 	opWsClose         = 12
 	opDecodeImage     = 13
 	opNotifyBoot      = 14
-	opNotifyFlushDone = 15
-	opEncodePng       = 16
+	opNotifyFlushDone  = 15
+	opEncodePng        = 16
+	opInspectImage     = 17
+	opPrePlacePipeline = 18
 )
 
 type hostCallbackFunc func(op, a1, a2 int32, s1, s2 string) (out []byte)
@@ -50,4 +52,5 @@ func (e *nativeEngine) evalBytecode([]byte) error                 { return error
 func (e *nativeEngine) emitEvent(string, []byte) error                        { return errors.New("unsupported") }
 func (e *nativeEngine) emitFetchChunk(int32, []byte) error                    { return errors.New("unsupported") }
 func (e *nativeEngine) resolveDecodeImage(int32, bool, int, int, int, int, []byte) error { return errors.New("unsupported") }
-func (e *nativeEngine) readBlob(string) ([]byte, string, error)               { return nil, "", errors.New("unsupported") }
+func (e *nativeEngine) resolvePrePlace(int32, bool, []byte, []byte) error                { return errors.New("unsupported") }
+func (e *nativeEngine) readBlob(string) ([]byte, string, error)                          { return nil, "", errors.New("unsupported") }
