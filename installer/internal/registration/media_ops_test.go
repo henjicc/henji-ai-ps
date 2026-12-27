@@ -99,3 +99,38 @@ func TestNativeMediaOpsSpeedAndAccuracy(t *testing.T) {
 	t.Logf("Native Go Media Ops (2048x2048): encodeJpeg=%dms decodePng+downscale=%dms wideGamutP3=%dms outpaintMirrorBlur(1024)=%dms upscaleMask(2048)=%dms",
 		jpgMs, decMs, p3Ms, blurMs, upMs)
 }
+
+func TestRestoreCanvasPixels(t *testing.T) {
+	// 1. 4-ch semi-transparent RGBA white-matted onto 512x512 trimmed canvas
+	src := make([]byte, 256*256*4)
+	for i := 0; i < len(src); i += 4 {
+		src[i], src[i+1], src[i+2], src[i+3] = 0, 0, 0, 128 // 50% black over white -> ~127
+	}
+	outWhite, ch := RestoreCanvasPixels(src, RestoreCanvasMeta{
+		SrcW: 256, SrcH: 256, Components: 4, BitKind: 0,
+		SrcBounds: [4]float64{64, 64, 320, 320}, Level: 0,
+		ReqBounds: [4]float64{0, 0, 512, 512}, DstW: 512, DstH: 512, WhiteMat: true,
+	})
+	if ch != 3 || len(outWhite) != 512*512*3 {
+		t.Fatalf("unexpected white canvas shape: ch=%d len=%d", ch, len(outWhite))
+	}
+	// Border outside trimmed region must remain white (255)
+	if outWhite[0] != 255 || outWhite[1] != 255 || outWhite[2] != 255 {
+		t.Fatalf("expected white border, got %v", outWhite[:3])
+	}
+	// Center pixel must be white-matted gray (~127)
+	mid := (200*512 + 200) * 3
+	if outWhite[mid] < 124 || outWhite[mid] > 130 {
+		t.Fatalf("expected matted gray ~127, got %d", outWhite[mid])
+	}
+
+	// 2. Transparent preservation with trimmed borders -> must return 4-ch RGBA with alpha=0 outside
+	outTrans, chT := RestoreCanvasPixels(src, RestoreCanvasMeta{
+		SrcW: 256, SrcH: 256, Components: 4, BitKind: 0,
+		SrcBounds: [4]float64{64, 64, 320, 320}, Level: 0,
+		ReqBounds: [4]float64{0, 0, 512, 512}, DstW: 512, DstH: 512, WhiteMat: false,
+	})
+	if chT != 4 || len(outTrans) != 512*512*4 || outTrans[3] != 0 || outTrans[(200*512+200)*4+3] != 128 {
+		t.Fatalf("unexpected transparent restore: ch=%d borderA=%d midA=%d", chT, outTrans[3], outTrans[(200*512+200)*4+3])
+	}
+}

@@ -84,6 +84,22 @@ export interface NativeHostBridge {
     append: boolean,
   ) => void;
   psCapturePixels?: (reqId: number, reqJson: string) => void;
+  restoreCanvasPixels?: (
+    raw: ArrayBufferView,
+    metaJson: string,
+  ) => Uint8Array | null;
+  psPlaceCompound?: (
+    reqId: number,
+    reqJson: string,
+    imageBytes: Uint8Array | null,
+    maskBytes: Uint8Array | null,
+  ) => void;
+  psPutMask?: (
+    reqId: number,
+    isLayerMask: boolean,
+    reqJson: string,
+    maskBytes: Uint8Array,
+  ) => void;
   bytesToBase64?: (bytes: Uint8Array) => string;
   base64ToBytes?: (b64: string, maxBytes?: number) => Uint8Array;
   utf8Encode?: (str: string) => Uint8Array;
@@ -204,6 +220,20 @@ declare global {
   var __HENJI_NATIVE_FS__: NativeBinaryFsBridge | undefined;
   var __HENJI_NATIVE_PS_CAPTURE__:
     | ((reqJson: string) => Promise<NativePsCaptureRawResult>)
+    | undefined;
+  var __HENJI_NATIVE_PS_PLACE__:
+    | ((
+        reqJson: string,
+        imageBytes: Uint8Array | null,
+        maskBytes?: Uint8Array | null,
+      ) => Promise<string>)
+    | undefined;
+  var __HENJI_NATIVE_PS_PUT_MASK__:
+    | ((
+        isLayerMask: boolean,
+        reqJson: string,
+        maskBytes: Uint8Array,
+      ) => Promise<string>)
     | undefined;
 }
 
@@ -1772,6 +1802,38 @@ export function installHeadlessPolyfills(
           reject,
         });
         native.psCapturePixels!(id, reqJson);
+      });
+    };
+  }
+  if (typeof native.psPlaceCompound === "function") {
+    g.__HENJI_NATIVE_PS_PLACE__ = (
+      reqJson: string,
+      imageBytes: Uint8Array | null,
+      maskBytes?: Uint8Array | null,
+    ): Promise<string> => {
+      const id = nextReqId++;
+      return new Promise<string>((resolve, reject) => {
+        pendingBinaryCalls.set(id, {
+          resolve: (v) => resolve(v.meta),
+          reject,
+        });
+        native.psPlaceCompound!(id, reqJson, imageBytes, maskBytes ?? null);
+      });
+    };
+  }
+  if (typeof native.psPutMask === "function") {
+    g.__HENJI_NATIVE_PS_PUT_MASK__ = (
+      isLayerMask: boolean,
+      reqJson: string,
+      maskBytes: Uint8Array,
+    ): Promise<string> => {
+      const id = nextReqId++;
+      return new Promise<string>((resolve, reject) => {
+        pendingBinaryCalls.set(id, {
+          resolve: (v) => resolve(v.meta),
+          reject,
+        });
+        native.psPutMask!(id, isLayerMask, reqJson, maskBytes);
       });
     };
   }

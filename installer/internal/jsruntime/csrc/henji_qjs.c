@@ -62,6 +62,9 @@ enum {
     OP_FS_READ_BINARY = 26,
     OP_FS_WRITE_BINARY = 27,
     OP_PS_CAPTURE_PIXELS = 28,
+    OP_RESTORE_CANVAS = 29,
+    OP_PS_PLACE_COMPOUND = 30,
+    OP_PS_PUT_MASK = 31,
 };
 
 HQJS_EXPORT void *hqjs_alloc(size_t n) {
@@ -492,6 +495,69 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
             if (argc >= 4) a2 = JS_ToBool(ctx, argv[3]) ? 1 : 0; // append
         }
         break;
+    case OP_RESTORE_CANVAS:
+        if (argc >= 2) {
+            const uint8_t *bin_ptr = NULL;
+            size_t bin_len = 0;
+            if (!get_binary_view(ctx, argv[0], &held_ab, &bin_ptr, &bin_len)) {
+                return JS_NULL;
+            }
+            s1 = (const char *)bin_ptr;
+            s1_len = bin_len;
+            free_s1 = 0;
+            s2 = JS_ToCStringLen(ctx, &s2_len, argv[1]);
+        }
+        break;
+    case OP_PS_PLACE_COMPOUND:
+        if (argc >= 3) {
+            JS_ToInt32(ctx, &a1, argv[0]); // reqId
+            size_t meta_len = 0;
+            const char *meta_str = JS_ToCStringLen(ctx, &meta_len, argv[1]);
+            if (!meta_str) return JS_EXCEPTION;
+            JSValue ab_img = JS_UNDEFINED, ab_mask = JS_UNDEFINED;
+            const uint8_t *img_ptr = NULL, *mask_ptr = NULL;
+            size_t img_len = 0, mask_len = 0;
+            if (!JS_IsNull(argv[2]) && !JS_IsUndefined(argv[2])) {
+                get_binary_view(ctx, argv[2], &ab_img, &img_ptr, &img_len);
+            }
+            if (argc >= 4 && !JS_IsNull(argv[3]) && !JS_IsUndefined(argv[3])) {
+                get_binary_view(ctx, argv[3], &ab_mask, &mask_ptr, &mask_len);
+            }
+            size_t total = 12 + meta_len + img_len + mask_len;
+            packed_s1 = (char *)malloc(total);
+            if (packed_s1) {
+                uint32_t lens[3] = { (uint32_t)meta_len, (uint32_t)img_len, (uint32_t)mask_len };
+                size_t pos = 0;
+                memcpy(packed_s1 + pos, &lens[0], 4); pos += 4;
+                if (meta_len > 0) { memcpy(packed_s1 + pos, meta_str, meta_len); pos += meta_len; }
+                memcpy(packed_s1 + pos, &lens[1], 4); pos += 4;
+                if (img_len > 0) { memcpy(packed_s1 + pos, img_ptr, img_len); pos += img_len; }
+                memcpy(packed_s1 + pos, &lens[2], 4); pos += 4;
+                if (mask_len > 0) { memcpy(packed_s1 + pos, mask_ptr, mask_len); pos += mask_len; }
+                s1 = packed_s1;
+                s1_len = total;
+                free_s1 = 0;
+            }
+            JS_FreeCString(ctx, meta_str);
+            if (!JS_IsUndefined(ab_img)) JS_FreeValue(ctx, ab_img);
+            if (!JS_IsUndefined(ab_mask)) JS_FreeValue(ctx, ab_mask);
+            if (!packed_s1) return JS_ThrowOutOfMemory(ctx);
+        }
+        break;
+    case OP_PS_PUT_MASK:
+        if (argc >= 4) {
+            JS_ToInt32(ctx, &a1, argv[0]); // reqId
+            a2 = JS_ToBool(ctx, argv[1]) ? 1 : 0; // isLayerMask
+            s1 = JS_ToCStringLen(ctx, &s1_len, argv[2]); // reqJson
+            const uint8_t *bin_ptr = NULL;
+            size_t bin_len = 0;
+            if (get_binary_view(ctx, argv[3], &held_ab, &bin_ptr, &bin_len)) {
+                s2 = (const char *)bin_ptr;
+                s2_len = bin_len;
+                free_s2 = 0;
+            }
+        }
+        break;
     case OP_NOTIFY_BOOT:
         if (argc >= 1) a1 = JS_ToBool(ctx, argv[0]) ? 1 : 0;
         if (argc >= 2) s1 = JS_ToCStringLen(ctx, &s1_len, argv[1]);
@@ -584,7 +650,8 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
         magic == OP_BOX_DOWNSCALE ||
         magic == OP_CONVERT_SRGB_PNG ||
         magic == OP_OUTPAINT_MIRROR_BLUR ||
-        magic == OP_UPSCALE_MASK
+        magic == OP_UPSCALE_MASK ||
+        magic == OP_RESTORE_CANVAS
     ) {
         if (out_ptr && out_len > 0) {
             ret = JS_NewUint8ArrayCopy(ctx, (const uint8_t *)out_ptr, out_len);
@@ -644,6 +711,9 @@ HQJS_EXPORT HQJS *hqjs_new(size_t memory_limit, size_t max_stack, hqjs_host_cb c
     bind_native_fn(eng->ctx, nat, "fsReadBinary", OP_FS_READ_BINARY, 2);
     bind_native_fn(eng->ctx, nat, "fsWriteBinary", OP_FS_WRITE_BINARY, 4);
     bind_native_fn(eng->ctx, nat, "psCapturePixels", OP_PS_CAPTURE_PIXELS, 2);
+    bind_native_fn(eng->ctx, nat, "restoreCanvasPixels", OP_RESTORE_CANVAS, 2);
+    bind_native_fn(eng->ctx, nat, "psPlaceCompound", OP_PS_PLACE_COMPOUND, 4);
+    bind_native_fn(eng->ctx, nat, "psPutMask", OP_PS_PUT_MASK, 4);
     bind_native_fn(eng->ctx, nat, "notifyBoot", OP_NOTIFY_BOOT, 2);
     bind_native_fn(eng->ctx, nat, "notifyFlushDone", OP_NOTIFY_FLUSH_DONE, 2);
     JS_SetPropertyStr(eng->ctx, nat, "bytesToBase64", JS_NewCFunction(eng->ctx, js_native_bytes_to_base64, "bytesToBase64", 1));

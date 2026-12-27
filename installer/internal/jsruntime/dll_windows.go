@@ -47,6 +47,9 @@ const (
 	opFsReadBinary       = 26
 	opFsWriteBinary      = 27
 	opPsCapturePixels    = 28
+	opRestoreCanvas      = 29
+	opPsPlaceCompound    = 30
+	opPsPutMask          = 31
 )
 
 type hostCallbackFunc func(op, a1, a2 int32, s1, s2 string) (out []byte)

@@ -1588,6 +1588,27 @@ func (s *HostService) PsExportArtboardDataUrl(ctx context.Context, req psbridge.
 }
 
 func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequest) (any, error) {
+	var rawImg []byte
+	var err error
+	if req.ImageBase64 != "" {
+		rawImg, err = base64.StdEncoding.DecodeString(req.ImageBase64)
+		if err != nil {
+			return nil, fmt.Errorf("解码待置入图片失败：%w", err)
+		}
+	}
+	var rawMask []byte
+	if req.MaskBase64 != "" && req.MaskWidth > 0 && req.MaskHeight > 0 {
+		rawMask, err = base64.StdEncoding.DecodeString(req.MaskBase64)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s.PsPlaceCompoundRaw(ctx, req, rawImg, rawMask)
+}
+
+// PsPlaceCompoundRaw executes one-step color-accurate Smart Object placement using
+// raw binary image & mask bytes directly (zero Base64 serialization overhead).
+func (s *HostService) PsPlaceCompoundRaw(ctx context.Context, req PlaceCompoundRequest, rawImg, rawMask []byte) (any, error) {
 	t0 := time.Now()
 	host, err := s.activeHost()
 	if err != nil {
@@ -1602,23 +1623,19 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 	}
 	defer os.RemoveAll(dir)
 
-	var rawImg []byte
-	if req.ImageBase64 != "" {
-		rawImg, err = base64.StdEncoding.DecodeString(req.ImageBase64)
-		if err != nil {
-			return nil, fmt.Errorf("解码待置入图片失败：%w", err)
+	if len(rawImg) == 0 {
+		if req.ImagePath != "" {
+			abs, perr := s.assertPathAllowed(req.ImagePath, false)
+			if perr != nil {
+				return nil, perr
+			}
+			rawImg, err = os.ReadFile(abs)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, errors.New("缺少待置入图像数据")
 		}
-	} else if req.ImagePath != "" {
-		abs, perr := s.assertPathAllowed(req.ImagePath, false)
-		if perr != nil {
-			return nil, perr
-		}
-		rawImg, err = os.ReadFile(abs)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		return nil, errors.New("缺少待置入图像数据")
 	}
 
 	tPrep := time.Now()
@@ -1662,13 +1679,9 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 	if req.ClearSelection != nil {
 		jsxArgs["clearSelection"] = *req.ClearSelection
 	}
-	if req.MaskBase64 != "" && req.MaskWidth > 0 && req.MaskHeight > 0 {
-		maskBytes, derr := base64.StdEncoding.DecodeString(req.MaskBase64)
-		if derr != nil {
-			return nil, derr
-		}
+	if len(rawMask) > 0 && req.MaskWidth > 0 && req.MaskHeight > 0 {
 		maskPath := filepath.Join(dir, "mask.png")
-		if werr := psbridge.WriteGrayscaleMaskPNG(maskPath, maskBytes, req.MaskWidth, req.MaskHeight); werr != nil {
+		if werr := psbridge.WriteGrayscaleMaskPNG(maskPath, rawMask, req.MaskWidth, req.MaskHeight); werr != nil {
 			return nil, werr
 		}
 		jsxArgs["maskPath"] = filepath.ToSlash(maskPath)
@@ -1975,24 +1988,36 @@ func (s *HostService) PsPlaceLayerStack(ctx context.Context, req PlaceLayerStack
 }
 
 func (s *HostService) PsPutSelection(ctx context.Context, req PutMaskRequest) (any, error) {
-	return s.psPutMaskOp(ctx, "putSelectionFromFile", req)
+	raw, err := base64.StdEncoding.DecodeString(req.MaskBase64)
+	if err != nil {
+		return nil, err
+	}
+	return s.PsPutSelectionRaw(ctx, req, raw)
+}
+
+func (s *HostService) PsPutSelectionRaw(ctx context.Context, req PutMaskRequest, raw []byte) (any, error) {
+	return s.psPutMaskOpRaw(ctx, "putSelectionFromFile", req, raw)
 }
 
 func (s *HostService) PsPutLayerMask(ctx context.Context, req PutMaskRequest) (any, error) {
-	return s.psPutMaskOp(ctx, "putLayerMaskFromFile", req)
+	raw, err := base64.StdEncoding.DecodeString(req.MaskBase64)
+	if err != nil {
+		return nil, err
+	}
+	return s.PsPutLayerMaskRaw(ctx, req, raw)
 }
 
-func (s *HostService) psPutMaskOp(ctx context.Context, op string, req PutMaskRequest) (any, error) {
+func (s *HostService) PsPutLayerMaskRaw(ctx context.Context, req PutMaskRequest, raw []byte) (any, error) {
+	return s.psPutMaskOpRaw(ctx, "putLayerMaskFromFile", req, raw)
+}
+
+func (s *HostService) psPutMaskOpRaw(ctx context.Context, op string, req PutMaskRequest, raw []byte) (any, error) {
 	host, err := s.activeHost()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, actionLimit)
 	defer cancel()
-	raw, err := base64.StdEncoding.DecodeString(req.MaskBase64)
-	if err != nil {
-		return nil, err
-	}
 	gray, err := psbridge.NormalizeGrayBuffer(raw, req.Width, req.Height, req.Components)
 	if err != nil {
 		return nil, err

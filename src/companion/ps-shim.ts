@@ -1183,15 +1183,33 @@ export function createDesktopPhotoshop(
       };
       const bytes = await options.imageData.getData();
       return enqueueBridgeOp(async () => {
-        const reply = await bridge.call<DomOpReply>("DesktopHost.PsPutSelection", {
+        const nativePutMask = (
+          globalThis as {
+            __HENJI_NATIVE_PS_PUT_MASK__?: (
+              isLayerMask: boolean,
+              reqJson: string,
+              maskBytes: Uint8Array,
+            ) => Promise<string>;
+          }
+        ).__HENJI_NATIVE_PS_PUT_MASK__;
+        const meta = {
           documentId: docId,
-          maskBase64: uint8ArrayToBase64(bytes),
           width: options.imageData.width,
           height: options.imageData.height,
           components: options.imageData.components,
           bounds: [tb.left, tb.top, tb.left + tb.width, tb.top + tb.height],
           commandName: options.commandName ?? "恢复选区",
-        });
+        };
+        const reply =
+          typeof nativePutMask === "function"
+            ? ((JSON.parse(
+                (await nativePutMask(false, JSON.stringify(meta), bytes)) ||
+                  "{}",
+              ) as DomOpReply) ?? {})
+            : await bridge.call<DomOpReply>("DesktopHost.PsPutSelection", {
+                ...meta,
+                maskBase64: uint8ArrayToBase64(bytes),
+              });
         if (reply?.state) applyFullState(reply.state);
       });
     },
@@ -1212,16 +1230,34 @@ export function createDesktopPhotoshop(
       };
       const bytes = await options.imageData.getData();
       return enqueueBridgeOp(async () => {
-        const reply = await bridge.call<DomOpReply>("DesktopHost.PsPutLayerMask", {
+        const nativePutMask = (
+          globalThis as {
+            __HENJI_NATIVE_PS_PUT_MASK__?: (
+              isLayerMask: boolean,
+              reqJson: string,
+              maskBytes: Uint8Array,
+            ) => Promise<string>;
+          }
+        ).__HENJI_NATIVE_PS_PUT_MASK__;
+        const meta = {
           documentId: docId,
           layerId: options.layerID,
-          maskBase64: uint8ArrayToBase64(bytes),
           width: options.imageData.width,
           height: options.imageData.height,
           components: options.imageData.components,
           bounds: [tb.left, tb.top, tb.left + tb.width, tb.top + tb.height],
           commandName: options.commandName ?? "更新图层蒙版",
-        });
+        };
+        const reply =
+          typeof nativePutMask === "function"
+            ? ((JSON.parse(
+                (await nativePutMask(true, JSON.stringify(meta), bytes)) ||
+                  "{}",
+              ) as DomOpReply) ?? {})
+            : await bridge.call<DomOpReply>("DesktopHost.PsPutLayerMask", {
+                ...meta,
+                maskBase64: uint8ArrayToBase64(bytes),
+              });
         if (reply?.state) applyFullState(reply.state);
       });
     },
@@ -1231,10 +1267,43 @@ export function createDesktopPhotoshop(
     req: DesktopPlaceCompoundRequest,
   ): Promise<DesktopPlaceCompoundResult> {
     return enqueueBridgeOp(async () => {
-      const res = await bridge.call<DesktopPlaceCompoundResult>(
-        "DesktopHost.PsPlaceCompound",
-        req,
-      );
+      const nativePlace = (
+        globalThis as {
+          __HENJI_NATIVE_PS_PLACE__?: (
+            reqJson: string,
+            imageBytes: Uint8Array | null,
+            maskBytes?: Uint8Array | null,
+          ) => Promise<string>;
+        }
+      ).__HENJI_NATIVE_PS_PLACE__;
+      let res: DesktopPlaceCompoundResult;
+      if (
+        typeof nativePlace === "function" &&
+        (req.imageBytes || req.maskBytes)
+      ) {
+        const { imageBytes, maskBytes, ...meta } = req;
+        const raw = await nativePlace(
+          JSON.stringify(meta),
+          imageBytes ?? null,
+          maskBytes ?? null,
+        );
+        res = JSON.parse(raw || "{}") as DesktopPlaceCompoundResult;
+      } else {
+        const { imageBytes, maskBytes, ...rest } = req;
+        const wireReq: DesktopPlaceCompoundRequest = {
+          ...rest,
+          ...(imageBytes && !rest.imageBase64
+            ? { imageBase64: uint8ArrayToBase64(imageBytes) }
+            : {}),
+          ...(maskBytes && !rest.maskBase64
+            ? { maskBase64: uint8ArrayToBase64(maskBytes) }
+            : {}),
+        };
+        res = await bridge.call<DesktopPlaceCompoundResult>(
+          "DesktopHost.PsPlaceCompound",
+          wireReq,
+        );
+      }
       if (res?.state) {
         applyFullState(res.state);
       }

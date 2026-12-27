@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -246,6 +247,16 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	}
 
 	rt.BootDuration = time.Since(t0)
+
+	// Drop boot-only bundle/DLL byte slices and reclaim initial boot transient allocations.
+	rt.cfg.BundleJS = nil
+	rt.cfg.BundleGzip = nil
+	rt.cfg.DLLGzip = nil
+	rt.RunGC()
+	go func() {
+		runtime.GC()
+		debug.FreeOSMemory()
+	}()
 
 	// Send initial WebView-protocol "ready" handshake so the TS host immediately pushes
 	// initial theme + HostSnapshot to OnUIMessage.
@@ -622,6 +633,34 @@ func (r *Runtime) handleNativeOp(op, a1, a2 int32, s1, s2 string) []byte {
 		reqID := a1
 		reqRaw := []byte(s1)
 		go r.runPsCapturePixels(reqID, reqRaw)
+		return nil
+	case opRestoreCanvas:
+		if len(s1) == 0 || len(s2) == 0 {
+			return nil
+		}
+		var meta registration.RestoreCanvasMeta
+		if err := json.Unmarshal([]byte(s2), &meta); err != nil {
+			return nil
+		}
+		pixels, ch := registration.RestoreCanvasPixels([]byte(s1), meta)
+		if len(pixels) == 0 || (ch != 3 && ch != 4) {
+			return nil
+		}
+		out := make([]byte, 1+len(pixels))
+		out[0] = byte(ch)
+		copy(out[1:], pixels)
+		return out
+	case opPsPlaceCompound:
+		reqID := a1
+		packed := []byte(s1)
+		go r.runPsPlaceCompound(reqID, packed)
+		return nil
+	case opPsPutMask:
+		reqID := a1
+		isLayerMask := a2 != 0
+		reqRaw := []byte(s1)
+		maskRaw := []byte(s2)
+		go r.runPsPutMask(reqID, isLayerMask, reqRaw, maskRaw)
 		return nil
 	case opNotifyBoot:
 		ok := a1 != 0
@@ -1179,6 +1218,100 @@ func (r *Runtime) runPrePlacement(reqID int32, packed []byte) {
 		return
 	}
 	r.resolvePrePlace(reqID, true, planJSON, overrideBytes, autoMaskBytes)
+	// Return transient multi-MB alignment buffers promptly to OS after heavy CV pipeline.
+	r.RunGC()
+}
+
+func unpackBinary3(packed []byte) (a, b, c []byte, ok bool) {
+	pos := 0
+	readPart := func() ([]byte, bool) {
+		if pos+4 > len(packed) {
+			return nil, false
+		}
+		n := int(binary.LittleEndian.Uint32(packed[pos : pos+4]))
+		pos += 4
+		if n < 0 || pos+n > len(packed) {
+			return nil, false
+		}
+		s := packed[pos : pos+n]
+		pos += n
+		return s, true
+	}
+	var ok1, ok2, ok3 bool
+	a, ok1 = readPart()
+	b, ok2 = readPart()
+	c, ok3 = readPart()
+	return a, b, c, ok1 && ok2 && ok3
+}
+
+func (r *Runtime) runPsPlaceCompound(reqID int32, packed []byte) {
+	metaRaw, imgBytes, maskBytes, ok := unpackBinary3(packed)
+	if !ok {
+		r.resolveBinary(reqID, false, "invalid placeCompound payload", nil)
+		return
+	}
+	var req companion.PlaceCompoundRequest
+	if err := json.Unmarshal(metaRaw, &req); err != nil {
+		r.resolveBinary(reqID, false, "invalid placeCompound meta: "+err.Error(), nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	go func() {
+		select {
+		case <-r.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	res, err := r.cfg.HostService.PsPlaceCompoundRaw(ctx, req, imgBytes, maskBytes)
+	if err != nil {
+		r.resolveBinary(reqID, false, err.Error(), nil)
+		return
+	}
+	resJSON, merr := json.Marshal(res)
+	if merr != nil {
+		r.resolveBinary(reqID, false, merr.Error(), nil)
+		return
+	}
+	r.resolveBinary(reqID, true, string(resJSON), nil)
+	r.RunGC()
+}
+
+func (r *Runtime) runPsPutMask(reqID int32, isLayerMask bool, reqRaw, maskBytes []byte) {
+	var req companion.PutMaskRequest
+	if err := json.Unmarshal(reqRaw, &req); err != nil {
+		r.resolveBinary(reqID, false, "invalid putMask meta: "+err.Error(), nil)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+	go func() {
+		select {
+		case <-r.stopCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	var (
+		res any
+		err error
+	)
+	if isLayerMask {
+		res, err = r.cfg.HostService.PsPutLayerMaskRaw(ctx, req, maskBytes)
+	} else {
+		res, err = r.cfg.HostService.PsPutSelectionRaw(ctx, req, maskBytes)
+	}
+	if err != nil {
+		r.resolveBinary(reqID, false, err.Error(), nil)
+		return
+	}
+	resJSON, merr := json.Marshal(res)
+	if merr != nil {
+		r.resolveBinary(reqID, false, merr.Error(), nil)
+		return
+	}
+	r.resolveBinary(reqID, true, string(resJSON), nil)
 }
 
 func (r *Runtime) runFsReadBinary(reqID int32, path string) {

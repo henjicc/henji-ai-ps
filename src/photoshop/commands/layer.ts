@@ -723,7 +723,8 @@ async function executeImagePlacement(
     photoshop as unknown as {
       __henjiPlaceCompound?: (req: {
         documentId: number;
-        imageBase64: string;
+        imageBase64?: string;
+        imageBytes?: Uint8Array;
         extension: string;
         bounds: [number, number, number, number];
         fitMode: SmartObjectFitMode;
@@ -733,6 +734,7 @@ async function executeImagePlacement(
         maskMode: MaskMode;
         feather?: number;
         maskBase64?: string;
+        maskBytes?: Uint8Array;
         maskWidth?: number;
         maskHeight?: number;
         maskBounds?: [number, number, number, number];
@@ -803,10 +805,15 @@ async function executeImagePlacement(
               : maskMode;
 
         let maskBase64: string | undefined;
+        let maskBytes: Uint8Array | undefined;
         let maskWidth: number | undefined;
         let maskHeight: number | undefined;
         let maskBounds: [number, number, number, number] | undefined;
         let expandPixels: number | undefined;
+        const useNativeBinaryPlace =
+          typeof (
+            globalThis as { __HENJI_NATIVE_PS_PLACE__?: unknown }
+          ).__HENJI_NATIVE_PS_PLACE__ === "function";
         if (revealMask != null) {
           if (!isValidEraseRevealMask(revealMask)) {
             throw new Error("Erase reveal mask is missing or corrupted");
@@ -832,7 +839,11 @@ async function executeImagePlacement(
             tW,
             tH,
           );
-          maskBase64 = uint8ArrayToBase64(resampled);
+          if (useNativeBinaryPlace) {
+            maskBytes = resampled;
+          } else {
+            maskBase64 = uint8ArrayToBase64(resampled);
+          }
           maskWidth = tW;
           maskHeight = tH;
           maskBounds = [tLeft, tTop, tLeft + tW, tTop + tH];
@@ -841,7 +852,9 @@ async function executeImagePlacement(
 
         const res = await desktopPlaceCompound({
           documentId: doc.id,
-          imageBase64: uint8ArrayToBase64(bytesToWrite),
+          ...(useNativeBinaryPlace
+            ? { imageBytes: bytesToWrite }
+            : { imageBase64: uint8ArrayToBase64(bytesToWrite) }),
           extension: extensionToWrite,
           bounds: [
             targetBounds.left,
@@ -860,6 +873,7 @@ async function executeImagePlacement(
           maskMode: effectiveMaskMode,
           feather: featherRadius,
           maskBase64,
+          maskBytes,
           maskWidth,
           maskHeight,
           maskBounds,

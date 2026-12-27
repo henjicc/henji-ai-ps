@@ -683,6 +683,18 @@ func TestNativeSuperAccelerationOpsEndToEnd(t *testing.T) {
 	  const bigMask = __NATIVE__.upscaleMask(smallMask, 32, 32, 128, 128);
 	  if (!bigMask || bigMask.byteLength !== 128 * 128 || bigMask[500] !== 200) throw new Error("upscaleMask failed");
 
+	  // 3b. Native RestoreCanvasPixels (trimmed 64x64 RGBA white-matted onto 128x128)
+	  const trimSrc = new Uint8Array(64 * 64 * 4);
+	  for (let i = 0; i < trimSrc.length; i += 4) { trimSrc[i] = 0; trimSrc[i+1] = 0; trimSrc[i+2] = 0; trimSrc[i+3] = 128; }
+	  const restored = __NATIVE__.restoreCanvasPixels(trimSrc, JSON.stringify({
+	    srcW: 64, srcH: 64, components: 4, bitKind: 0,
+	    srcBounds: [32, 32, 96, 96], level: 0, reqBounds: [0, 0, 128, 128],
+	    dstW: 128, dstH: 128, whiteMat: true,
+	  }));
+	  if (!restored || restored[0] !== 3 || restored.byteLength !== 1 + 128 * 128 * 3 || restored[1] !== 255) {
+	    throw new Error("restoreCanvasPixels failed");
+	  }
+
 	  // 4. Zero-Base64 fetch POST body roundtrip
 	  const postPayload = new Uint8Array([0, 1, 2, 255, 128, 64, 42, 99]);
 	  const resp = await fetch(%q, { method: "POST", body: postPayload });
