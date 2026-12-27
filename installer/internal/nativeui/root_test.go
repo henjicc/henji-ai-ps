@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 )
 
 func sampleSnapshotForRootTest() *HostSnapshot {
@@ -245,5 +247,70 @@ func TestDirectionalNavigationAndCompactModelList(t *testing.T) {
 	}
 	if !tt.Animating() {
 		t.Fatal("expected Settings pop transition to animate")
+	}
+}
+
+func TestTitlebarHidesPSVersionWhenConnectedAndMiniDockDoesNotBounceOnTicks(t *testing.T) {
+	app := NewAppState(nil, nil, nil)
+	snap := sampleSnapshotForRootTest()
+	snap.Tasks = []SerializedTask{
+		{
+			TaskID:       "run-1",
+			DocumentID:   101,
+			DocumentName: "sample.psd",
+			ModelID:      "demo-model",
+			Prompt:       "test",
+			Status:       "running",
+			Stage:        "generate",
+			TargetCount:  1,
+			CreatedAt:    1700000000000,
+		},
+	}
+	app.NowTick.Set(1700000002000)
+	app.Snapshot.Set(snap)
+	app.reconcileTaskAttentionLocked(snap)
+	app.BridgeStatus.Set(companion.BridgeStatus{Connected: false})
+
+	tt := ui.NewTester(NewNativeCompanionView(app), 400, 720)
+	tt.Frame()
+	if !tt.HasText("未连接 Photoshop") {
+		t.Fatalf("expected disconnected warning in titlebar; texts=%v", tt.Texts())
+	}
+
+	app.BridgeStatus.Set(companion.BridgeStatus{Connected: true, PSVersion: "22.5.9"})
+	tt.Frame()
+	if tt.HasText("PS 22.5.9") || tt.HasText("未连接 Photoshop") {
+		t.Fatalf("expected clean titlebar without PS version when connected; texts=%v", tt.Texts())
+	}
+
+	// Let initial MiniDock enter settle, then tick NowTick and verify the dock label Y stays fixed (no collapse bounce).
+	for range 25 {
+		tt.Frame()
+	}
+	findPctRect := func() (ui.Rect, string, bool) {
+		for _, txt := range tt.Texts() {
+			if len(txt) > 0 && txt[len(txt)-1] == '%' {
+				r, ok := tt.Find(txt)
+				return r, txt, ok
+			}
+		}
+		return ui.Rect{}, "", false
+	}
+	rBefore, txtBefore, ok := findPctRect()
+	if !ok {
+		t.Fatalf("expected MiniDock running percentage text; texts=%v", tt.Texts())
+	}
+
+	app.NowTick.Set(1700000008000)
+	tt.Frame()
+	rAfter, txtAfter, ok := findPctRect()
+	if !ok {
+		t.Fatalf("expected MiniDock running percentage text after tick; texts=%v", tt.Texts())
+	}
+	if txtAfter == txtBefore {
+		t.Fatalf("expected percentage text to update on NowTick, stayed %q", txtAfter)
+	}
+	if rAfter.Y != rBefore.Y || rAfter.H != rBefore.H {
+		t.Fatalf("mini-dock bounced on NowTick: rect changed from %+v to %+v", rBefore, rAfter)
 	}
 }

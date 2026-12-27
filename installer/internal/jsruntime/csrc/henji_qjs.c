@@ -49,6 +49,7 @@ enum {
     OP_DECODE_IMAGE = 13,
     OP_NOTIFY_BOOT = 14,
     OP_NOTIFY_FLUSH_DONE = 15,
+    OP_ENCODE_PNG = 16,
 };
 
 HQJS_EXPORT void *hqjs_alloc(size_t n) {
@@ -79,6 +80,195 @@ static void write_err(JSContext *ctx, char *err_buf, size_t err_cap) {
     JS_FreeValue(ctx, ex);
 }
 
+// Extracts raw pointer and byte length from any TypedArray or ArrayBuffer without copying.
+// If *out_ab is not JS_UNDEFINED, caller must JS_FreeValue(ctx, *out_ab) after use.
+static int get_binary_view(
+    JSContext *ctx,
+    JSValueConst val,
+    JSValue *out_ab,
+    const uint8_t **out_ptr,
+    size_t *out_len
+) {
+    *out_ab = JS_UNDEFINED;
+    *out_ptr = NULL;
+    *out_len = 0;
+
+    size_t byte_offset = 0, byte_length = 0, bytes_per_el = 0;
+    JSValue ab = JS_GetTypedArrayBuffer(ctx, val, &byte_offset, &byte_length, &bytes_per_el);
+    if (!JS_IsException(ab)) {
+        size_t ab_size = 0;
+        uint8_t *ab_ptr = JS_GetArrayBuffer(ctx, &ab_size, ab);
+        if (!ab_ptr || byte_offset + byte_length > ab_size) {
+            JS_FreeValue(ctx, ab);
+            return 0;
+        }
+        *out_ab = ab;
+        *out_ptr = ab_ptr + byte_offset;
+        *out_len = byte_length;
+        return 1;
+    }
+    JSValue ex = JS_GetException(ctx);
+    JS_FreeValue(ctx, ex);
+
+    size_t ab_size = 0;
+    uint8_t *ab_ptr = JS_GetArrayBuffer(ctx, &ab_size, val);
+    if (!ab_ptr) {
+        if (JS_IsException(val)) return 0;
+        JSValue ex2 = JS_GetException(ctx);
+        JS_FreeValue(ctx, ex2);
+        return 0;
+    }
+    *out_ptr = ab_ptr;
+    *out_len = ab_size;
+    return 1;
+}
+
+static const char B64_ENC[65] =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+static const int8_t B64_DEC[128] = {
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-2,-2,-2,-2,-2,-1,-1,
+    -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+    -2,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,62,-1,63,
+    52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-3,-1,-1,
+    -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+    15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,63,
+    -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+    41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1
+};
+
+// Native pure-C Base64 encoder operating directly on TypedArray / ArrayBuffer memory.
+static JSValue js_native_bytes_to_base64(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NewString(ctx, "");
+    JSValue ab = JS_UNDEFINED;
+    const uint8_t *src = NULL;
+    size_t len = 0;
+    if (!get_binary_view(ctx, argv[0], &ab, &src, &len)) {
+        return JS_ThrowTypeError(ctx, "bytesToBase64 expects a TypedArray or ArrayBuffer");
+    }
+    if (len == 0) {
+        if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+        return JS_NewString(ctx, "");
+    }
+    size_t out_len = ((len + 2) / 3) * 4;
+    char *out = (char *)malloc(out_len + 1);
+    if (!out) {
+        if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+        return JS_ThrowOutOfMemory(ctx);
+    }
+    size_t i = 0, o = 0;
+    while (i + 2 < len) {
+        uint32_t v = ((uint32_t)src[i] << 16) | ((uint32_t)src[i + 1] << 8) | (uint32_t)src[i + 2];
+        out[o]     = B64_ENC[(v >> 18) & 63];
+        out[o + 1] = B64_ENC[(v >> 12) & 63];
+        out[o + 2] = B64_ENC[(v >> 6) & 63];
+        out[o + 3] = B64_ENC[v & 63];
+        i += 3;
+        o += 4;
+    }
+    size_t rem = len - i;
+    if (rem == 1) {
+        uint32_t b0 = src[i];
+        out[o]     = B64_ENC[(b0 >> 2) & 63];
+        out[o + 1] = B64_ENC[(b0 << 4) & 63];
+        out[o + 2] = '=';
+        out[o + 3] = '=';
+        o += 4;
+    } else if (rem == 2) {
+        uint32_t pair = ((uint32_t)src[i] << 8) | (uint32_t)src[i + 1];
+        out[o]     = B64_ENC[(pair >> 10) & 63];
+        out[o + 1] = B64_ENC[(pair >> 4) & 63];
+        out[o + 2] = B64_ENC[(pair << 2) & 63];
+        out[o + 3] = '=';
+        o += 4;
+    }
+    out[o] = '\0';
+    if (!JS_IsUndefined(ab)) JS_FreeValue(ctx, ab);
+    JSValue res = JS_NewStringLen(ctx, out, o);
+    free(out);
+    return res;
+}
+
+// Native pure-C Base64 decoder (standard + URL-safe, skips whitespace, optional maxBytes).
+static JSValue js_native_base64_to_bytes(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv) {
+    (void)this_val;
+    if (argc < 1) return JS_NewUint8ArrayCopy(ctx, NULL, 0);
+    size_t in_len = 0;
+    const char *in = JS_ToCStringLen(ctx, &in_len, argv[0]);
+    if (!in) return JS_EXCEPTION;
+
+    int64_t max_bytes = 0;
+    if (argc >= 2 && !JS_IsUndefined(argv[1]) && !JS_IsNull(argv[1])) {
+        if (JS_ToInt64(ctx, &max_bytes, argv[1]) < 0) {
+            JS_FreeCString(ctx, in);
+            return JS_EXCEPTION;
+        }
+    }
+    if (in_len == 0) {
+        JS_FreeCString(ctx, in);
+        return JS_NewUint8ArrayCopy(ctx, NULL, 0);
+    }
+
+    size_t cap = (in_len / 4) * 3 + 4;
+    uint8_t *out = (uint8_t *)malloc(cap);
+    if (!out) {
+        JS_FreeCString(ctx, in);
+        return JS_ThrowOutOfMemory(ctx);
+    }
+
+    size_t out_idx = 0;
+    size_t valid_chars = 0;
+    int saw_pad = 0;
+    uint32_t acc = 0;
+    int bits = 0;
+
+    for (size_t i = 0; i < in_len; i++) {
+        unsigned char ch = (unsigned char)in[i];
+        if (ch >= 128) {
+            free(out);
+            JS_FreeCString(ctx, in);
+            return JS_ThrowTypeError(ctx, "Invalid non-ASCII character in base64 input");
+        }
+        int8_t v = B64_DEC[ch];
+        if (v == -2) {
+            continue; // ASCII whitespace
+        }
+        if (v == -3) {
+            saw_pad = 1;
+            valid_chars++;
+            continue;
+        }
+        if (v < 0 || saw_pad) {
+            free(out);
+            JS_FreeCString(ctx, in);
+            return JS_ThrowTypeError(ctx, "Invalid character in base64 input");
+        }
+        valid_chars++;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (max_bytes > 0 && (int64_t)out_idx >= max_bytes) {
+                free(out);
+                JS_FreeCString(ctx, in);
+                return JS_ThrowRangeError(ctx, "Base64 payload exceeds maximum size");
+            }
+            out[out_idx++] = (uint8_t)((acc >> bits) & 0xff);
+        }
+    }
+    JS_FreeCString(ctx, in);
+
+    if (valid_chars > 0 && (valid_chars % 4) == 1) {
+        free(out);
+        return JS_ThrowTypeError(ctx, "Invalid base64 input length");
+    }
+
+    JSValue res = JS_NewUint8ArrayCopy(ctx, out, out_idx);
+    free(out);
+    return res;
+}
+
 static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic) {
     (void)this_val;
     HQJS *eng = (HQJS *)JS_GetContextOpaque(ctx);
@@ -88,6 +278,9 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
     const char *s1 = NULL, *s2 = NULL;
     size_t s1_len = 0, s2_len = 0;
     int free_s1 = 1;
+    int free_s2 = 1;
+    JSValue held_ab = JS_UNDEFINED;
+    int32_t png_meta[4] = {0, 0, 0, 0};
 
     switch (magic) {
     case OP_LOG:
@@ -135,9 +328,38 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
         break;
     case OP_DECODE_IMAGE:
         if (argc >= 1) JS_ToInt32(ctx, &a1, argv[0]);
-        if (argc >= 2) s1 = JS_ToCStringLen(ctx, &s1_len, argv[1]);
+        if (argc >= 2) {
+            const uint8_t *bin_ptr = NULL;
+            size_t bin_len = 0;
+            if (get_binary_view(ctx, argv[1], &held_ab, &bin_ptr, &bin_len)) {
+                s1 = (const char *)bin_ptr;
+                s1_len = bin_len;
+                free_s1 = 0;
+            } else {
+                s1 = JS_ToCStringLen(ctx, &s1_len, argv[1]);
+            }
+        }
         if (argc >= 3) s2 = JS_ToCStringLen(ctx, &s2_len, argv[2]);
         if (argc >= 4) JS_ToInt32(ctx, &a2, argv[3]);
+        break;
+    case OP_ENCODE_PNG:
+        if (argc >= 5) {
+            const uint8_t *pix_ptr = NULL;
+            size_t pix_len = 0;
+            if (!get_binary_view(ctx, argv[0], &held_ab, &pix_ptr, &pix_len)) {
+                return JS_NULL;
+            }
+            JS_ToInt32(ctx, &png_meta[0], argv[1]); // width
+            JS_ToInt32(ctx, &png_meta[1], argv[2]); // height
+            JS_ToInt32(ctx, &png_meta[2], argv[3]); // channels
+            JS_ToInt32(ctx, &png_meta[3], argv[4]); // level
+            s1 = (const char *)pix_ptr;
+            s1_len = pix_len;
+            free_s1 = 0;
+            s2 = (const char *)png_meta;
+            s2_len = sizeof(png_meta);
+            free_s2 = 0;
+        }
         break;
     case OP_NOTIFY_BOOT:
         if (argc >= 1) a1 = JS_ToBool(ctx, argv[0]) ? 1 : 0;
@@ -154,13 +376,20 @@ static JSValue js_native_dispatch(JSContext *ctx, JSValueConst this_val, int arg
     eng->cb(eng->user_data, magic, a1, a2, s1, s1_len, s2, s2_len, &out_ptr, &out_len);
 
     if (s1 && free_s1) JS_FreeCString(ctx, s1);
-    if (s2) JS_FreeCString(ctx, s2);
+    if (s2 && free_s2) JS_FreeCString(ctx, s2);
+    if (!JS_IsUndefined(held_ab)) JS_FreeValue(ctx, held_ab);
 
     JSValue ret = JS_UNDEFINED;
     if (magic == OP_NOW_MS && out_ptr && out_len >= sizeof(double)) {
         double v = 0;
         memcpy(&v, out_ptr, sizeof(double));
         ret = JS_NewFloat64(ctx, v);
+    } else if (magic == OP_ENCODE_PNG) {
+        if (out_ptr && out_len > 0) {
+            ret = JS_NewUint8ArrayCopy(ctx, (const uint8_t *)out_ptr, out_len);
+        } else {
+            ret = JS_NULL;
+        }
     } else if (out_ptr) {
         ret = JS_NewStringLen(ctx, out_ptr, out_len);
     }
@@ -201,8 +430,11 @@ HQJS_EXPORT HQJS *hqjs_new(size_t memory_limit, size_t max_stack, hqjs_host_cb c
     bind_native_fn(eng->ctx, nat, "wsSend", OP_WS_SEND, 3);
     bind_native_fn(eng->ctx, nat, "wsClose", OP_WS_CLOSE, 3);
     bind_native_fn(eng->ctx, nat, "decodeImage", OP_DECODE_IMAGE, 4);
+    bind_native_fn(eng->ctx, nat, "encodePng", OP_ENCODE_PNG, 5);
     bind_native_fn(eng->ctx, nat, "notifyBoot", OP_NOTIFY_BOOT, 2);
     bind_native_fn(eng->ctx, nat, "notifyFlushDone", OP_NOTIFY_FLUSH_DONE, 2);
+    JS_SetPropertyStr(eng->ctx, nat, "bytesToBase64", JS_NewCFunction(eng->ctx, js_native_bytes_to_base64, "bytesToBase64", 1));
+    JS_SetPropertyStr(eng->ctx, nat, "base64ToBytes", JS_NewCFunction(eng->ctx, js_native_base64_to_bytes, "base64ToBytes", 2));
     JS_SetPropertyStr(eng->ctx, global, "__NATIVE__", nat);
     JS_FreeValue(eng->ctx, global);
     return eng;
@@ -335,6 +567,98 @@ HQJS_EXPORT int32_t hqjs_emit_event(HQJS *eng, const char *method, const char *a
 
     JSValue res = JS_Call(ctx, fn, events, argc, argv);
     for (int i = 0; i < argc; i++) JS_FreeValue(ctx, argv[i]);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, events);
+
+    if (JS_IsException(res)) {
+        write_err(ctx, err_buf, err_cap);
+        return -1;
+    }
+    JS_FreeValue(ctx, res);
+    return hqjs_drain_jobs(eng, err_buf, err_cap);
+}
+
+// Delivers a raw binary fetch chunk directly as Uint8Array (zero base64 / JSON).
+HQJS_EXPORT int32_t hqjs_emit_fetch_chunk(
+    HQJS *eng,
+    int32_t req_id,
+    const uint8_t *chunk,
+    size_t chunk_len,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (!eng) return -1;
+    JS_UpdateStackTop(eng->rt);
+    JSContext *ctx = eng->ctx;
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue events = JS_GetPropertyStr(ctx, global, "__HOST_EVENTS__");
+    JSValue fn = JS_GetPropertyStr(ctx, events, "onFetchChunkRaw");
+    JS_FreeValue(ctx, global);
+
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        JS_FreeValue(ctx, events);
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "missing __HOST_EVENTS__.onFetchChunkRaw");
+        return -1;
+    }
+
+    JSValue argv[2];
+    argv[0] = JS_NewInt32(ctx, req_id);
+    argv[1] = JS_NewUint8ArrayCopy(ctx, chunk, chunk_len);
+    JSValue res = JS_Call(ctx, fn, events, 2, argv);
+    JS_FreeValue(ctx, argv[0]);
+    JS_FreeValue(ctx, argv[1]);
+    JS_FreeValue(ctx, fn);
+    JS_FreeValue(ctx, events);
+
+    if (JS_IsException(res)) {
+        write_err(ctx, err_buf, err_cap);
+        return -1;
+    }
+    JS_FreeValue(ctx, res);
+    return hqjs_drain_jobs(eng, err_buf, err_cap);
+}
+
+// Delivers decoded RGBA image pixels directly as Uint8Array (zero base64 / JSON).
+HQJS_EXPORT int32_t hqjs_resolve_decode_image(
+    HQJS *eng,
+    int32_t req_id,
+    int32_t ok,
+    int32_t w,
+    int32_t h,
+    int32_t sw,
+    int32_t sh,
+    const uint8_t *rgba,
+    size_t rgba_len,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (!eng) return -1;
+    JS_UpdateStackTop(eng->rt);
+    JSContext *ctx = eng->ctx;
+    JSValue global = JS_GetGlobalObject(ctx);
+    JSValue events = JS_GetPropertyStr(ctx, global, "__HOST_EVENTS__");
+    JSValue fn = JS_GetPropertyStr(ctx, events, "onDecodeImageDoneRaw");
+    JS_FreeValue(ctx, global);
+
+    if (!JS_IsFunction(ctx, fn)) {
+        JS_FreeValue(ctx, fn);
+        JS_FreeValue(ctx, events);
+        if (err_buf && err_cap) snprintf(err_buf, err_cap, "missing __HOST_EVENTS__.onDecodeImageDoneRaw");
+        return -1;
+    }
+
+    JSValue argv[7];
+    argv[0] = JS_NewInt32(ctx, req_id);
+    argv[1] = JS_NewBool(ctx, ok != 0);
+    argv[2] = JS_NewInt32(ctx, w);
+    argv[3] = JS_NewInt32(ctx, h);
+    argv[4] = JS_NewInt32(ctx, sw);
+    argv[5] = JS_NewInt32(ctx, sh);
+    argv[6] = (ok && rgba && rgba_len > 0) ? JS_NewUint8ArrayCopy(ctx, rgba, rgba_len) : JS_NULL;
+
+    JSValue res = JS_Call(ctx, fn, events, 7, argv);
+    for (int i = 0; i < 7; i++) JS_FreeValue(ctx, argv[i]);
     JS_FreeValue(ctx, fn);
     JS_FreeValue(ctx, events);
 

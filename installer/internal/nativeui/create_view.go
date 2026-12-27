@@ -11,6 +11,8 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/applog"
 )
 
 const (
@@ -778,6 +780,7 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 
 	handleGenerate := func() {
 		d := computeCreateDerived(a, cc, active, false)
+		applog.Info("ui", "handleGenerate clicked model=%q preflightBusy=%v submitting=%v", d.curModelID, cc.PreflightBusy.Peek(), cc.Submitting.Peek())
 		if d.curModelID == "" || cc.PreflightBusy.Peek() || cc.Submitting.Peek() {
 			return
 		}

@@ -5,7 +5,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
@@ -208,55 +207,39 @@ func PsIconButton(a *AppState, icon IconName, title string, size float32, active
 	return btn
 }
 
-// PsSpinner renders a smooth 60fps GPU-painted circular loading indicator.
+// PsSpinner renders a crisp GPU-painted thin circular track + rotating rounded arc,
+// matching Photoshop's restrained loading ring at all sizes (9px–18px).
 func PsSpinner(size float32, col s.Color) ui.Element {
 	if size <= 0 {
 		size = 14
 	}
-	c := ui.Current()
 	el := ui.Box().Style(s.Width(size), s.Height(size), s.Shrink(0))
 	el.Draw(func(pt *ui.Painter, r ui.Rect) {
 		cx := r.X + r.W/2
 		cy := r.Y + r.H/2
-		rad := min(r.W, r.H)/2 - 2
-		if rad < 2 {
-			rad = 2
+		strokeW := max(float32(1.4), min(float32(2.1), size*0.145))
+		rad := min(r.W, r.H)/2 - strokeW*0.5 - 0.5
+		if rad < 2.2 {
+			rad = 2.2
 		}
-		phase := float64(time.Now().UnixMilli()%850) / 850.0 * 2 * math.Pi
-		const dots = 8
-		dotR := max(float32(1.2), size*0.09)
-		for i := 0; i < dots; i++ {
-			a := phase - float64(i)*(2*math.Pi/dots)
-			alpha := float32(1.0 - float64(i)/dots*0.78)
-			dx := float32(math.Cos(a)) * rad
-			dy := float32(math.Sin(a)) * rad
-			pt.Fill(ui.Rect{X: cx + dx - dotR, Y: cy + dy - dotR, W: dotR * 2, H: dotR * 2}, col.Alpha(alpha), dotR)
+
+		var track ui.Path
+		track.Circle(cx, cy, rad)
+		pt.StrokePath(&track, strokeW, col.Alpha(0.24))
+
+		deg := float32(0)
+		if !pt.ReduceMotion() {
+			const periodMs = 850.0
+			ms := float64(pt.Now().UnixMilli() % int64(periodMs))
+			deg = float32(ms / periodMs * 360.0)
+			pt.AnimationFrame()
 		}
-	})
-	if c != nil && !c.Preferences().ReduceMotion {
-		var stopped bool
-		var cancel func()
-		var schedule func()
-		schedule = func() {
-			if stopped {
-				return
-			}
-			cancel = c.After(16*time.Millisecond, func() {
-				if stopped {
-					return
-				}
-				el.Repaint()
-				schedule()
-			})
-		}
-		schedule()
-		ui.OnCleanup(func() {
-			stopped = true
-			if cancel != nil {
-				cancel()
-			}
+		var arc ui.Path
+		arc.Circle(cx, cy, rad).Cap(ui.RoundCap).Trim(0, 0.30)
+		pt.Transform(ui.Rotation(deg).Around(cx, cy), func() {
+			pt.StrokePath(&arc, strokeW, col)
 		})
-	}
+	})
 	return el
 }
 

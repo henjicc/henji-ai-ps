@@ -34,6 +34,7 @@ const (
 	opDecodeImage     = 13
 	opNotifyBoot      = 14
 	opNotifyFlushDone = 15
+	opEncodePng       = 16
 )
 
 type hostCallbackFunc func(op, a1, a2 int32, s1, s2 string) (out []byte)
@@ -51,9 +52,11 @@ type dllLib struct {
 	pDrain      *syscall.LazyProc
 	pEval       *syscall.LazyProc
 	pCompile    *syscall.LazyProc
-	pEvalBC     *syscall.LazyProc
-	pEmitEvent  *syscall.LazyProc
-	pReadBlob   *syscall.LazyProc
+	pEvalBC            *syscall.LazyProc
+	pEmitEvent         *syscall.LazyProc
+	pEmitFetchChunk    *syscall.LazyProc
+	pResolveDecodeImg  *syscall.LazyProc
+	pReadBlob          *syscall.LazyProc
 }
 
 var (
@@ -179,14 +182,17 @@ func resolveDLL(dllPath string, dllGzip []byte, cacheDir string) (*dllLib, error
 		pDrain:     d.NewProc("hqjs_drain_jobs"),
 		pEval:      d.NewProc("hqjs_eval"),
 		pCompile:   d.NewProc("hqjs_compile"),
-		pEvalBC:    d.NewProc("hqjs_eval_bytecode"),
-		pEmitEvent: d.NewProc("hqjs_emit_event"),
-		pReadBlob:  d.NewProc("hqjs_read_blob"),
+		pEvalBC:           d.NewProc("hqjs_eval_bytecode"),
+		pEmitEvent:        d.NewProc("hqjs_emit_event"),
+		pEmitFetchChunk:   d.NewProc("hqjs_emit_fetch_chunk"),
+		pResolveDecodeImg: d.NewProc("hqjs_resolve_decode_image"),
+		pReadBlob:         d.NewProc("hqjs_read_blob"),
 	}
 	for _, p := range []*syscall.LazyProc{
 		lib.pAlloc, lib.pFreeBuf, lib.pNew, lib.pFree, lib.pGC,
 		lib.pSetGlobal, lib.pDrain, lib.pEval, lib.pCompile,
-		lib.pEvalBC, lib.pEmitEvent, lib.pReadBlob,
+		lib.pEvalBC, lib.pEmitEvent, lib.pEmitFetchChunk,
+		lib.pResolveDecodeImg, lib.pReadBlob,
 	} {
 		if err := p.Find(); err != nil {
 			return nil, fmt.Errorf("missing export %s in %s: %w", p.Name, resolved, err)
@@ -433,6 +439,54 @@ func (e *nativeEngine) emitEvent(method string, argsJSON []byte) error {
 		uintptr(unsafe.Pointer(&cm[0])),
 		uintptr(unsafe.Pointer(&ca[0])),
 		uintptr(len(argsJSON)),
+		uintptr(unsafe.Pointer(&errBuf[0])),
+		uintptr(len(errBuf)),
+	)
+	if int32(r) != 0 {
+		return errFromBuf(errBuf)
+	}
+	return nil
+}
+
+func (e *nativeEngine) emitFetchChunk(reqID int32, chunk []byte) error {
+	if len(chunk) == 0 {
+		return nil
+	}
+	errBuf := make([]byte, 4096)
+	r, _, _ := e.lib.pEmitFetchChunk.Call(
+		e.handle,
+		uintptr(uint32(reqID)),
+		uintptr(unsafe.Pointer(&chunk[0])),
+		uintptr(len(chunk)),
+		uintptr(unsafe.Pointer(&errBuf[0])),
+		uintptr(len(errBuf)),
+	)
+	if int32(r) != 0 {
+		return errFromBuf(errBuf)
+	}
+	return nil
+}
+
+func (e *nativeEngine) resolveDecodeImage(reqID int32, ok bool, w, h, sw, sh int, rgba []byte) error {
+	okFlag := uintptr(0)
+	if ok {
+		okFlag = 1
+	}
+	var ptr uintptr
+	if len(rgba) > 0 {
+		ptr = uintptr(unsafe.Pointer(&rgba[0]))
+	}
+	errBuf := make([]byte, 4096)
+	r, _, _ := e.lib.pResolveDecodeImg.Call(
+		e.handle,
+		uintptr(uint32(reqID)),
+		okFlag,
+		uintptr(uint32(w)),
+		uintptr(uint32(h)),
+		uintptr(uint32(sw)),
+		uintptr(uint32(sh)),
+		ptr,
+		uintptr(len(rgba)),
 		uintptr(unsafe.Pointer(&errBuf[0])),
 		uintptr(len(errBuf)),
 	)

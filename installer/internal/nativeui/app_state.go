@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/applog"
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
 	"github.com/henjicc/henji-ai-ps/installer/internal/jsruntime"
@@ -404,9 +405,16 @@ func (a *AppState) RPC(method string, args any, out any, onDone func(err error))
 		return
 	}
 	go func() {
+		t0 := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 		defer cancel()
 		err := a.RT.Call(ctx, method, args, out)
+		durMs := time.Since(t0).Milliseconds()
+		if err != nil {
+			applog.Warn("rpc", "%s failed in %dms: %v", method, durMs, err)
+		} else if durMs >= 250 || method == "create.run" || method == "tasks.place" || method == "tools.erase.run" || method == "tools.outpaint.run" {
+			applog.Info("rpc", "%s ok in %dms", method, durMs)
+		}
 		if onDone != nil {
 			a.PostUI(func() { onDone(err) })
 		}
@@ -779,11 +787,13 @@ func (a *AppState) OnTextInputFocusChange(focused bool) {
 	a.focusMu.Lock()
 	if focused {
 		a.activeTextInputs++
+		count := a.activeTextInputs
 		if a.restoreTimer != nil {
 			a.restoreTimer.Stop()
 			a.restoreTimer = nil
 		}
 		a.focusMu.Unlock()
+		applog.Debug("focus", "textInput focused count=%d", count)
 		if a.Host != nil {
 			go a.Host.ActivateTextInput()
 		}
@@ -792,11 +802,12 @@ func (a *AppState) OnTextInputFocusChange(focused bool) {
 	if a.activeTextInputs > 0 {
 		a.activeTextInputs--
 	}
+	count := a.activeTextInputs
 	if a.activeTextInputs == 0 {
 		if a.restoreTimer != nil {
 			a.restoreTimer.Stop()
 		}
-		a.restoreTimer = time.AfterFunc(60*time.Millisecond, func() {
+		a.restoreTimer = time.AfterFunc(120*time.Millisecond, func() {
 			a.focusMu.Lock()
 			stillNone := a.activeTextInputs == 0
 			a.restoreTimer = nil
@@ -807,6 +818,7 @@ func (a *AppState) OnTextInputFocusChange(focused bool) {
 		})
 	}
 	a.focusMu.Unlock()
+	applog.Debug("focus", "textInput blurred count=%d", count)
 }
 
 // RestorePhotoshopFocus immediately restores non-activating mode and returns focus to Photoshop.

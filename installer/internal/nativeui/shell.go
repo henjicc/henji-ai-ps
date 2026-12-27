@@ -551,21 +551,18 @@ func renderFullPanelLayer(a *AppState, opacityFn func() float32, views ShellView
 func renderTitlebar(a *AppState, st companion.BridgeStatus, onCollapse func()) {
 	p := a.Palette()
 
-	dotCol := p.TextSubtle
-	statusTxt := "等待 Photoshop"
-	if st.Connected {
-		dotCol = p.Success
-		if st.PSVersion != "" {
-			statusTxt = "PS " + st.PSVersion
+	statusTxt := ""
+	statusCol := p.TextMuted
+	if !st.Connected {
+		if st.BridgeOutdated {
+			statusTxt = "桥版本过旧"
+			statusCol = p.Warning
+		} else if st.Displaced {
+			statusTxt = "连接已接管"
+			statusCol = p.Warning
 		} else {
-			statusTxt = "已连接"
+			statusTxt = "未连接 Photoshop"
 		}
-	} else if st.BridgeOutdated {
-		dotCol = p.Warning
-		statusTxt = "桥版本过旧"
-	} else if st.Displaced {
-		dotCol = p.Warning
-		statusTxt = "连接已接管"
 	}
 
 	bar := ui.Row().Key("companion-titlebar").Style(
@@ -635,12 +632,15 @@ func renderTitlebar(a *AppState, st companion.BridgeStatus, onCollapse func()) {
 			}
 		})
 		dragArea.Children(func() {
-			ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotCol), s.Shrink(0))
 			if a.Icons.BrandMark != nil {
 				ui.Image(a.Icons.BrandMark).Fit(ui.Contain).Style(s.Width(13), s.Height(13), s.Shrink(0))
 			}
 			ui.Text("痕迹 AI").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(p.Text), s.Shrink(0))
-			ui.Text(statusTxt).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.TextMuted))
+			if statusTxt != "" {
+				ui.Text(statusTxt).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(statusCol))
+			} else {
+				ui.Box().Style(s.Grow(1))
+			}
 		})
 
 		// Right titlebar controls: Dock toggle, Collapse to Floating Ball, Close
@@ -716,15 +716,15 @@ func renderTabBar(a *AppState) {
 								bg = p.Danger
 							}
 							ui.Row().Style(
-								s.Height(15),
-								s.Padding(0, 5),
+								s.Height(16),
+								s.Padding(0, 6),
 								s.Radius(8),
 								s.Align(s.Center),
-								s.Gap(3),
+								s.Gap(4),
 								s.Background(bg),
 							).Children(func() {
 								if sum.BadgeKind == TaskBadgeRunning {
-									PsSpinner(9, p.OnAccent)
+									PsSpinner(10, p.OnAccent)
 								}
 								ui.Text(txt).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(p.OnAccent))
 							})

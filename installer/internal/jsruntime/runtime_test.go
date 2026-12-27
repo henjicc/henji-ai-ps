@@ -316,3 +316,112 @@ func TestRuntimeEndToEndHeadlessHost(t *testing.T) {
 		t.Fatal("expected second Start to hit QuickJS bytecode cache")
 	}
 }
+
+func TestNativeFastCodecsAndBinaryDecode(t *testing.T) {
+	bundleJS, dllPath := requireBuildArtifacts(t)
+	tmp := t.TempDir()
+	hostSvc, err := companion.NewHostService(companion.Options{
+		ConfigDir:   filepath.Join(tmp, "cfg"),
+		DataDir:     filepath.Join(tmp, "data"),
+		TempDir:     filepath.Join(tmp, "tmp"),
+		HomeDir:     tmp,
+		Locale:      "zh-CN",
+		Secrets:     &memSecrets{m: map[string][]byte{}},
+		EmitStatus:  func(companion.BridgeStatus) {},
+		EmitPsEvent: func(companion.PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer hostSvc.Cleanup()
+
+	doneCh := make(chan UIMessage, 1)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	rt, err := Start(ctx, Config{
+		HostService: hostSvc,
+		BundleJS:    bundleJS,
+		DLLPath:     dllPath,
+		CacheDir:    filepath.Join(tmp, "rt-cache"),
+		OnUIMessage: func(msg UIMessage) {
+			if msg.Kind == "codec-ok" || msg.Kind == "codec-err" {
+				select {
+				case doneCh <- msg:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer rt.Close()
+
+	js := `
+	(async () => {
+	  // 1. Native C Base64 roundtrip on 2048x2048 RGB (12MB)
+	  const w = 2048, h = 2048, ch = 3;
+	  const pix = new Uint8Array(w * h * ch);
+	  for (let i = 0; i < pix.length; i += 97) pix[i] = (i * 31) & 255;
+
+	  const t0 = performance.now();
+	  const b64 = __NATIVE__.bytesToBase64(pix);
+	  const t1 = performance.now();
+	  const dec = __NATIVE__.base64ToBytes(b64);
+	  const t2 = performance.now();
+	  if (dec.length !== pix.length || dec[0] !== pix[0] || dec[97] !== pix[97] || dec[pix.length - 1] !== pix[pix.length - 1]) {
+	    throw new Error("base64 roundtrip mismatch");
+	  }
+
+	  // 2. Native Go PNG encode (level 1 compressed) on 2048x2048 RGB (12MB)
+	  const t3 = performance.now();
+	  const png1 = __NATIVE__.encodePng(pix, w, h, ch, 1);
+	  const t4 = performance.now();
+	  if (!png1 || png1.length < 64 || png1[0] !== 137 || png1[1] !== 80 || png1[2] !== 78 || png1[3] !== 71) {
+	    throw new Error("encodePng invalid signature");
+	  }
+
+	  // 3. Direct binary decodeImage roundtrip (no base64)
+	  const t5 = performance.now();
+	  const img = await new Promise((resolve) => {
+	    const orig = __HOST_EVENTS__.onDecodeImageDoneRaw;
+	    __HOST_EVENTS__.onDecodeImageDoneRaw = (reqId, ok, dw, dh, sw, sh, rgba) => {
+	      __HOST_EVENTS__.onDecodeImageDoneRaw = orig;
+	      resolve({ ok, dw, dh, sw, sh, rgba });
+	    };
+	    __NATIVE__.decodeImage(9991, png1, "image/png", 0);
+	  });
+	  const t6 = performance.now();
+	  if (!img.ok || img.dw !== w || img.dh !== h || !img.rgba || img.rgba.length !== w * h * 4) {
+	    throw new Error("decodeImage binary roundtrip failed");
+	  }
+	  if (img.rgba[0] !== pix[0] || img.rgba[1] !== pix[1] || img.rgba[2] !== pix[2] || img.rgba[3] !== 255) {
+	    throw new Error("decodeImage pixel mismatch");
+	  }
+
+	  __NATIVE__.postToUI(JSON.stringify({
+	    kind: "codec-ok",
+	    message: JSON.stringify({
+	      b64EncMs: Math.round(t1 - t0),
+	      b64DecMs: Math.round(t2 - t1),
+	      pngEncMs: Math.round(t4 - t3),
+	      pngBytes: png1.length,
+	      decodeMs: Math.round(t6 - t5),
+	    }),
+	  }));
+	})().catch((e) => __NATIVE__.postToUI(JSON.stringify({ kind: "codec-err", error: String(e) })));
+	`
+	if err := rt.EvalForTest(ctx, js); err != nil {
+		t.Fatalf("EvalForTest: %v", err)
+	}
+	select {
+	case msg := <-doneCh:
+		if msg.Kind != "codec-ok" {
+			t.Fatalf("native codec test failed: %s", msg.Error)
+		}
+		t.Logf("2048x2048 native codec timings: %s", msg.Message)
+	case <-time.After(15 * time.Second):
+		t.Fatal("timed out waiting for native codec test")
+	}
+}

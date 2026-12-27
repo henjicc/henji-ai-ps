@@ -21,6 +21,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/applog"
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 )
@@ -1508,6 +1509,7 @@ func (s *HostService) PsDomOp(ctx context.Context, args map[string]any) (any, er
 }
 
 func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, error) {
+	t0 := time.Now()
 	host, err := s.activeHost()
 	if err != nil {
 		return nil, err
@@ -1521,8 +1523,10 @@ func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureR
 	defer cancel()
 	got, err := host.CaptureRegion(ctx, req)
 	if err != nil {
+		applog.Warn("psbridge", "PsCapturePixels doc=%d failed in %dms: %v", req.DocumentID, time.Since(t0).Milliseconds(), err)
 		return nil, err
 	}
+	applog.Info("psbridge", "PsCapturePixels doc=%d %dx%dx%d (%d bytes) in %dms", req.DocumentID, got.Width, got.Height, got.Components, len(got.Data), time.Since(t0).Milliseconds())
 	return &CapturePixelsResponse{
 		Width:        got.Width,
 		Height:       got.Height,
@@ -1564,6 +1568,7 @@ func (s *HostService) PsExportArtboardDataUrl(ctx context.Context, req psbridge.
 }
 
 func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequest) (any, error) {
+	t0 := time.Now()
 	host, err := s.activeHost()
 	if err != nil {
 		return nil, err
@@ -1596,6 +1601,7 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 		return nil, errors.New("缺少待置入图像数据")
 	}
 
+	tPrep := time.Now()
 	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.Extension), "."))
 	var placePath string
 	var imgW, imgH int
@@ -1614,6 +1620,7 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 			return nil, err
 		}
 	}
+	prepMs := time.Since(tPrep).Milliseconds()
 
 	jsxArgs := map[string]any{
 		"documentId":         req.DocumentID,
@@ -1650,7 +1657,16 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 			jsxArgs["maskBounds"] = *req.MaskBounds
 		}
 	}
-	return host.RawCall(ctx, "placeCompound", jsxArgs)
+	tJsx := time.Now()
+	res, err := host.RawCall(ctx, "placeCompound", jsxArgs)
+	jsxMs := time.Since(tJsx).Milliseconds()
+	totalMs := time.Since(t0).Milliseconds()
+	if err != nil {
+		applog.Warn("psbridge", "PsPlaceCompound doc=%d %dx%d raw=%dB prep=%dms jsx=%dms total=%dms err=%v", req.DocumentID, imgW, imgH, len(rawImg), prepMs, jsxMs, totalMs, err)
+	} else {
+		applog.Info("psbridge", "PsPlaceCompound doc=%d %dx%d raw=%dB prep=%dms jsx=%dms total=%dms", req.DocumentID, imgW, imgH, len(rawImg), prepMs, jsxMs, totalMs)
+	}
+	return res, err
 }
 
 func isAllowedLayerDownloadURL(rawURL string, allowedHTTPOrigins []string) bool {
@@ -2037,6 +2053,7 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			continue
 		}
 		everConnected = true
+		applog.Info("psbridge", "connected to Photoshop pid=%d bridge=%s shield=%v", client.PID, client.BridgeVersion, client.SupportsActivationShield())
 		s.psMu.Lock()
 		s.host = host
 		s.psMu.Unlock()

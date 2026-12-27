@@ -10,6 +10,8 @@ import (
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/applog"
 )
 
 var (
@@ -45,6 +47,7 @@ var (
 	procGetDpiForWindow     = user32.NewProc("GetDpiForWindow")
 	procSetWindowRgn        = user32.NewProc("SetWindowRgn")
 	procGetCursorPos        = user32.NewProc("GetCursorPos")
+	procGetAsyncKeyState    = user32.NewProc("GetAsyncKeyState")
 	procIsHungAppWindow     = user32.NewProc("IsHungAppWindow")
 	procCreateEllipticRgn   = gdi32.NewProc("CreateEllipticRgn")
 	procDeleteObject        = gdi32.NewProc("DeleteObject")
@@ -112,7 +115,11 @@ const (
 	// Lightweight Z-order / visibility self-healing interval (heals Windows 10/11
 	// dropped EVENT_SYSTEM_FOREGROUND after Alt+Tab cancel, taskbar/Start overlay,
 	// or minimize-restore races; zero SetWindowPos calls when already consistent).
-	reconcileIntervalMs = 200
+	reconcileIntervalMs    = 200
+	restoreFocusPollMs     = 35
+	vkLButton              = 0x01
+	vkRButton              = 0x02
+	vkMButton              = 0x04
 
 	monitorDefaultToNearest = 2
 	monitorInfoPrimaryFlag  = 1
@@ -171,8 +178,12 @@ type Follower struct {
 	ballDragActive     bool
 	dragAnchorWinX     int32
 	dragAnchorWinY     int32
-	dragAnchorCurX     int32
-	dragAnchorCurY     int32
+	dragAnchorCurX      int32
+	dragAnchorCurY      int32
+	reconcileTimerID    uintptr
+	restoreTimerID      uintptr
+	pendingRestoreFocus bool
+	restoreReleaseArmed bool
 
 	mu                     sync.Mutex
 	onStateChange          func(WindowState)
@@ -463,8 +474,10 @@ func (f *Follower) run(ready chan struct{}) {
 		}
 	}
 	if timerID, _, _ := procSetTimer.Call(0, 0, reconcileIntervalMs, 0); timerID != 0 {
+		f.reconcileTimerID = timerID
 		defer procKillTimer.Call(0, timerID)
 	}
+	defer f.cancelPendingRestoreFocus()
 	close(ready)
 	for {
 		r, _, _ := procGetMessage.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0)
@@ -473,7 +486,11 @@ func (f *Follower) run(ready chan struct{}) {
 		}
 		switch msg.message {
 		case wmTimer:
-			f.onTimer()
+			if f.restoreTimerID != 0 && msg.wParam == f.restoreTimerID {
+				f.onRestoreFocusTimer()
+			} else {
+				f.onTimer()
+			}
 		case wmTarget:
 			f.retarget()
 		case wmPresent:
@@ -937,11 +954,13 @@ func (f *Follower) applyActivateForTextInput() {
 	if f.self == 0 {
 		return
 	}
+	f.cancelPendingRestoreFocus()
 	// Pure no-op when already foreground and activatable so repeated clicks inside
 	// text inputs never trigger redundant SetForegroundWindow / WebView2 MoveFocus calls.
 	if windows.GetForegroundWindow() == f.self && !hasNoActivate(f.self) {
 		return
 	}
+	applog.Debug("focus", "ActivateForTextInput activating companion window")
 	changed = true
 	f.mu.Lock()
 	beforeActivate := f.onBeforeActivate
@@ -995,7 +1014,55 @@ func (f *Follower) applyActivateForTextInput() {
 	}
 }
 
-func (f *Follower) applyRestoreHostFocus() {
+func anyMouseButtonDown() bool {
+	for _, vk := range [...]uintptr{vkLButton, vkRButton, vkMButton} {
+		state, _, _ := procGetAsyncKeyState.Call(vk)
+		if state&0x8000 != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Follower) cancelPendingRestoreFocus() {
+	f.pendingRestoreFocus = false
+	f.restoreReleaseArmed = false
+	if f.restoreTimerID != 0 {
+		procKillTimer.Call(0, f.restoreTimerID)
+		f.restoreTimerID = 0
+	}
+}
+
+func (f *Follower) scheduleDeferredRestoreFocus() {
+	f.pendingRestoreFocus = true
+	f.restoreReleaseArmed = false
+	if f.restoreTimerID == 0 {
+		id, _, _ := procSetTimer.Call(0, 0, restoreFocusPollMs, 0)
+		f.restoreTimerID = id
+	}
+}
+
+func (f *Follower) onRestoreFocusTimer() {
+	if !f.pendingRestoreFocus {
+		f.cancelPendingRestoreFocus()
+		return
+	}
+	// Never yank foreground back to Photoshop while any mouse button is held down:
+	// doing so mid-click sends WM_CANCELMODE and cancels ButtonBase.OnClick.
+	if anyMouseButtonDown() {
+		f.restoreReleaseArmed = false
+		return
+	}
+	// Wait one extra tick after button release so WM_LBUTTONUP -> OnClick finishes cleanly.
+	if !f.restoreReleaseArmed {
+		f.restoreReleaseArmed = true
+		return
+	}
+	f.cancelPendingRestoreFocus()
+	f.executeRestoreHostFocus()
+}
+
+func (f *Follower) executeRestoreHostFocus() {
 	if f.host == 0 {
 		f.setNoActivate(false)
 		return
@@ -1005,8 +1072,24 @@ func (f *Follower) applyRestoreHostFocus() {
 	// so we never yank focus away from another app the user switched to.
 	fg := windows.GetForegroundWindow()
 	if processOf(fg) == windows.GetCurrentProcessId() && !iconic(f.host) {
+		applog.Debug("focus", "RestoreHostFocus returning foreground to Photoshop")
 		procSetForegroundWindow.Call(uintptr(f.host))
 	}
+}
+
+func (f *Follower) applyRestoreHostFocus() {
+	if f.host == 0 {
+		f.cancelPendingRestoreFocus()
+		f.setNoActivate(false)
+		return
+	}
+	if anyMouseButtonDown() {
+		applog.Debug("focus", "RestoreHostFocus deferred while mouse button is pressed")
+		f.scheduleDeferredRestoreFocus()
+		return
+	}
+	f.cancelPendingRestoreFocus()
+	f.executeRestoreHostFocus()
 }
 
 func (f *Follower) retarget() {

@@ -17,10 +17,19 @@ export interface NativeHostBridge {
   wsClose: (wsId: number, code: number, reason: string) => void;
   decodeImage: (
     reqId: number,
-    dataBase64: string,
+    data: Uint8Array | string,
     mimeType: string,
     maxEdge: number,
   ) => void;
+  encodePng?: (
+    pixels: Uint8Array,
+    width: number,
+    height: number,
+    channels: number,
+    level: number,
+  ) => Uint8Array | null;
+  bytesToBase64?: (bytes: Uint8Array) => string;
+  base64ToBytes?: (b64: string, maxBytes?: number) => Uint8Array;
   notifyBoot: (ok: boolean, errMsg: string) => void;
   notifyFlushDone: (reqId: number, ok: boolean) => void;
 }
@@ -36,12 +45,22 @@ export interface HeadlessHostEvents {
     headersJson: string,
   ) => void;
   onFetchChunk: (reqId: number, chunkBase64: string) => void;
+  onFetchChunkRaw: (reqId: number, chunk: Uint8Array) => void;
   onFetchEnd: (reqId: number, errMsg: string, errCode: string) => void;
   onWsOpen: (wsId: number, protocol: string) => void;
   onWsMessage: (wsId: number, payload: string, isBinary: boolean) => void;
   onWsError: (wsId: number, message: string) => void;
   onWsClose: (wsId: number, code: number, reason: string) => void;
   onDecodeImageDone: (reqId: number, ok: boolean, payloadJson: string) => void;
+  onDecodeImageDoneRaw: (
+    reqId: number,
+    ok: boolean,
+    width: number,
+    height: number,
+    sourceWidth: number,
+    sourceHeight: number,
+    rgba: Uint8Array | null,
+  ) => void;
   onUIMessage: (msgJson: string) => void;
   onPsStatus: (statusJson: string) => void;
   onPsEvent: (eventJson: string) => void;
@@ -98,6 +117,10 @@ for (let i = 0; i < B64_CHARS.length; i++) {
 export function bytesToBase64(bytes: Uint8Array): string {
   const len = bytes.length;
   if (len === 0) return "";
+  const nativeFn = globalThis.__NATIVE__?.bytesToBase64;
+  if (typeof nativeFn === "function") {
+    return nativeFn(bytes);
+  }
   const chunks: string[] = [];
   const step = 3 * 4096;
   for (let start = 0; start < len; start += step) {
@@ -120,6 +143,15 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export function base64ToBytes(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
+  const nativeFn = globalThis.__NATIVE__?.base64ToBytes;
+  if (typeof nativeFn === "function") {
+    try {
+      return nativeFn(b64);
+    } catch {
+      // Fall through to lenient pure-JS decoder below if input has non-standard characters.
+    }
+  }
   const clean = b64.replace(/[\r\n\s]+/g, "");
   if (!clean) return new Uint8Array(0);
   let pad = 0;
@@ -1670,6 +1702,13 @@ export function installHeadlessPolyfills(
         st.stream._controller.enqueue(base64ToBytes(chunkBase64));
       }
     },
+    onFetchChunkRaw(reqId: number, chunk: Uint8Array) {
+      const st = activeFetches.get(reqId);
+      if (!st) return;
+      if (chunk && chunk.byteLength > 0) {
+        st.stream._controller.enqueue(chunk);
+      }
+    },
     onFetchEnd(reqId: number, errMsg: string, errCode: string) {
       const st = activeFetches.get(reqId);
       if (!st) return;
@@ -1751,6 +1790,30 @@ export function installHeadlessPolyfills(
         p.resolve(null);
       }
     },
+    onDecodeImageDoneRaw(
+      reqId: number,
+      ok: boolean,
+      width: number,
+      height: number,
+      sourceWidth: number,
+      sourceHeight: number,
+      rgba: Uint8Array | null,
+    ) {
+      const p = pendingImageDecodes.get(reqId);
+      if (!p) return;
+      pendingImageDecodes.delete(reqId);
+      if (!ok || !rgba || rgba.byteLength !== width * height * 4) {
+        p.resolve(null);
+        return;
+      }
+      p.resolve({
+        width,
+        height,
+        sourceWidth: sourceWidth || width,
+        sourceHeight: sourceHeight || height,
+        rgba,
+      });
+    },
     onUIMessage(msgJson: string) {
       if (!uiMessageHandler) return;
       try {
@@ -1812,7 +1875,7 @@ export function installHeadlessPolyfills(
         pendingImageDecodes.set(id, { resolve });
         native.decodeImage(
           id,
-          bytesToBase64(bytes),
+          bytes,
           mimeType || "image/png",
           maxEdge && maxEdge > 0 ? Math.round(maxEdge) : 0,
         );

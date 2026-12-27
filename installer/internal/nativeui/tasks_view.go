@@ -793,51 +793,71 @@ func renderTaskCard(
 	})
 }
 
+func formatMiniDockRunning(a *AppState, sum TaskBadgeSummary, nowMs int64) (stageText string, pct int, cancelTaskID string) {
+	if sum.PrimaryRunningTask == nil {
+		return "", 0, ""
+	}
+	tk := *sum.PrimaryRunningTask
+	pct = ComputeLiveTaskProgress(tk, nowMs)
+	liveLbl := formatLiveStageLabel(a, tk)
+	if sum.RunningCount == 1 {
+		cancelTaskID = tk.TaskID
+		if liveLbl != "" && (IsTaskQueuedOnly(tk) || tk.TargetCount > 1) {
+			stageText = liveLbl
+		} else if liveLbl != "" {
+			stageText = fmt.Sprintf("%s %d%%", liveLbl, pct)
+		} else {
+			base := a.T("task_stage_generate")
+			if tk.Stage == "capture" {
+				base = a.T("task_stage_capture")
+			} else if tk.TabType == "outpaint" {
+				base = a.T("outpaint_btn_running")
+			}
+			stageText = fmt.Sprintf("%s %d%%", base, pct)
+		}
+	} else if sum.QueuedTaskCount > 0 && sum.ActiveTaskCount > 0 {
+		stageText = a.T("task_mini_running_queued", "running", strconv.Itoa(sum.ActiveTaskCount), "queued", strconv.Itoa(sum.QueuedTaskCount))
+	} else if sum.QueuedTaskCount > 0 && sum.ActiveTaskCount == 0 {
+		stageText = a.T("task_mini_queued_only", "count", strconv.Itoa(sum.QueuedTaskCount))
+	} else {
+		stageText = fmt.Sprintf("%s %d%%", a.T("task_summary_running", "count", strconv.Itoa(sum.RunningCount)), pct)
+	}
+	return stageText, pct, cancelTaskID
+}
+
+type miniDockMountKey struct {
+	Kind  TaskBadgeKind
+	Theme ThemeName
+}
+
 // RenderTaskMiniDock renders the slim bottom live status bar on Create & Tools tabs
 // whenever tasks are running or unread completed/failed tasks await review.
+// Keyed solely on (BadgeKind, Theme) so 1s progress ticks update text & bar width
+// smoothly in-place without tearing down the container or replaying CollapseTransition.
 func RenderTaskMiniDock(a *AppState) {
-	ui.Dynamic(func() {
-		renderTaskMiniDockBody(a)
+	ui.DynamicOn(func() miniDockMountKey {
+		return miniDockMountKey{
+			Kind:  a.TaskSummary.Get().BadgeKind,
+			Theme: a.Theme.Get(),
+		}
+	}, func(k miniDockMountKey) {
+		if k.Kind == TaskBadgeNone {
+			return
+		}
+		renderTaskMiniDockMounted(a, k.Kind)
 	})
 }
 
-func renderTaskMiniDockBody(a *AppState) {
-	sum := a.TaskSummary.Get()
-	if sum.BadgeKind == TaskBadgeNone {
-		return
-	}
+func renderTaskMiniDockMounted(a *AppState, kind TaskBadgeKind) {
 	p := a.Palette()
-	nowMs := a.NowTick.Get()
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
 
-	if sum.BadgeKind == TaskBadgeRunning && sum.PrimaryRunningTask != nil {
-		tk := *sum.PrimaryRunningTask
-		pct := ComputeLiveTaskProgress(tk, nowMs)
-		liveLbl := formatLiveStageLabel(a, tk)
-		stageText := ""
-		if sum.RunningCount == 1 {
-			if liveLbl != "" && (IsTaskQueuedOnly(tk) || tk.TargetCount > 1) {
-				stageText = liveLbl
-			} else if liveLbl != "" {
-				stageText = fmt.Sprintf("%s %d%%", liveLbl, pct)
-			} else {
-				base := a.T("task_stage_generate")
-				if tk.Stage == "capture" {
-					base = a.T("task_stage_capture")
-				} else if tk.TabType == "outpaint" {
-					base = a.T("outpaint_btn_running")
-				}
-				stageText = fmt.Sprintf("%s %d%%", base, pct)
-			}
-		} else if sum.QueuedTaskCount > 0 && sum.ActiveTaskCount > 0 {
-			stageText = a.T("task_mini_running_queued", "running", strconv.Itoa(sum.ActiveTaskCount), "queued", strconv.Itoa(sum.QueuedTaskCount))
-		} else if sum.QueuedTaskCount > 0 && sum.ActiveTaskCount == 0 {
-			stageText = a.T("task_mini_queued_only", "count", strconv.Itoa(sum.QueuedTaskCount))
-		} else {
-			stageText = fmt.Sprintf("%s %d%%", a.T("task_summary_running", "count", strconv.Itoa(sum.RunningCount)), pct)
-		}
+	if kind == TaskBadgeRunning {
+		_, initPct, _ := formatMiniDockRunning(a, a.TaskSummary.Peek(), a.NowTick.Peek())
+		targetPct := float32(initPct)
+		animPct := targetPct
 
-		c := ui.Current()
-		reduce := c != nil && c.Preferences().ReduceMotion
 		dock := ui.Row().Key("mini-dock-running").Style(
 			s.Width(s.Fill),
 			s.Height(30),
@@ -850,8 +870,26 @@ func renderTaskMiniDockBody(a *AppState) {
 			s.Shrink(0),
 			CollapseTransition(reduce),
 		)
+		ui.Effect(func() {
+			sum := a.TaskSummary.Get()
+			nowMs := a.NowTick.Get()
+			_, pct, _ := formatMiniDockRunning(a, sum, nowMs)
+			targetPct = float32(pct)
+			dock.Repaint()
+		})
 		dock.Draw(func(pt *ui.Painter, r ui.Rect) {
-			w := r.W * float32(pct) / 100.0
+			if pt.ReduceMotion() {
+				animPct = targetPct
+			} else {
+				diff := targetPct - animPct
+				if diff > 0.25 || diff < -0.25 {
+					animPct += diff * 0.22
+					pt.AnimationFrame()
+				} else {
+					animPct = targetPct
+				}
+			}
+			w := r.W * animPct / 100.0
 			if w > 0 {
 				pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: 2}, p.Accent, 0)
 			}
@@ -861,34 +899,41 @@ func renderTaskMiniDockBody(a *AppState) {
 			mainBtn.OnClick(func() { a.SelectTab(TabTasks) })
 			mainBtn.Children(func() {
 				PsSpinner(11, p.Accent)
-				ui.Text(stageText).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.Text))
+				ui.Text(func() string {
+					sum := a.TaskSummary.Get()
+					nowMs := a.NowTick.Get()
+					txt, _, _ := formatMiniDockRunning(a, sum, nowMs)
+					return txt
+				}).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.Text))
 				if svg := a.Icons.Get(IconChevronRight); svg != nil {
 					ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.TextSubtle), s.Shrink(0))
 				}
 			})
-			if sum.RunningCount == 1 {
-				tid := tk.TaskID
+			ui.DynamicOn(func() string {
+				sum := a.TaskSummary.Get()
+				if sum.RunningCount == 1 && sum.PrimaryRunningTask != nil {
+					return sum.PrimaryRunningTask.TaskID
+				}
+				return ""
+			}, func(tid string) {
+				if tid == "" {
+					return
+				}
 				PsIconButton(a, IconX, a.T("btn_cancel_generate"), 20, false, func() {
 					a.RPC("tasks.dismiss", map[string]any{"taskId": tid}, nil, nil)
 				})
-			}
+			})
 		})
 		return
 	}
 
-	isFailed := sum.BadgeKind == TaskBadgeFailed
-	label := ""
+	isFailed := kind == TaskBadgeFailed
 	dotCol := p.Success
 	if isFailed {
 		dotCol = p.Danger
-		label = a.T("task_mini_failed", "count", strconv.Itoa(sum.UnreadFailedCount))
-	} else if sum.UnreadCompletedCount == 1 {
-		label = a.T("task_mini_completed_one")
-	} else {
-		label = a.T("task_summary_completed", "count", strconv.Itoa(sum.UnreadCompletedCount))
 	}
 
-	ui.Row().Style(
+	ui.Row().Key("mini-dock-done").Style(
 		s.Width(s.Fill),
 		s.Height(30),
 		s.Padding(0, 8),
@@ -898,16 +943,37 @@ func renderTaskMiniDockBody(a *AppState) {
 		s.BorderWidth(1, 0, 0, 0),
 		s.BorderColor(p.Divider),
 		s.Shrink(0),
+		CollapseTransition(reduce),
 	).Children(func() {
 		mainBtn := ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6), s.Cursor(s.CursorPointer))
 		mainBtn.OnClick(func() { a.SelectTab(TabTasks) })
 		mainBtn.Children(func() {
-			if !isFailed && sum.HighlightTask != nil && len(sum.HighlightTask.ResultURLs) > 0 && sum.HighlightTask.ResultURLs[0] != "" {
-				PsImageThumb(a, sum.HighlightTask.ResultURLs[0], 64, 18, 18, ui.Cover)
-			} else {
-				ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotCol), s.Shrink(0))
-			}
-			ui.Text(label).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.Text))
+			ui.DynamicOn(func() string {
+				if isFailed {
+					return ""
+				}
+				sum := a.TaskSummary.Get()
+				if sum.HighlightTask != nil && len(sum.HighlightTask.ResultURLs) > 0 {
+					return sum.HighlightTask.ResultURLs[0]
+				}
+				return ""
+			}, func(thumbURL string) {
+				if thumbURL != "" {
+					PsImageThumb(a, thumbURL, 64, 18, 18, ui.Cover)
+				} else {
+					ui.Box().Style(s.Width(7), s.Height(7), s.Radius(4), s.Background(dotCol), s.Shrink(0))
+				}
+			})
+			ui.Text(func() string {
+				sum := a.TaskSummary.Get()
+				if isFailed {
+					return a.T("task_mini_failed", "count", strconv.Itoa(sum.UnreadFailedCount))
+				}
+				if sum.UnreadCompletedCount == 1 {
+					return a.T("task_mini_completed_one")
+				}
+				return a.T("task_summary_completed", "count", strconv.Itoa(sum.UnreadCompletedCount))
+			}).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.Text))
 			if svg := a.Icons.Get(IconChevronRight); svg != nil {
 				ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(p.TextSubtle), s.Shrink(0))
 			}

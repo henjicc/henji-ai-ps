@@ -380,6 +380,25 @@ func (r *Runtime) emitEvent(method string, args ...any) {
 	})
 }
 
+func (r *Runtime) emitFetchChunk(reqID int32, chunk []byte) {
+	if len(chunk) == 0 {
+		return
+	}
+	r.postActor(func(eng *nativeEngine) {
+		if err := eng.emitFetchChunk(reqID, chunk); err != nil {
+			r.logMsg("ERROR", fmt.Sprintf("emitFetchChunk(%d) failed: %v", reqID, err))
+		}
+	})
+}
+
+func (r *Runtime) resolveDecodeImage(reqID int32, ok bool, w, h, sw, sh int, rgba []byte) {
+	r.postActor(func(eng *nativeEngine) {
+		if err := eng.resolveDecodeImage(reqID, ok, w, h, sw, sh, rgba); err != nil {
+			r.logMsg("ERROR", fmt.Sprintf("resolveDecodeImage(%d) failed: %v", reqID, err))
+		}
+	})
+}
+
 func (r *Runtime) logMsg(level, msg string) {
 	if r.cfg.LogFunc != nil {
 		r.cfg.LogFunc(level, msg)
@@ -450,11 +469,25 @@ func (r *Runtime) handleNativeOp(op, a1, a2 int32, s1, s2 string) []byte {
 		return nil
 	case opDecodeImage:
 		reqID := a1
-		dataB64 := s1
+		rawBytes := []byte(s1)
 		mimeType := s2
 		maxEdge := int(a2)
-		go r.runDecodeImage(reqID, dataB64, mimeType, maxEdge)
+		go r.runDecodeImage(reqID, rawBytes, mimeType, maxEdge)
 		return nil
+	case opEncodePng:
+		if len(s2) < 16 || len(s1) == 0 {
+			return nil
+		}
+		w := int(int32(binary.LittleEndian.Uint32([]byte(s2[0:4]))))
+		h := int(int32(binary.LittleEndian.Uint32([]byte(s2[4:8]))))
+		ch := int(int32(binary.LittleEndian.Uint32([]byte(s2[8:12]))))
+		lvl := int(int32(binary.LittleEndian.Uint32([]byte(s2[12:16]))))
+		t0 := time.Now()
+		encoded := encodePNGNative([]byte(s1), w, h, ch, lvl)
+		if dur := time.Since(t0).Milliseconds(); dur >= 30 {
+			r.logMsg("INFO", fmt.Sprintf("[native] encodePng %dx%dx%d lvl=%d -> %dB in %dms", w, h, ch, lvl, len(encoded), dur))
+		}
+		return encoded
 	case opNotifyBoot:
 		ok := a1 != 0
 		errMsg := s1
@@ -711,12 +744,20 @@ func (r *Runtime) runFetch(reqID int32, specRaw []byte) {
 	}
 	r.emitEvent("onFetchHead", reqID, resp.StatusCode, resp.Status, finalURL, string(hdrJSON))
 
-	// Stream response body in chunks so SSE / NDJSON tokens arrive immediately.
-	buf := make([]byte, 32*1024)
+	// Stream response body in raw binary chunks (zero base64). Keep 32KB chunks for SSE/NDJSON
+	// so streaming tokens arrive immediately, and 256KB chunks for binary image downloads.
+	ct := strings.ToLower(resp.Header.Get("Content-Type"))
+	chunkSize := 256 * 1024
+	if strings.Contains(ct, "text/event-stream") || strings.Contains(ct, "ndjson") {
+		chunkSize = 32 * 1024
+	}
+	buf := make([]byte, chunkSize)
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
-			r.emitEvent("onFetchChunk", reqID, base64.StdEncoding.EncodeToString(buf[:n]))
+			owned := make([]byte, n)
+			copy(owned, buf[:n])
+			r.emitFetchChunk(reqID, owned)
 		}
 		if rerr != nil {
 			if errors.Is(rerr, io.EOF) {
@@ -772,7 +813,7 @@ func (r *Runtime) runLocalHistoryAssetFetch(reqID int32, rawURL string) {
 	hdrJSON, _ := json.Marshal(map[string]string{"content-type": ct})
 	r.emitEvent("onFetchHead", reqID, 200, "200 OK", rawURL, string(hdrJSON))
 	if len(raw) > 0 {
-		r.emitEvent("onFetchChunk", reqID, base64.StdEncoding.EncodeToString(raw))
+		r.emitFetchChunk(reqID, raw)
 	}
 	r.emitEvent("onFetchEnd", reqID, "", "")
 }
@@ -905,21 +946,27 @@ func (r *Runtime) closeWs(wsID int32) {
 
 // --- Native image decoder (replaces browser Canvas decodeImageFrameInWebView) ---
 
-func (r *Runtime) runDecodeImage(reqID int32, dataB64, _ string, maxEdge int) {
-	raw, err := base64.StdEncoding.DecodeString(dataB64)
-	if err != nil || len(raw) == 0 {
-		r.emitEvent("onDecodeImageDone", reqID, false, "")
+func (r *Runtime) runDecodeImage(reqID int32, raw []byte, _ string, maxEdge int) {
+	t0 := time.Now()
+	if len(raw) == 0 {
+		r.resolveDecodeImage(reqID, false, 0, 0, 0, 0, nil)
 		return
 	}
 	src, _, err := image.Decode(bytes.NewReader(raw))
 	if err != nil {
-		r.emitEvent("onDecodeImageDone", reqID, false, "")
+		// Backward-compatible fallback if a caller passed base64 text.
+		if decoded, derr := base64.StdEncoding.DecodeString(string(raw)); derr == nil && len(decoded) > 0 {
+			src, _, err = image.Decode(bytes.NewReader(decoded))
+		}
+	}
+	if err != nil {
+		r.resolveDecodeImage(reqID, false, 0, 0, 0, 0, nil)
 		return
 	}
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
 	if sw <= 0 || sh <= 0 {
-		r.emitEvent("onDecodeImageDone", reqID, false, "")
+		r.resolveDecodeImage(reqID, false, 0, 0, 0, 0, nil)
 		return
 	}
 	dw, dh := sw, sh
@@ -938,14 +985,10 @@ func (r *Runtime) runDecodeImage(reqID int32, dataB64, _ string, maxEdge int) {
 	} else {
 		xdraw.BiLinear.Scale(dst, dst.Bounds(), src, sb, xdraw.Src, nil)
 	}
-	payload, _ := json.Marshal(map[string]any{
-		"width":        dw,
-		"height":       dh,
-		"sourceWidth":  sw,
-		"sourceHeight": sh,
-		"rgbaBase64":   base64.StdEncoding.EncodeToString(dst.Pix),
-	})
-	r.emitEvent("onDecodeImageDone", reqID, true, string(payload))
+	if dur := time.Since(t0).Milliseconds(); dur >= 30 {
+		r.logMsg("INFO", fmt.Sprintf("[native] decodeImage %dx%d -> %dx%d (raw=%dB) in %dms", sw, sh, dw, dh, len(raw), dur))
+	}
+	r.resolveDecodeImage(reqID, true, dw, dh, sw, sh, dst.Pix)
 }
 
 // --- Public API for MyGo Native UI ---

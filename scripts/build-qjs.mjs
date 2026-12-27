@@ -138,7 +138,7 @@ function buildWindowsDll() {
   const batBody = [
     "@echo off",
     `call "${vcvars}" >nul || exit /b 1`,
-    `cl.exe /nologo /O1 /GL /MT /std:c11 /experimental:c11atomics /D_CRT_SECURE_NO_WARNINGS /I"${srcDir}" /Fo"${objDirSlash}/" /LD ${quotedFiles} /link /LTCG /DLL /OPT:REF /OPT:ICF /OUT:"${dllOut}"`,
+    `cl.exe /nologo /O2 /GL /MT /std:c11 /experimental:c11atomics /D_CRT_SECURE_NO_WARNINGS /I"${srcDir}" /Fo"${objDirSlash}/" /LD ${quotedFiles} /link /LTCG /DLL /OPT:REF /OPT:ICF /OUT:"${dllOut}"`,
   ].join("\r\n");
   fs.writeFileSync(batPath, batBody, "utf8");
   let res;

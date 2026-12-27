@@ -18,6 +18,7 @@ import (
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/ui"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/applog"
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
 	"github.com/henjicc/henji-ai-ps/installer/internal/jsruntime"
@@ -80,6 +81,12 @@ func main() {
 		log.Fatalf("init companion host service: %v", err)
 	}
 	defer hostSvc.Cleanup()
+
+	logger, logErr := applog.Init(filepath.Join(hostSvc.ConfigDir(), "logs"))
+	if logErr == nil {
+		defer logger.Close()
+		applog.Info("boot", "companion started pid=%d log=%s", os.Getpid(), logger.Path())
+	}
 
 	gutter := int(2 * nativeui.FloatingMargin)
 	minWinW := 300 + gutter
@@ -192,6 +199,10 @@ func main() {
 			go func() {
 				bootCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
+				var jsLogFunc func(level, msg string)
+				if logger != nil {
+					jsLogFunc = logger.JSLogFunc()
+				}
 				rt, startErr := jsruntime.Start(bootCtx, jsruntime.Config{
 					HostService: hostSvc,
 					HTTPClient:  sharedHTTP,
@@ -200,13 +211,15 @@ func main() {
 					DLLPath:     payload.DLLPath,
 					DLLGzip:     payload.DLLGzip,
 					CacheDir:    filepath.Join(hostSvc.ConfigDir(), "runtime"),
+					LogFunc:     jsLogFunc,
 					OnUIMessage: appState.HandleUIMessage,
 				})
 				if startErr != nil {
-					log.Printf("start headless jsruntime failed: %v", startErr)
+					applog.Error("boot", "start headless jsruntime failed: %v", startErr)
 					appState.PushToast("error", "核心引擎启动失败: "+startErr.Error())
 					return
 				}
+				applog.Info("boot", "jsruntime ready in %v (warmBytecode=%v)", rt.BootDuration, rt.WarmBytecode)
 
 				select {
 				case <-stopCh:
