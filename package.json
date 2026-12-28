@@ -5,9 +5,9 @@
   "private": true,
   "author": {
     "name": "痕继痕迹 (henjicc)",
-    "url": "https://www.henjihenji.com/"
+    "url": "https://henjicc.com/"
   },
-  "homepage": "https://henjihenji.com/t/henji-ai-ps/",
+  "homepage": "https://henjicc.com/t/henji-ai-ps/",
   "repository": {
     "type": "git",
     "url": "https://github.com/henjicc/henji-ai-ps.git"
@@ -20,7 +20,8 @@
   "scripts": {
     "dev": "cross-env MODE=dev vite build --watch",
     "build": "cross-env MODE=build vite build",
-    "companion:build": "vite build --config vite.webview.config.ts && vite build --config vite.companion.config.ts",
+    "companion:build": "vite build --config vite.headless.config.ts",
+    "qjs:build": "node scripts/build-qjs.mjs",
     "ccx": "cross-env MODE=package vite build",
     "zip": "cross-env MODE=zip vite build",
     "preview": "vite preview",

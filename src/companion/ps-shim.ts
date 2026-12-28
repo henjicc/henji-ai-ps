@@ -1025,6 +1025,37 @@ export function createDesktopPhotoshop(
     };
   }
 
+  async function capturePixelsFast(
+    payload: Record<string, unknown>,
+  ): Promise<{ resp: DesktopCapturePixelsResponse; bytes: Uint8Array } | null> {
+    const nativeCapture = (
+      globalThis as {
+        __HENJI_NATIVE_PS_CAPTURE__?: (
+          reqJson: string,
+        ) => Promise<{ metaJson: string; bytes: Uint8Array }>;
+      }
+    ).__HENJI_NATIVE_PS_CAPTURE__;
+    if (typeof nativeCapture === "function") {
+      const rawRes = await nativeCapture(JSON.stringify(payload));
+      const resp = (
+        rawRes.metaJson ? JSON.parse(rawRes.metaJson) : null
+      ) as DesktopCapturePixelsResponse | null;
+      if (!resp) return null;
+      return { resp, bytes: rawRes.bytes };
+    }
+    const resp = await bridge.call<DesktopCapturePixelsResponse>(
+      "DesktopHost.PsCapturePixels",
+      payload,
+    );
+    if (!resp) return null;
+    return {
+      resp,
+      bytes: resp.dataBase64
+        ? base64ToUint8Array(resp.dataBase64)
+        : new Uint8Array(0),
+    };
+  }
+
   const imaging = {
     async getPixels(options: {
       documentID?: number;
@@ -1038,42 +1069,43 @@ export function createDesktopPhotoshop(
         const docId = options?.documentID ?? cachedActiveDoc?.id ?? 0;
         const targetDoc =
           cachedDocuments.find((d) => d.id === docId) ?? cachedActiveDoc;
-        const resp = await bridge.call<DesktopCapturePixelsResponse>(
-          "DesktopHost.PsCapturePixels",
-          {
-            documentId: docId,
-            ...(targetDoc && targetDoc.width > 0 && targetDoc.height > 0
-              ? {
-                  documentWidth: targetDoc.width,
-                  documentHeight: targetDoc.height,
-                }
-              : {}),
-            layerId: options?.layerID ?? 0,
-            sourceBounds: options?.sourceBounds
-              ? {
-                  left: Math.floor(options.sourceBounds.left),
-                  top: Math.floor(options.sourceBounds.top),
-                  right: Math.ceil(options.sourceBounds.right),
-                  bottom: Math.ceil(options.sourceBounds.bottom),
-                }
-              : undefined,
-            targetWidth: options?.targetSize?.width ?? 0,
-            targetHeight: options?.targetSize?.height ?? 0,
-            applyAlpha: options?.applyAlpha !== false,
-            ...(options?.skipFallbackExport ? { skipFallbackExport: true } : {}),
-          },
-        );
-        if (!resp || resp.width <= 0 || resp.height <= 0) {
+        const captured = await capturePixelsFast({
+          documentId: docId,
+          ...(targetDoc && targetDoc.width > 0 && targetDoc.height > 0
+            ? {
+                documentWidth: targetDoc.width,
+                documentHeight: targetDoc.height,
+              }
+            : {}),
+          layerId: options?.layerID ?? 0,
+          sourceBounds: options?.sourceBounds
+            ? {
+                left: Math.floor(options.sourceBounds.left),
+                top: Math.floor(options.sourceBounds.top),
+                right: Math.ceil(options.sourceBounds.right),
+                bottom: Math.ceil(options.sourceBounds.bottom),
+              }
+            : undefined,
+          targetWidth: options?.targetSize?.width ?? 0,
+          targetHeight: options?.targetSize?.height ?? 0,
+          applyAlpha: options?.applyAlpha !== false,
+          ...(options?.skipFallbackExport ? { skipFallbackExport: true } : {}),
+        });
+        if (!captured || captured.resp.width <= 0 || captured.resp.height <= 0) {
           return {
             imageData: null,
-            sourceBounds: resp?.sourceBounds,
+            sourceBounds: captured?.resp?.sourceBounds,
             level: 0,
           };
         }
-        const bytes = base64ToUint8Array(resp.dataBase64 || "");
         return {
-          imageData: makeImageData(bytes, resp.width, resp.height, resp.components),
-          sourceBounds: resp.sourceBounds,
+          imageData: makeImageData(
+            captured.bytes,
+            captured.resp.width,
+            captured.resp.height,
+            captured.resp.components,
+          ),
+          sourceBounds: captured.resp.sourceBounds,
           level: 0,
         };
       });
@@ -1084,30 +1116,37 @@ export function createDesktopPhotoshop(
       targetSize?: { width: number; height: number };
     }) {
       return enqueueBridgeOp(async () => {
-        const resp = await bridge.call<DesktopCapturePixelsResponse>(
-          "DesktopHost.PsCapturePixels",
-          {
-            documentId: options?.documentID ?? cachedActiveDoc?.id ?? 0,
-            sourceBounds: options?.sourceBounds
-              ? {
-                  left: Math.floor(options.sourceBounds.left),
-                  top: Math.floor(options.sourceBounds.top),
-                  right: Math.ceil(options.sourceBounds.right),
-                  bottom: Math.ceil(options.sourceBounds.bottom),
-                }
-              : undefined,
-            targetWidth: options?.targetSize?.width ?? 0,
-            targetHeight: options?.targetSize?.height ?? 0,
-            selectionOnly: true,
-          },
-        );
-        if (!resp.hasSelection || resp.width <= 0 || resp.height <= 0) {
-          return { imageData: null, sourceBounds: resp.sourceBounds };
+        const captured = await capturePixelsFast({
+          documentId: options?.documentID ?? cachedActiveDoc?.id ?? 0,
+          sourceBounds: options?.sourceBounds
+            ? {
+                left: Math.floor(options.sourceBounds.left),
+                top: Math.floor(options.sourceBounds.top),
+                right: Math.ceil(options.sourceBounds.right),
+                bottom: Math.ceil(options.sourceBounds.bottom),
+              }
+            : undefined,
+          targetWidth: options?.targetSize?.width ?? 0,
+          targetHeight: options?.targetSize?.height ?? 0,
+          selectionOnly: true,
+        });
+        if (
+          !captured ||
+          !captured.resp.hasSelection ||
+          captured.resp.width <= 0 ||
+          captured.resp.height <= 0
+        ) {
+          return { imageData: null, sourceBounds: captured?.resp?.sourceBounds };
         }
-        const bytes = base64ToUint8Array(resp.dataBase64 || "");
         return {
-          imageData: makeImageData(bytes, resp.width, resp.height, 1, "Grayscale"),
-          sourceBounds: resp.sourceBounds,
+          imageData: makeImageData(
+            captured.bytes,
+            captured.resp.width,
+            captured.resp.height,
+            1,
+            "Grayscale",
+          ),
+          sourceBounds: captured.resp.sourceBounds,
         };
       });
     },
@@ -1144,15 +1183,33 @@ export function createDesktopPhotoshop(
       };
       const bytes = await options.imageData.getData();
       return enqueueBridgeOp(async () => {
-        const reply = await bridge.call<DomOpReply>("DesktopHost.PsPutSelection", {
+        const nativePutMask = (
+          globalThis as {
+            __HENJI_NATIVE_PS_PUT_MASK__?: (
+              isLayerMask: boolean,
+              reqJson: string,
+              maskBytes: Uint8Array,
+            ) => Promise<string>;
+          }
+        ).__HENJI_NATIVE_PS_PUT_MASK__;
+        const meta = {
           documentId: docId,
-          maskBase64: uint8ArrayToBase64(bytes),
           width: options.imageData.width,
           height: options.imageData.height,
           components: options.imageData.components,
           bounds: [tb.left, tb.top, tb.left + tb.width, tb.top + tb.height],
           commandName: options.commandName ?? "恢复选区",
-        });
+        };
+        const reply =
+          typeof nativePutMask === "function"
+            ? ((JSON.parse(
+                (await nativePutMask(false, JSON.stringify(meta), bytes)) ||
+                  "{}",
+              ) as DomOpReply) ?? {})
+            : await bridge.call<DomOpReply>("DesktopHost.PsPutSelection", {
+                ...meta,
+                maskBase64: uint8ArrayToBase64(bytes),
+              });
         if (reply?.state) applyFullState(reply.state);
       });
     },
@@ -1173,16 +1230,34 @@ export function createDesktopPhotoshop(
       };
       const bytes = await options.imageData.getData();
       return enqueueBridgeOp(async () => {
-        const reply = await bridge.call<DomOpReply>("DesktopHost.PsPutLayerMask", {
+        const nativePutMask = (
+          globalThis as {
+            __HENJI_NATIVE_PS_PUT_MASK__?: (
+              isLayerMask: boolean,
+              reqJson: string,
+              maskBytes: Uint8Array,
+            ) => Promise<string>;
+          }
+        ).__HENJI_NATIVE_PS_PUT_MASK__;
+        const meta = {
           documentId: docId,
           layerId: options.layerID,
-          maskBase64: uint8ArrayToBase64(bytes),
           width: options.imageData.width,
           height: options.imageData.height,
           components: options.imageData.components,
           bounds: [tb.left, tb.top, tb.left + tb.width, tb.top + tb.height],
           commandName: options.commandName ?? "更新图层蒙版",
-        });
+        };
+        const reply =
+          typeof nativePutMask === "function"
+            ? ((JSON.parse(
+                (await nativePutMask(true, JSON.stringify(meta), bytes)) ||
+                  "{}",
+              ) as DomOpReply) ?? {})
+            : await bridge.call<DomOpReply>("DesktopHost.PsPutLayerMask", {
+                ...meta,
+                maskBase64: uint8ArrayToBase64(bytes),
+              });
         if (reply?.state) applyFullState(reply.state);
       });
     },
@@ -1192,10 +1267,43 @@ export function createDesktopPhotoshop(
     req: DesktopPlaceCompoundRequest,
   ): Promise<DesktopPlaceCompoundResult> {
     return enqueueBridgeOp(async () => {
-      const res = await bridge.call<DesktopPlaceCompoundResult>(
-        "DesktopHost.PsPlaceCompound",
-        req,
-      );
+      const nativePlace = (
+        globalThis as {
+          __HENJI_NATIVE_PS_PLACE__?: (
+            reqJson: string,
+            imageBytes: Uint8Array | null,
+            maskBytes?: Uint8Array | null,
+          ) => Promise<string>;
+        }
+      ).__HENJI_NATIVE_PS_PLACE__;
+      let res: DesktopPlaceCompoundResult;
+      if (
+        typeof nativePlace === "function" &&
+        (req.imageBytes || req.maskBytes)
+      ) {
+        const { imageBytes, maskBytes, ...meta } = req;
+        const raw = await nativePlace(
+          JSON.stringify(meta),
+          imageBytes ?? null,
+          maskBytes ?? null,
+        );
+        res = JSON.parse(raw || "{}") as DesktopPlaceCompoundResult;
+      } else {
+        const { imageBytes, maskBytes, ...rest } = req;
+        const wireReq: DesktopPlaceCompoundRequest = {
+          ...rest,
+          ...(imageBytes && !rest.imageBase64
+            ? { imageBase64: uint8ArrayToBase64(imageBytes) }
+            : {}),
+          ...(maskBytes && !rest.maskBase64
+            ? { maskBase64: uint8ArrayToBase64(maskBytes) }
+            : {}),
+        };
+        res = await bridge.call<DesktopPlaceCompoundResult>(
+          "DesktopHost.PsPlaceCompound",
+          wireReq,
+        );
+      }
       if (res?.state) {
         applyFullState(res.state);
       }

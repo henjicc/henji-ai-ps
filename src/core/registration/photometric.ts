@@ -1453,7 +1453,7 @@ function fitColorMatrixCandidate(
   return { rows, offsets };
 }
 
-interface ValidMaskSamplingGeometry {
+export interface ValidMaskSamplingGeometry {
   step: number;
   seamDistMap: Uint16Array | null;
   invSeamSpan: number;
@@ -1465,7 +1465,7 @@ interface ValidMaskSamplingGeometry {
  * Manhattan distance map to internal `validMask === 0` boundaries so seam boost
  * targets the true outpaint seam rather than outer canvas edges.
  */
-function buildValidMaskSamplingGeometry(
+export function buildValidMaskSamplingGeometry(
   refMask: Uint8Array | undefined,
   refW: number,
   refH: number,
@@ -1751,8 +1751,13 @@ function collectSamples(
       const normEdgeDist = seamDistMap
         ? Math.min(1, seamDistMap[idx] * invSeamSpan)
         : Math.min(Math.min(x * invRefW, (refW - 1 - x) * invRefW), ny);
-      const isSeam = normEdgeDist < 0.2;
-      const seamBoost = 1 + 0.45 * Math.exp(-normEdgeDist / 0.14);
+      const isSeam = seamDistMap ? normEdgeDist < 0.22 : normEdgeDist < 0.2;
+      // When an interior validMask seam exists (outpaint), the core interior is
+      // masked off (alpha=0) and only the seam is visible; prioritize seam accuracy
+      // so interior average residuals cannot dilute border color alignment.
+      const seamBoost = seamDistMap
+        ? 1 + 2.2 * Math.exp(-normEdgeDist / 0.16)
+        : 1 + 0.45 * Math.exp(-normEdgeDist / 0.14);
 
       const gridX = Math.floor(x / step);
       const hash = (gridX * 73856093) ^ (gridY * 19349663);
@@ -2083,8 +2088,13 @@ function collectFastAffineSamples(
       const normEdgeDist = seamDistMap
         ? Math.min(1, seamDistMap[idx] * invSeamSpan)
         : Math.min(Math.min(x * invRefW, (refW - 1 - x) * invRefW), ny);
-      const isSeam = normEdgeDist < 0.2;
-      const seamBoost = 1 + 0.45 * Math.exp(-normEdgeDist / 0.14);
+      const isSeam = seamDistMap ? normEdgeDist < 0.22 : normEdgeDist < 0.2;
+      // When an interior validMask seam exists (outpaint), the core interior is
+      // masked off (alpha=0) and only the seam is visible; prioritize seam accuracy
+      // so interior average residuals cannot dilute border color alignment.
+      const seamBoost = seamDistMap
+        ? 1 + 2.2 * Math.exp(-normEdgeDist / 0.16)
+        : 1 + 0.45 * Math.exp(-normEdgeDist / 0.14);
 
       const gridX = Math.floor(x / step);
       const hash = (gridX * 73856093) ^ (gridY * 19349663);

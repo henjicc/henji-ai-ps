@@ -241,11 +241,16 @@ func (f *Follower) ToggleDock() {
 }
 
 func (f *Follower) IsCollapsed() bool               { return false }
+func (f *Follower) SetCustomCollapsed(bool)         {}
 func (f *Follower) SetOnCollapsedChange(func(bool)) {}
 func (f *Follower) SetCollapsed(bool, int) bool     { return false }
 func (f *Follower) BeginBallDrag()                  {}
 func (f *Follower) UpdateBallDrag()                 {}
 func (f *Follower) EndBallDrag()                    {}
+func (f *Follower) NotifyMoveSizeEnd()              {}
+func (f *Follower) SelfThreadID() uint32            { return 0 }
+func (f *Follower) SelfHWND() uintptr               { return uintptr(f.self) }
+func (f *Follower) SetActivationHooks(func(), func(uint32)) {}
 
 func (f *Follower) Restore(st WindowState) {
 	api := loadDarwinAPIs()

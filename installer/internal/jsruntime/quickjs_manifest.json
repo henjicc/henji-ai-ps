@@ -1,0 +1,10 @@
+{
+  "repository": "https://github.com/quickjs-ng/quickjs.git",
+  "commit": "d1593db5c1a9da7dd94911eaddfb91006b26fe42",
+  "sources": [
+    "quickjs.c",
+    "dtoa.c",
+    "libregexp.c",
+    "libunicode.c"
+  ]
+}

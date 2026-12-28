@@ -18,13 +18,14 @@ import (
 )
 
 const (
-	frameEval   = 1
-	frameResult = 2
-	frameError  = 3
-	frameBusy   = 4
-	frameEvent  = 5
-	frameHello  = 6
-	framePixels = 7
+	frameEval    = 1
+	frameResult  = 2
+	frameError   = 3
+	frameBusy    = 4
+	frameEvent   = 5
+	frameHello   = 6
+	framePixels  = 7
+	frameControl = 8
 
 	frameHeader    = 5
 	maxFrame       = 1 << 30
@@ -203,6 +204,57 @@ func checkHelloVersion(proto int, version string) error {
 
 func (c *Client) Close()                { c.conn.Close() }
 func (c *Client) Done() <-chan struct{} { return c.done }
+
+// SupportsActivationShield reports whether the connected bridge supports targeted
+// Photoshop deactivation shielding (HenjiBridge >= 0.5.0).
+func (c *Client) SupportsActivationShield() bool {
+	cmp, err := CompareVersion(c.BridgeVersion, "0.5.0")
+	return err == nil && cmp >= 0
+}
+
+// SendControl sends a fire-and-forget JSON control frame to the bridge plugin.
+// On bridge versions older than 0.5.0 this is a safe no-op.
+func (c *Client) SendControl(payload map[string]any) error {
+	if c == nil || !c.SupportsActivationShield() {
+		return nil
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	c.writeMu.Lock()
+	_ = c.conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
+	err = writeFrame(c.conn, frameControl, 0, raw)
+	_ = c.conn.SetWriteDeadline(time.Time{})
+	c.writeMu.Unlock()
+	return err
+}
+
+// RegisterCompanion tells HenjiBridge.8li our process/thread/HWND so clicking inputs in the
+// companion window keeps Photoshop's selection marching ants visible and animating.
+func (c *Client) RegisterCompanion(pid, tid uint32, hwnd uintptr) error {
+	return c.SendControl(map[string]any{
+		"cmd":  "registerCompanion",
+		"pid":  pid,
+		"tid":  tid,
+		"hwnd": uint64(hwnd),
+	})
+}
+
+// ArmActivationShield briefly arms the bridge deactivation shield right before the companion
+// takes foreground activation for text input / IME typing.
+func (c *Client) ArmActivationShield() error {
+	return c.SendControl(map[string]any{"cmd": "armShield"})
+}
+
+// ReleaseActivationShield notifies the bridge that foreground moved to a third-party app so
+// Photoshop receives its deferred deactivation cleanly.
+func (c *Client) ReleaseActivationShield(fgTid uint32) error {
+	return c.SendControl(map[string]any{
+		"cmd":   "releaseShield",
+		"fgTid": fgTid,
+	})
+}
 
 // Eval runs a script on Photoshop's main thread, waiting out modal dialogs until ctx ends.
 // Cancelling ctx stops the wait, not a script that already started.

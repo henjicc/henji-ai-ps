@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, X } from "lucide-react";
-import { BilibiliIcon, BrandTileSvg, GitHubIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
+import { AppleIcon, BilibiliIcon, BrandTileSvg, GitHubIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
 import { FitDemo } from "./components/FitDemo";
 import { HERO_TOOLS, HeroStage, heroModel, type HeroTool, type HeroTurn } from "./components/HeroStage";
 import { ModelIconDefs, ModelMarquee, ModelReel } from "./components/ModelIcons";
@@ -136,11 +136,18 @@ export function App() {
   const winSize = formatBytes(pluginLinks.windowsX64.sizeBytes);
 
   const downloads = (
-    <a className="btn btn-solid" href={pluginLinks.windowsX64.primaryUrl}>
-      <WindowsIcon size={17} />
-      <span><i>{t("下载 ", "Download for ")}</i>Windows<i>{t(" 版", "")}</i></span>
-      {winSize && <small>{winSize}</small>}
-    </a>
+    <>
+      <a className="btn btn-solid" href={pluginLinks.windowsX64.primaryUrl}>
+        <WindowsIcon size={17} />
+        <span><i>{t("下载 ", "Download for ")}</i>Windows<i>{t(" 版", "")}</i></span>
+        {winSize && <small>{winSize}</small>}
+      </a>
+      <button type="button" className="btn btn-soon" disabled aria-disabled="true">
+        <AppleIcon size={17} />
+        <span>macOS</span>
+        <small>{t("即将发布", "Coming soon")}</small>
+      </button>
+    </>
   );
 
   const heroTool = HERO_TOOLS.find((item) => item.id === turn.tool) ?? HERO_TOOLS[0];

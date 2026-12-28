@@ -397,4 +397,84 @@ describe("photometric Photoshop curves", () => {
       Math.sqrt(seamBeforeSq / seamCount) * 0.35,
     );
   });
+
+  it("fits outpaint-mode Stage 3a spatial harmonization on interior validMask and decays smoothly into expanded margins", () => {
+    const width = 200;
+    const height = 200;
+    const refData = new Uint8Array(width * height * 3);
+    const movData = new Uint8Array(width * height * 3);
+    const validMask = new Uint8Array(width * height);
+    // Original image sits in the center [40..160) x [40..160); all 4 outer canvas edges are expanded (validMask = 0).
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const idx = y * width + x;
+        const off = idx * 3;
+        const inCore = x >= 40 && x < 160 && y >= 40 && y < 160;
+        const rr = clampByte(115 + Math.sin(x * 0.08) * 35 + Math.cos(y * 0.06) * 20);
+        const rg = clampByte(120 + Math.cos(x * 0.07) * 30 + Math.sin(y * 0.08) * 20);
+        const rb = clampByte(125 + Math.sin((x + y) * 0.05) * 30);
+        if (inCore) {
+          validMask[idx] = 255;
+          refData[off] = rr;
+          refData[off + 1] = rg;
+          refData[off + 2] = rb;
+          // Spatially varying warm-left / cool-right drift that a global curve alone cannot remove.
+          const u = (x - 100) / 60; // -1 at left seam, +1 at right seam
+          movData[off] = clampByte(rr + u * 11);
+          movData[off + 1] = clampByte(rg);
+          movData[off + 2] = clampByte(rb - u * 11);
+        } else {
+          refData[off] = 255;
+          refData[off + 1] = 0;
+          refData[off + 2] = 255;
+          movData[off] = rr;
+          movData[off + 1] = rg;
+          movData[off + 2] = rb;
+        }
+      }
+    }
+
+    const reference: RegistrationFrame = {
+      width,
+      height,
+      components: 3,
+      data: refData,
+      validMask,
+    };
+    const moving: RegistrationFrame = {
+      width,
+      height,
+      components: 3,
+      data: movData,
+    };
+
+    // Standard mode rejects because none of the 4 outer canvas borders are anchored.
+    const defaultSpatial = fitSpatialColorField(reference, moving, null);
+    expect(defaultSpatial?.accepted ?? false).toBe(false);
+
+    // Outpaint mode anchors on the validMask interior seam and eliminates spatial seam drift.
+    const outpaintSpatial = fitSpatialColorField(
+      reference,
+      moving,
+      null,
+      undefined,
+      { mode: "outpaint" },
+    );
+    expect(outpaintSpatial).not.toBeNull();
+    expect(outpaintSpatial!.accepted, JSON.stringify(outpaintSpatial)).toBe(true);
+    expect(outpaintSpatial!.seamRmse).toBeLessThan(
+      outpaintSpatial!.baselineSeamRmse * 0.45,
+    );
+
+    // Screened decay: far outer margin delta magnitude must be smaller than the seam delta.
+    const gw = outpaintSpatial!.gridWidth;
+    const gh = outpaintSpatial!.gridHeight;
+    const midY = Math.floor(gh / 2);
+    const seamLeftCell = Math.floor((42 / width) * gw);
+    const farLeftCell = 0;
+    const seamMag = Math.abs(outpaintSpatial!.deltas[(midY * gw + seamLeftCell) * 3]);
+    const farMag = Math.abs(outpaintSpatial!.deltas[(midY * gw + farLeftCell) * 3]);
+    expect(seamMag).toBeGreaterThan(4);
+    expect(farMag).toBeLessThan(seamMag);
+  });
 });

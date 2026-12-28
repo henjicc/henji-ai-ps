@@ -1,4 +1,7 @@
-import { getCompanionProxyOrigin } from "../../companion/net-proxy";
+import {
+  getCompanionProxyOrigin,
+  isNativeHistoryAssetUrl,
+} from "../../companion/net-proxy";
 import { uxp } from "../../globals";
 import { readImageBytes } from "../network/read-image";
 import {
@@ -95,6 +98,7 @@ function isAllowedHttpUrl(
 }
 
 function isCompanionLocalAssetUrl(url: string): boolean {
+  if (isNativeHistoryAssetUrl(url)) return true;
   const proxyOrigin = getCompanionProxyOrigin();
   if (!proxyOrigin || !/^http:\/\//i.test(url)) return false;
   try {

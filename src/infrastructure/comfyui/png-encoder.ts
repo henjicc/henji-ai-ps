@@ -70,6 +70,22 @@ function writeChunkHeader(
   return offset + 8;
 }
 
+interface NativeFastCodec {
+  encodePng?: (
+    pixels: Uint8Array,
+    width: number,
+    height: number,
+    channels: number,
+    level: number,
+  ) => Uint8Array | null;
+  bytesToBase64?: (bytes: Uint8Array) => string;
+  base64ToBytes?: (b64: string, maxBytes?: number) => Uint8Array;
+}
+
+function getNativeFastCodec(): NativeFastCodec | undefined {
+  return (globalThis as unknown as { __NATIVE__?: NativeFastCodec }).__NATIVE__;
+}
+
 /**
  * Pure TypeScript, zero-dependency lossless PNG encoder (uncompressed stored
  * DEFLATE blocks inside a standard zlib stream). Safe in Adobe UXP without
@@ -81,24 +97,13 @@ export function encodePng(
   height: number,
   channels: 1 | 3 | 4,
 ): Uint8Array {
-  if (!Number.isInteger(width) || width <= 0) {
-    throw new RangeError(`PNG width must be a positive integer, got ${width}`);
-  }
-  if (!Number.isInteger(height) || height <= 0) {
-    throw new RangeError(
-      `PNG height must be a positive integer, got ${height}`,
-    );
-  }
-  if (channels !== 1 && channels !== 3 && channels !== 4) {
-    throw new RangeError(
-      `PNG channels must be 1, 3, or 4, got ${String(channels)}`,
-    );
-  }
-  const expectedBytes = width * height * channels;
-  if (pixels.byteLength !== expectedBytes) {
-    throw new RangeError(
-      `PNG pixel buffer length mismatch: expected ${expectedBytes}, got ${pixels.byteLength}`,
-    );
+  validatePngInputs(pixels, width, height, channels);
+  const nativeEncode = getNativeFastCodec()?.encodePng;
+  if (typeof nativeEncode === "function") {
+    const fast = nativeEncode(pixels, width, height, channels, 0);
+    if (fast && fast.byteLength > 0) {
+      return fast;
+    }
   }
 
   const colorType = channels === 1 ? 0 : channels === 3 ? 2 : 6;
@@ -362,6 +367,13 @@ export function encodeCompressedPng(
   level: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 6,
 ): Uint8Array {
   validatePngInputs(pixels, width, height, channels);
+  const nativeEncode = getNativeFastCodec()?.encodePng;
+  if (typeof nativeEncode === "function") {
+    const fast = nativeEncode(pixels, width, height, channels, level);
+    if (fast && fast.byteLength > 0) {
+      return fast;
+    }
+  }
   const filtered = buildSubFilteredScanlines(pixels, width, height, channels);
   const compressed = zlibSync(filtered, { level });
   return assembleCompressedPng(compressed, width, height, channels);
@@ -388,6 +400,10 @@ const BASE64_DECODE_TABLE = (() => {
 export function uint8ArrayToBase64(bytes: Uint8Array): string {
   const len = bytes.byteLength;
   if (len === 0) return "";
+  const nativeEnc = getNativeFastCodec()?.bytesToBase64;
+  if (typeof nativeEnc === "function") {
+    return nativeEnc(bytes);
+  }
 
   const chunks: string[] = [];
   const CHUNK_BYTES = 24_576; // multiple of 3 for clean chunking
@@ -475,6 +491,10 @@ export function base64ToUint8Array(
   const maxBodyChars = Math.ceil((maxBytes * 4) / 3) * 2 + 1024;
   if (body.length > maxBodyChars) {
     throw new Error(`Base64 payload exceeds maximum size (${maxBytes} bytes)`);
+  }
+  const nativeDec = getNativeFastCodec()?.base64ToBytes;
+  if (typeof nativeDec === "function") {
+    return nativeDec(body, maxBytes);
   }
   const raw = body.replace(/\s+/g, "");
   if (raw.length === 0) return new Uint8Array(0);

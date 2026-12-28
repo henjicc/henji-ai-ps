@@ -570,6 +570,63 @@ function bilinearPlaceIntoCanvas(
   }
 }
 
+function tryRestoreCanvasNative(
+  read: RawImagingPixelRead,
+  requested: CaptureBoundsRect,
+  targetWidth: number,
+  targetHeight: number,
+  whiteMat: boolean,
+): { data: Uint8Array; channels: 3 | 4 } | null {
+  const nativeFn = (
+    globalThis as {
+      __NATIVE__?: {
+        restoreCanvasPixels?: (
+          raw: ArrayBufferView,
+          metaJson: string,
+        ) => Uint8Array | null;
+      };
+    }
+  ).__NATIVE__?.restoreCanvasPixels;
+  if (typeof nativeFn !== "function") return null;
+  const bitKind =
+    read.data instanceof Uint16Array
+      ? 1
+      : read.data instanceof Float32Array
+        ? 2
+        : 0;
+  const packed = nativeFn(
+    read.data,
+    JSON.stringify({
+      srcW: read.width,
+      srcH: read.height,
+      components: read.components,
+      bitKind,
+      srcBounds: [
+        read.sourceBounds.left,
+        read.sourceBounds.top,
+        read.sourceBounds.right,
+        read.sourceBounds.bottom,
+      ],
+      level: Math.max(0, read.level || 0),
+      reqBounds: [
+        requested.left,
+        requested.top,
+        requested.right,
+        requested.bottom,
+      ],
+      dstW: targetWidth,
+      dstH: targetHeight,
+      whiteMat,
+    }),
+  );
+  if (!packed || packed.byteLength <= 1) return null;
+  const ch = packed[0];
+  if (ch !== 3 && ch !== 4) return null;
+  const expected = targetWidth * targetHeight * ch;
+  if (packed.byteLength !== 1 + expected) return null;
+  return { data: packed.subarray(1), channels: ch };
+}
+
 /**
  * Restore pixels returned by `imaging.getPixels` (which Photoshop trims around
  * transparent edges and may read from a pyramid level) into an exact
@@ -588,13 +645,38 @@ export function restoreRgbToWhiteCanvas(
     return blank;
   }
 
+  const level = Math.max(0, read.level || 0);
+  if (
+    read.components === 3 &&
+    read.data instanceof Uint8Array &&
+    level === 0 &&
+    read.width === targetWidth &&
+    read.height === targetHeight &&
+    read.data.byteLength >= outLen &&
+    boundsMatchExactly(read.sourceBounds, requested)
+  ) {
+    return read.data.byteLength === outLen
+      ? read.data
+      : read.data.subarray(0, outLen);
+  }
+
+  const fast = tryRestoreCanvasNative(
+    read,
+    requested,
+    targetWidth,
+    targetHeight,
+    true,
+  );
+  if (fast && fast.channels === 3) {
+    return fast.data;
+  }
+
   const srcRgb = normalizeToWhiteMattedRgb(
     read.data,
     read.width,
     read.height,
     read.components,
   );
-  const level = Math.max(0, read.level || 0);
   if (
     level === 0 &&
     read.width === targetWidth &&
@@ -641,18 +723,46 @@ export function restorePixelsToTransparentCanvas(
     };
   }
 
-  const normalized = normalizeToAlphaPreservingPixels(
-    read.data,
-    read.width,
-    read.height,
-    read.components,
-  );
   const level = Math.max(0, read.level || 0);
   const exactBounds =
     level === 0 &&
     read.width === targetWidth &&
     read.height === targetHeight &&
     boundsMatchExactly(read.sourceBounds, requested);
+  if (
+    exactBounds &&
+    read.data instanceof Uint8Array &&
+    (read.components === 3 || read.components === 4) &&
+    read.data.byteLength >= targetWidth * targetHeight * read.components
+  ) {
+    const ch = read.components as 3 | 4;
+    const expected = targetWidth * targetHeight * ch;
+    return {
+      data:
+        read.data.byteLength === expected
+          ? read.data
+          : read.data.subarray(0, expected),
+      channels: ch,
+    };
+  }
+
+  const fast = tryRestoreCanvasNative(
+    read,
+    requested,
+    targetWidth,
+    targetHeight,
+    false,
+  );
+  if (fast) {
+    return fast;
+  }
+
+  const normalized = normalizeToAlphaPreservingPixels(
+    read.data,
+    read.width,
+    read.height,
+    read.components,
+  );
   if (exactBounds) {
     return normalized;
   }

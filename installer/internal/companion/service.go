@@ -21,6 +21,7 @@ import (
 
 	"github.com/egoist/mygo"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/applog"
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 )
@@ -242,6 +243,7 @@ type Options struct {
 	Locale             string
 	LocaleFunc         func() string
 	Proxy              *Proxy
+	HTTPClient         *http.Client
 	Secrets            SecretBackend
 	Actions            DesktopActions
 	EmitStatus         func(BridgeStatus)
@@ -258,6 +260,7 @@ type HostService struct {
 	locale             string
 	localeFunc         func() string
 	proxy              *Proxy
+	httpClient         *http.Client
 	secrets            SecretBackend
 	actions            DesktopActions
 	emitStatus         func(BridgeStatus)
@@ -276,6 +279,7 @@ type HostService struct {
 	host        *psbridge.Host
 	win         *mygo.Window
 	follower    *follow.Follower
+	onPsExit    func()
 	dockEdge    string
 	collapsed   bool
 	status      BridgeStatus
@@ -350,6 +354,7 @@ func NewHostService(opts Options) (*HostService, error) {
 		locale:             locale,
 		localeFunc:         opts.LocaleFunc,
 		proxy:              opts.Proxy,
+		httpClient:         opts.HTTPClient,
 		secrets:            secrets,
 		actions:            opts.Actions,
 		emitStatus:         emitStatus,
@@ -377,6 +382,17 @@ func NewHostService(opts Options) (*HostService, error) {
 	return s, nil
 }
 
+// ConfigDir returns the companion configuration directory path.
+func (s *HostService) ConfigDir() string { return s.configDir }
+
+// DataDir returns the companion data directory path.
+func (s *HostService) DataDir() string { return s.dataDir }
+
+// HistoryDir returns the sandboxed task-history asset directory path.
+func (s *HostService) HistoryDir() string {
+	return filepath.Clean(filepath.Join(s.dataDir, "task-history-v3"))
+}
+
 // AttachWindow binds the MyGo window to native dialog actions and focus management.
 func (s *HostService) AttachWindow(win *mygo.Window) {
 	s.psMu.Lock()
@@ -401,6 +417,31 @@ func (s *HostService) AttachFollower(f *follow.Follower) {
 	s.psMu.Lock()
 	s.follower = f
 	s.psMu.Unlock()
+}
+
+// SetOnPhotoshopExit registers a callback fired when a previously connected Photoshop
+// exits and the user enabled "Close when Photoshop exits".
+func (s *HostService) SetOnPhotoshopExit(fn func()) {
+	s.psMu.Lock()
+	s.onPsExit = fn
+	s.psMu.Unlock()
+}
+
+// ExitWithPhotoshop reports whether the companion should close automatically when Photoshop exits.
+func (s *HostService) ExitWithPhotoshop() bool {
+	s.prefsMu.Lock()
+	v := s.prefs["companion.exitWithPhotoshop"]
+	s.prefsMu.Unlock()
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// SetExitWithPhotoshop persists the "Close when Photoshop exits" preference.
+func (s *HostService) SetExitWithPhotoshop(enabled bool) {
+	val := "0"
+	if enabled {
+		val = "1"
+	}
+	_ = s.PrefSet("companion.exitWithPhotoshop", val)
 }
 
 // FocusPhotoshop returns keyboard focus to Photoshop's main window when connected.
@@ -948,12 +989,16 @@ func (s *HostService) FsReadText(path string) (string, error) {
 	return string(raw), nil
 }
 
-func (s *HostService) FsReadBinary(path string) (string, error) {
+func (s *HostService) FsReadBinaryBytes(path string) ([]byte, error) {
 	abs, err := s.assertPathAllowed(path, false)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	raw, err := os.ReadFile(abs)
+	return os.ReadFile(abs)
+}
+
+func (s *HostService) FsReadBinary(path string) (string, error) {
+	raw, err := s.FsReadBinaryBytes(path)
 	if err != nil {
 		return "", err
 	}
@@ -966,6 +1011,14 @@ func (s *HostService) FsWriteText(path, content string, appendMode bool) error {
 		return err
 	}
 	return writeFileBytes(abs, []byte(content), appendMode)
+}
+
+func (s *HostService) FsWriteBinaryBytes(path string, raw []byte, appendMode bool) error {
+	abs, err := s.assertPathAllowed(path, true)
+	if err != nil {
+		return err
+	}
+	return writeFileBytes(abs, raw, appendMode)
 }
 
 func (s *HostService) FsWriteBinary(path, dataBase64 string, appendMode bool) error {
@@ -1467,10 +1520,11 @@ func (s *HostService) PsDomOp(ctx context.Context, args map[string]any) (any, er
 	return res, err
 }
 
-func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, error) {
+func (s *HostService) PsCapturePixelsRaw(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, []byte, error) {
+	t0 := time.Now()
 	host, err := s.activeHost()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if req.DocumentWidth <= 0 || req.DocumentHeight <= 0 {
 		if w, h := s.docDimensionsFromLastState(req.DocumentID); w > 0 && h > 0 {
@@ -1481,16 +1535,26 @@ func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureR
 	defer cancel()
 	got, err := host.CaptureRegion(ctx, req)
 	if err != nil {
-		return nil, err
+		applog.Warn("psbridge", "PsCapturePixels doc=%d failed in %dms: %v", req.DocumentID, time.Since(t0).Milliseconds(), err)
+		return nil, nil, err
 	}
+	applog.Info("psbridge", "PsCapturePixels doc=%d %dx%dx%d (%d bytes) in %dms", req.DocumentID, got.Width, got.Height, got.Components, len(got.Data), time.Since(t0).Milliseconds())
 	return &CapturePixelsResponse{
 		Width:        got.Width,
 		Height:       got.Height,
 		Components:   got.Components,
 		SourceBounds: got.SourceBounds,
-		DataBase64:   base64.StdEncoding.EncodeToString(got.Data),
 		HasSelection: got.HasSelection,
-	}, nil
+	}, got.Data, nil
+}
+
+func (s *HostService) PsCapturePixels(ctx context.Context, req psbridge.CaptureRegionRequest) (*CapturePixelsResponse, error) {
+	meta, raw, err := s.PsCapturePixelsRaw(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	meta.DataBase64 = base64.StdEncoding.EncodeToString(raw)
+	return meta, nil
 }
 
 func (s *HostService) PsCaptureLayerThumbnails(ctx context.Context, req psbridge.LayerThumbnailsRequest) (*psbridge.LayerThumbnailsResult, error) {
@@ -1524,6 +1588,28 @@ func (s *HostService) PsExportArtboardDataUrl(ctx context.Context, req psbridge.
 }
 
 func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequest) (any, error) {
+	var rawImg []byte
+	var err error
+	if req.ImageBase64 != "" {
+		rawImg, err = base64.StdEncoding.DecodeString(req.ImageBase64)
+		if err != nil {
+			return nil, fmt.Errorf("解码待置入图片失败：%w", err)
+		}
+	}
+	var rawMask []byte
+	if req.MaskBase64 != "" && req.MaskWidth > 0 && req.MaskHeight > 0 {
+		rawMask, err = base64.StdEncoding.DecodeString(req.MaskBase64)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return s.PsPlaceCompoundRaw(ctx, req, rawImg, rawMask)
+}
+
+// PsPlaceCompoundRaw executes one-step color-accurate Smart Object placement using
+// raw binary image & mask bytes directly (zero Base64 serialization overhead).
+func (s *HostService) PsPlaceCompoundRaw(ctx context.Context, req PlaceCompoundRequest, rawImg, rawMask []byte) (any, error) {
+	t0 := time.Now()
 	host, err := s.activeHost()
 	if err != nil {
 		return nil, err
@@ -1537,25 +1623,22 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 	}
 	defer os.RemoveAll(dir)
 
-	var rawImg []byte
-	if req.ImageBase64 != "" {
-		rawImg, err = base64.StdEncoding.DecodeString(req.ImageBase64)
-		if err != nil {
-			return nil, fmt.Errorf("解码待置入图片失败：%w", err)
+	if len(rawImg) == 0 {
+		if req.ImagePath != "" {
+			abs, perr := s.assertPathAllowed(req.ImagePath, false)
+			if perr != nil {
+				return nil, perr
+			}
+			rawImg, err = os.ReadFile(abs)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			return nil, errors.New("缺少待置入图像数据")
 		}
-	} else if req.ImagePath != "" {
-		abs, perr := s.assertPathAllowed(req.ImagePath, false)
-		if perr != nil {
-			return nil, perr
-		}
-		rawImg, err = os.ReadFile(abs)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		return nil, errors.New("缺少待置入图像数据")
 	}
 
+	tPrep := time.Now()
 	ext := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(req.Extension), "."))
 	var placePath string
 	var imgW, imgH int
@@ -1574,6 +1657,7 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 			return nil, err
 		}
 	}
+	prepMs := time.Since(tPrep).Milliseconds()
 
 	jsxArgs := map[string]any{
 		"documentId":         req.DocumentID,
@@ -1595,13 +1679,9 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 	if req.ClearSelection != nil {
 		jsxArgs["clearSelection"] = *req.ClearSelection
 	}
-	if req.MaskBase64 != "" && req.MaskWidth > 0 && req.MaskHeight > 0 {
-		maskBytes, derr := base64.StdEncoding.DecodeString(req.MaskBase64)
-		if derr != nil {
-			return nil, derr
-		}
+	if len(rawMask) > 0 && req.MaskWidth > 0 && req.MaskHeight > 0 {
 		maskPath := filepath.Join(dir, "mask.png")
-		if werr := psbridge.WriteGrayscaleMaskPNG(maskPath, maskBytes, req.MaskWidth, req.MaskHeight); werr != nil {
+		if werr := psbridge.WriteGrayscaleMaskPNG(maskPath, rawMask, req.MaskWidth, req.MaskHeight); werr != nil {
 			return nil, werr
 		}
 		jsxArgs["maskPath"] = filepath.ToSlash(maskPath)
@@ -1610,7 +1690,16 @@ func (s *HostService) PsPlaceCompound(ctx context.Context, req PlaceCompoundRequ
 			jsxArgs["maskBounds"] = *req.MaskBounds
 		}
 	}
-	return host.RawCall(ctx, "placeCompound", jsxArgs)
+	tJsx := time.Now()
+	res, err := host.RawCall(ctx, "placeCompound", jsxArgs)
+	jsxMs := time.Since(tJsx).Milliseconds()
+	totalMs := time.Since(t0).Milliseconds()
+	if err != nil {
+		applog.Warn("psbridge", "PsPlaceCompound doc=%d %dx%d raw=%dB prep=%dms jsx=%dms total=%dms err=%v", req.DocumentID, imgW, imgH, len(rawImg), prepMs, jsxMs, totalMs, err)
+	} else {
+		applog.Info("psbridge", "PsPlaceCompound doc=%d %dx%d raw=%dB prep=%dms jsx=%dms total=%dms", req.DocumentID, imgW, imgH, len(rawImg), prepMs, jsxMs, totalMs)
+	}
+	return res, err
 }
 
 func isAllowedLayerDownloadURL(rawURL string, allowedHTTPOrigins []string) bool {
@@ -1645,6 +1734,8 @@ func (s *HostService) downloadLayerBytes(ctx context.Context, rawURL string, all
 	baseClient := http.DefaultClient
 	if s.proxy != nil && s.proxy.Client() != nil {
 		baseClient = s.proxy.Client()
+	} else if s.httpClient != nil {
+		baseClient = s.httpClient
 	}
 	client := &http.Client{
 		Transport: baseClient.Transport,
@@ -1897,24 +1988,36 @@ func (s *HostService) PsPlaceLayerStack(ctx context.Context, req PlaceLayerStack
 }
 
 func (s *HostService) PsPutSelection(ctx context.Context, req PutMaskRequest) (any, error) {
-	return s.psPutMaskOp(ctx, "putSelectionFromFile", req)
+	raw, err := base64.StdEncoding.DecodeString(req.MaskBase64)
+	if err != nil {
+		return nil, err
+	}
+	return s.PsPutSelectionRaw(ctx, req, raw)
+}
+
+func (s *HostService) PsPutSelectionRaw(ctx context.Context, req PutMaskRequest, raw []byte) (any, error) {
+	return s.psPutMaskOpRaw(ctx, "putSelectionFromFile", req, raw)
 }
 
 func (s *HostService) PsPutLayerMask(ctx context.Context, req PutMaskRequest) (any, error) {
-	return s.psPutMaskOp(ctx, "putLayerMaskFromFile", req)
+	raw, err := base64.StdEncoding.DecodeString(req.MaskBase64)
+	if err != nil {
+		return nil, err
+	}
+	return s.PsPutLayerMaskRaw(ctx, req, raw)
 }
 
-func (s *HostService) psPutMaskOp(ctx context.Context, op string, req PutMaskRequest) (any, error) {
+func (s *HostService) PsPutLayerMaskRaw(ctx context.Context, req PutMaskRequest, raw []byte) (any, error) {
+	return s.psPutMaskOpRaw(ctx, "putLayerMaskFromFile", req, raw)
+}
+
+func (s *HostService) psPutMaskOpRaw(ctx context.Context, op string, req PutMaskRequest, raw []byte) (any, error) {
 	host, err := s.activeHost()
 	if err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, actionLimit)
 	defer cancel()
-	raw, err := base64.StdEncoding.DecodeString(req.MaskBase64)
-	if err != nil {
-		return nil, err
-	}
 	gray, err := psbridge.NormalizeGrayBuffer(raw, req.Width, req.Height, req.Components)
 	if err != nil {
 		return nil, err
@@ -1947,6 +2050,7 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 	if err != nil {
 		return
 	}
+	everConnected := false
 	for {
 		select {
 		case <-s.stopCh:
@@ -1993,14 +2097,27 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			}
 			continue
 		}
+		everConnected = true
+		applog.Info("psbridge", "connected to Photoshop pid=%d bridge=%s shield=%v", client.PID, client.BridgeVersion, client.SupportsActivationShield())
 		s.psMu.Lock()
 		s.host = host
 		s.psMu.Unlock()
 		if follower != nil {
 			follower.SetTarget(client.PID)
+			if client.SupportsActivationShield() {
+				_ = client.RegisterCompanion(uint32(os.Getpid()), follower.SelfThreadID(), follower.SelfHWND())
+				cRef := client
+				follower.SetActivationHooks(
+					func() { _ = cRef.ArmActivationShield() },
+					func(fgTid uint32) { _ = cRef.ReleaseActivationShield(fgTid) },
+				)
+			} else {
+				follower.SetActivationHooks(nil, nil)
+			}
 		}
 		displaced := s.watchHost(host, onOpen)
 		if follower != nil {
+			follower.SetActivationHooks(nil, nil)
 			follower.SetTarget(0)
 		}
 		s.psMu.Lock()
@@ -2009,6 +2126,7 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 		}
 		s.lastState = nil
 		s.stateSeq++
+		onExit := s.onPsExit
 		s.psMu.Unlock()
 		if displaced {
 			// Another client took over the bridge socket (e.g. another companion or live test).
@@ -2026,6 +2144,20 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			continue
 		}
 		s.publishStatus(BridgeStatus{})
+		if everConnected && s.ExitWithPhotoshop() && onExit != nil {
+			// Brief grace period in case another Photoshop instance is already open.
+			select {
+			case <-time.After(1200 * time.Millisecond):
+			case <-s.stopCh:
+				return
+			}
+			if nextClient, derr := psbridge.Discover(dir); derr == nil {
+				nextClient.Close()
+				continue
+			}
+			onExit()
+			return
+		}
 		select {
 		case <-time.After(reconnectWait):
 		case <-s.reconnectCh:

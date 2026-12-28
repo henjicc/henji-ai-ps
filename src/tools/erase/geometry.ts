@@ -218,6 +218,31 @@ export function resampleGrayscaleMask(
   if (sourceWidth === targetWidth && sourceHeight === targetHeight) {
     return source;
   }
+  const nativeUpscale = (
+    globalThis as {
+      __NATIVE__?: {
+        upscaleMask?: (
+          m: Uint8Array,
+          sw: number,
+          sh: number,
+          dw: number,
+          dh: number,
+        ) => Uint8Array | null;
+      };
+    }
+  ).__NATIVE__?.upscaleMask;
+  if (typeof nativeUpscale === "function") {
+    const fast = nativeUpscale(
+      source,
+      sourceWidth,
+      sourceHeight,
+      targetWidth,
+      targetHeight,
+    );
+    if (fast && fast.byteLength === targetWidth * targetHeight) {
+      return fast;
+    }
+  }
   const output = new Uint8Array(targetWidth * targetHeight);
   for (let y = 0; y < targetHeight; y++) {
     const srcY =

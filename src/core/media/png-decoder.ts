@@ -168,6 +168,25 @@ export function boxDownscaleRgba(
   if (srcWidth === dstWidth && srcHeight === dstHeight) {
     return new Uint8Array(src);
   }
+  const nativeDownscale = (
+    globalThis as {
+      __NATIVE__?: {
+        boxDownscaleRgba?: (
+          s: Uint8Array,
+          sw: number,
+          sh: number,
+          dw: number,
+          dh: number,
+        ) => Uint8Array | null;
+      };
+    }
+  ).__NATIVE__?.boxDownscaleRgba;
+  if (typeof nativeDownscale === "function") {
+    const fast = nativeDownscale(src, srcWidth, srcHeight, dstWidth, dstHeight);
+    if (fast && fast.byteLength === dstWidth * dstHeight * 4) {
+      return fast;
+    }
+  }
   const out = new Uint8Array(dstWidth * dstHeight * 4);
   const scaleX = srcWidth / dstWidth;
   const scaleY = srcHeight / dstHeight;
@@ -332,6 +351,43 @@ export function decodePngToRgba(
     bytes[7] !== 0x0a
   ) {
     return null;
+  }
+
+  const nativeDecodePng = (
+    globalThis as {
+      __NATIVE__?: {
+        decodePng?: (raw: Uint8Array, maxEdge?: number) => Uint8Array | null;
+      };
+    }
+  ).__NATIVE__?.decodePng;
+  if (typeof nativeDecodePng === "function") {
+    const maxEdge =
+      typeof options?.maxEdge === "number" &&
+      Number.isFinite(options.maxEdge) &&
+      options.maxEdge > 0
+        ? Math.round(options.maxEdge)
+        : 0;
+    const packed = nativeDecodePng(bytes, maxEdge);
+    if (packed && packed.byteLength > 16) {
+      const dv = new DataView(
+        packed.buffer,
+        packed.byteOffset,
+        packed.byteLength,
+      );
+      const w = dv.getUint32(0, true);
+      const h = dv.getUint32(4, true);
+      const sw = dv.getUint32(8, true);
+      const sh = dv.getUint32(12, true);
+      if (w > 0 && h > 0 && packed.byteLength === 16 + w * h * 4) {
+        return {
+          width: w,
+          height: h,
+          rgba: packed.subarray(16),
+          sourceWidth: sw || w,
+          sourceHeight: sh || h,
+        };
+      }
+    }
   }
 
   let width = 0;

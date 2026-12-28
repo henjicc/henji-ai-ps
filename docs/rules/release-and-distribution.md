@@ -35,8 +35,9 @@
 | `pnpm dev` / dev | 构建监听与调试 | 不压缩，inline sourcemap |
 | `pnpm build` / build | 一次性可调试构建 | 不压缩，inline sourcemap |
 | `pnpm ccx` / package、`pnpm zip` / zip | 发布打包 | terser 压缩，无 sourcemap |
-| `MODE=package pnpm companion:build` | 悬浮窗前端构建 | 输出 `installer/build/companion-web`，无 sourcemap |
-| `installer` Release 构建 | Windows x64 悬浮窗离线安装器 | 先按 `bridge_manifest.json` 下载并校验 `HenjiBridge.8li`，编译 `henji-companion.exe`（`-tags embed_companion_ui`），再以 `-tags "embed_companion,embed_bridge" -ldflags="-s -w -H=windowsgui"` 嵌入悬浮窗、桥接载荷与多尺寸 PE 图标 |
+| `MODE=package pnpm companion:build` | 悬浮窗无头 TS 宿主构建 | 输出 `installer/build/companion-headless/host-bundle.js` 与 `installer/cmd/companion/payload/host-bundle.js.gz`，无 sourcemap |
+| `pnpm qjs:build` | QuickJS-NG 原生 DLL 构建 | 使用 MSVC（`/O1 /GL /LTCG /MT`）输出零 CRT 依赖的 `installer/build/qjs/henji_qjs.dll` 与 `installer/cmd/companion/payload/henji_qjs.dll.gz` |
+| `installer` Release 构建 | Windows x64 悬浮窗离线安装器 | 在 `windows-latest` 构建无头 TS 宿主与 `henji_qjs.dll`，按 `bridge_manifest.json` 下载并校验 `HenjiBridge.8li`，以 `-tags "mygo_nowebview,embed_companion_ui"` 编译零 WebView2 依赖的 `henji-companion.exe`，再以 `-tags "mygo_nowebview,embed_companion,embed_bridge" -ldflags="-s -w -H=windowsgui"` 嵌入悬浮窗、桥接载荷与多尺寸 PE 图标 |
 
 - 不手改 `dist`，不把调试产物当作发布包；打包检查按 [`testing.md`](testing.md) 协调共享 `dist` 目录，结束后恢复可调试产物。
 - 混淆、UXP Hybrid C++ 均不在实施范围；独立桥接插件（`henji-ps-bridge`）在单独公开 MPL-2.0 仓库本机编译发布，不将 Adobe SDK 引入主仓或公开 CI，发版流水线仅按 `bridge_manifest.json` 下载并强校验 SHA-256 后嵌入安装器；压缩不作为秘密保护机制，密钥仍遵守 [`security.md`](security.md)。

@@ -159,6 +159,7 @@ export interface DesktopExportDataUrlResponse {
 export interface DesktopPlaceCompoundRequest {
   documentId: number;
   imageBase64?: string;
+  imageBytes?: Uint8Array;
   imagePath?: string;
   extension?: string;
   bounds: [number, number, number, number];
@@ -169,6 +170,7 @@ export interface DesktopPlaceCompoundRequest {
   maskMode?: "auto" | "selection" | "hidden" | "none";
   feather?: number;
   maskBase64?: string;
+  maskBytes?: Uint8Array;
   maskWidth?: number;
   maskHeight?: number;
   maskBounds?: [number, number, number, number];

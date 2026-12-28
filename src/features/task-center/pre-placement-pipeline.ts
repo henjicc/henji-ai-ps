@@ -1028,6 +1028,143 @@ export async function runPrePlacementPipeline(
     return fallback("clipped-out-of-bounds-selection");
   }
 
+  // Native multi-core Go CV acceleration fast path (companion QuickJS-NG host):
+  // executes decode, render, global Harris/BRIEF/RANSAC + gradient refinement,
+  // 4x4 Bezier local deformation, diffeomorphic optical flow, OKLab photometric
+  // Curves + Channel Mixer, bilateral spatial harmonization, and Catmull-Rom
+  // PNG baking in compiled Go (~1s vs >60s interpreted QuickJS).
+  const nativePrePlace = (
+    globalThis as {
+      __HENJI_NATIVE_PREPLACE__?: (
+        metaJson: string,
+        rawBytes: Uint8Array,
+        refData: Uint8Array,
+        refValidMask?: Uint8Array | null,
+      ) => Promise<{
+        planJson: string;
+        overrideBytes: Uint8Array | null;
+        autoMaskBytes?: Uint8Array | null;
+      } | null>;
+    }
+  ).__HENJI_NATIVE_PREPLACE__;
+  if (typeof nativePrePlace === "function") {
+    checkCancelled();
+    try {
+      const metaJson = JSON.stringify({
+        media,
+        documentMode,
+        documentBounds,
+        targetRegion,
+        refWidth: registrationReference.width,
+        refHeight: registrationReference.height,
+        refComponents: registrationReference.components,
+        autoAlignmentEnabled,
+        colorCorrectionEnabled,
+        automaticMaskEnabled,
+        featherRadius,
+        registrationProfile,
+      });
+      const nativeRes = await nativePrePlace(
+        metaJson,
+        imageBytes,
+        registrationReference.data,
+        registrationReference.validMask ?? null,
+      );
+      checkCancelled();
+      if (nativeRes?.planJson) {
+        const parsed = JSON.parse(nativeRes.planJson) as PrePlacementPlan;
+        if (parsed.mode === "ps_fallback") {
+          parsed.timing = {
+            ...emptyTiming(),
+            ...parsed.timing,
+            precomputeTotalMs: Date.now() - totalStart,
+          };
+          return parsed;
+        }
+        if (parsed.mode === "in_memory") {
+          if (
+            parsed.opticalFlowField &&
+            !(parsed.opticalFlowField.displacements instanceof Float32Array)
+          ) {
+            parsed.opticalFlowField.displacements = new Float32Array(
+              parsed.opticalFlowField.displacements ?? [],
+            );
+          }
+          if (parsed.spatialField) {
+            if (!(parsed.spatialField.deltas instanceof Float32Array)) {
+              parsed.spatialField.deltas = new Float32Array(
+                parsed.spatialField.deltas ?? [],
+              );
+            }
+            if (
+              parsed.spatialField.cellLuma &&
+              !(parsed.spatialField.cellLuma instanceof Float32Array)
+            ) {
+              parsed.spatialField.cellLuma = new Float32Array(
+                parsed.spatialField.cellLuma,
+              );
+            }
+          }
+          if (parsed.selectiveComposite?.mask) {
+            if (
+              nativeRes.autoMaskBytes &&
+              nativeRes.autoMaskBytes.byteLength ===
+                parsed.selectiveComposite.mask.width *
+                  parsed.selectiveComposite.mask.height
+            ) {
+              parsed.selectiveComposite.mask.data = nativeRes.autoMaskBytes;
+            } else {
+              parsed.selectiveComposite = {
+                applied: false,
+                mask: null,
+                reason:
+                  parsed.selectiveComposite.reason ??
+                  "final mask is unavailable",
+                captureStable: true,
+              };
+            }
+          }
+          if (nativeRes.overrideBytes && nativeRes.overrideBytes.byteLength > 0) {
+            parsed.overrideBytes = nativeRes.overrideBytes;
+            parsed.overrideExtension = parsed.overrideExtension || "png";
+          }
+          parsed.timing = {
+            ...emptyTiming(),
+            ...parsed.timing,
+            precomputeTotalMs: Date.now() - totalStart,
+          };
+          if (parsed.registrationResult) {
+            logInMemoryGlobalRegistration(parsed.registrationResult);
+            const diag = parsed.registrationResult.diagnostics;
+            if (diag && !diag.forced) {
+              recordDiagnostic("align", "local_warp", {
+                mode: "in_memory",
+                applied: diag.localDeformationApplied ?? false,
+                anchors: diag.localDeformationAcceptedPoints,
+                scale: diag.localDeformationAppliedScale,
+                gain: rounded(diag.localDeformationActualScoreGain, 5),
+                maxDisp: rounded(diag.localDeformationMaxDocumentDisplacement, 3),
+                reason: diag.localDeformationReason,
+              });
+              if (diag.baselineRollbackApplied) {
+                recordDiagnostic("align", "baseline_rollback", {
+                  mode: "in_memory",
+                  reason: diag.reason,
+                });
+              }
+            }
+          }
+          return parsed;
+        }
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === "Cancelled") {
+        throw err;
+      }
+      // Fall back transparently to the pure-TS pipeline below on native bridge errors.
+    }
+  }
+
   checkCancelled();
   const decodeStart = Date.now();
   const decodeMaxEdge = Math.max(

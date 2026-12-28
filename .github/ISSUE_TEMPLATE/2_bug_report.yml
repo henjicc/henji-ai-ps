@@ -1,0 +1,72 @@
+name: 🐛 问题反馈 / Bug Report
+description: "🛠️ 遇到异常、闪退或兼容问题？请在这里告诉我们！ / Found a bug, crash, or compatibility issue?"
+title: "[🐛问题 / Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: expectation
+    attributes:
+      label: "✨ 你期望发生什么 / Expected Behavior"
+      description: |-
+        请简要说明正常情况下应该发生什么。<br>
+        Briefly describe what you expected to happen.
+    validations:
+      required: false
+
+  - type: textarea
+    id: describe-the-bug
+    attributes:
+      label: "❓ 实际发生了什么 / What Actually Happened"
+      description: |-
+        请描述遇到的异常现象、错误提示或截图。<br>
+        Describe what went wrong, including any error messages or screenshots.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction-method
+    attributes:
+      label: "📝 复现步骤 / Steps to Reproduce"
+      description: |-
+        请按顺序列出复现步骤，方便我们快速定位。<br>
+        List the steps to reproduce the issue.
+      placeholder: |-
+        例如：
+        1. 打开文档并创建选区
+        2. 选择模型 / 工具并点击生成
+        3. 出现报错或画面异常
+
+        For example:
+        1. Open a document and make a selection
+        2. Pick a model/tool and run
+        3. Error or unexpected result appears
+    validations:
+      required: false
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: "📌 环境信息与日志 / Environment & Logs"
+      description: |-
+        请提供系统版本、Photoshop 版本、插件版本及使用渠道（云端服务商或本地 ComfyUI）。<br>
+        如遇闪退或异常，可附上 `%APPDATA%\HenjiAI\companion\logs\` 下的 `companion.log` / `crash.log` 相关片段（**请先删除个人路径与 API Key 等敏感信息**）。<br><br>
+        Please include your OS, Photoshop version, plugin version, and backend (cloud provider or local ComfyUI). For crashes or errors, excerpts from `%APPDATA%\HenjiAI\companion\logs\companion.log` or `crash.log` (with personal paths/keys removed) are very helpful.
+      placeholder: |-
+        系统：Windows 11 x64
+        Photoshop：2025 (26.x) / 官方版或便携版
+        插件版本：v0.3.0
+        使用渠道：云端服务商 / 本地 ComfyUI
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: latest-version
+    attributes:
+      label: "✅ 提交前确认 / Final Checklist"
+      options:
+        - label: "⚡ 我已确认使用的是最新版本。<br>I've confirmed I'm using the latest version."
+          required: true
+        - label: "📋 我已查看 FAQ 与现有 Issues，确认这不是重复问题。<br>I've checked the FAQ and existing issues to make sure this isn't a duplicate."
+          required: true
+        - label: "🔒 我已确认日志与截图中不包含 API Key 或其他隐私信息。<br>I've confirmed no API keys or private information are included."
+          required: true

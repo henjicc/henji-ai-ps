@@ -111,6 +111,38 @@ type Proxy struct {
 	thumbSem        chan struct{}
 }
 
+// NewSharedHTTPClient returns a tuned HTTP/2 client honoring system proxy env vars.
+func NewSharedHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          64,
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ExpectContinueTimeout: 2 * time.Second,
+		},
+	}
+}
+
+// ClassifyNetErrorCode maps Go network/DNS/TLS errors onto Fetch-compatible error codes
+// consumed by `@henjicc/ai-sdk` endpoint warmup/failover and ComfyUI error handling.
+func ClassifyNetErrorCode(err error) string {
+	return classifyProxyErrorCode(err)
+}
+
+// SniffImageContentType detects image MIME type from file header bytes (including SVG).
+func SniffImageContentType(raw []byte) string {
+	return sniffImageContentType(raw)
+}
+
+// IsSafeSingleFileName reports whether name is a single flat safe file name without path separators.
+func IsSafeSingleFileName(name string) bool {
+	return isSafeSingleFileName(name)
+}
+
 // NewProxy starts an ephemeral loopback HTTP+WS proxy on 127.0.0.1:0.
 func NewProxy() (*Proxy, error) {
 	var raw [32]byte
@@ -127,18 +159,7 @@ func NewProxy() (*Proxy, error) {
 		extraOrigins: map[string]bool{},
 		thumbCache:   map[string]*cachedThumb{},
 		thumbSem:     make(chan struct{}, 4),
-		client: &http.Client{
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-				ForceAttemptHTTP2:     true,
-				MaxIdleConns:          64,
-				MaxIdleConnsPerHost:   16,
-				IdleConnTimeout:       90 * time.Second,
-				TLSHandshakeTimeout:   15 * time.Second,
-				ExpectContinueTimeout: 2 * time.Second,
-			},
-		},
+		client:       NewSharedHTTPClient(),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/proxy", p.handleHTTP)

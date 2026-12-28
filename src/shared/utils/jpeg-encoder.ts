@@ -520,6 +520,27 @@ export function encodeJpeg(
     );
   }
 
+  const nativeEncodeJpeg = (
+    globalThis as {
+      __NATIVE__?: {
+        encodeJpeg?: (
+          pix: Uint8Array,
+          w: number,
+          h: number,
+          ch: number,
+          q: number,
+        ) => Uint8Array | null;
+      };
+    }
+  ).__NATIVE__?.encodeJpeg;
+  if (typeof nativeEncodeJpeg === "function") {
+    const q = Math.max(1, Math.min(100, Math.round(quality)));
+    const fast = nativeEncodeJpeg(pixels, width, height, channels, q);
+    if (fast && fast.byteLength > 0) {
+      return fast;
+    }
+  }
+
   const quant = getQuantTables(quality);
   const writer = new JpegByteWriter(Math.max(4096, Math.ceil((width * height) / 2)));
 

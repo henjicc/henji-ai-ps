@@ -1,5 +1,6 @@
 import type { RegistrationFrame } from "./types";
 import {
+  buildValidMaskSamplingGeometry,
   prepareSmoothedFrame,
   type PhotometricModel,
   type PreparedSmoothedFramePair,
@@ -32,6 +33,13 @@ export interface SpatialColorField {
   validationSamples: number;
 }
 
+export interface SpatialColorFieldOptions {
+  /** `"outpaint"` anchors strictly on `validMask` + its interior seam boundary
+   * and applies stronger screened damping in unanchored expansion zones so deltas
+   * match the seam locally and decay smoothly to 0 outward without extrapolation drift. */
+  mode?: "default" | "outpaint";
+}
+
 interface SpatialSample {
   x: number;
   y: number;
@@ -49,10 +57,13 @@ interface SpatialSample {
 const MAX_SPATIAL_SAMPLES = 12_000;
 const MIN_SPATIAL_VALIDATION_SAMPLES = 96;
 const MAX_SPATIAL_DELTA = 22;
+const MAX_OUTPAINT_SPATIAL_DELTA = 18;
 const MAX_PRECOMP_STEP = 24;
 const MIN_PEAK_DELTA = 1.5;
 const MIN_ANCHORED_FRACTION = 0.25;
 const MIN_ANCHORED_SIDES = 2;
+const OUTPAINT_MIN_SEAM_ANCHOR_FRACTION = 0.35;
+const OUTPAINT_UNANCHORED_LAMBDA_ZERO = 0.18;
 const SPATIAL_BILATERAL_LUMA_SIGMA = 45;
 export const SPATIAL_BILATERAL_INV_SIGMA_SQ =
   1 / (SPATIAL_BILATERAL_LUMA_SIGMA * SPATIAL_BILATERAL_LUMA_SIGMA);
@@ -426,6 +437,7 @@ export function fitSpatialColorField(
   moving: RegistrationFrame,
   globalModel: PhotometricModel | null,
   prepared?: PreparedSmoothedFramePair,
+  options?: SpatialColorFieldOptions,
 ): SpatialColorField | null {
   if (
     reference.width !== moving.width ||
@@ -436,6 +448,8 @@ export function fitSpatialColorField(
     return null;
   }
   const { width, height } = reference;
+  const outpaintMode = options?.mode === "outpaint";
+  const maxDelta = outpaintMode ? MAX_OUTPAINT_SPATIAL_DELTA : MAX_SPATIAL_DELTA;
   const refPrepared =
     prepared?.refPrepared &&
     prepared.refPrepared.width === width &&
@@ -452,10 +466,23 @@ export function fitSpatialColorField(
     ? compilePhotometricTransform(globalModel)
     : null;
 
-  const step = Math.max(
-    2,
-    Math.ceil(Math.sqrt((width * height) / MAX_SPATIAL_SAMPLES)),
-  );
+  const samplingGeom =
+    outpaintMode && refPrepared.validMask
+      ? buildValidMaskSamplingGeometry(
+          refPrepared.validMask,
+          width,
+          height,
+          MAX_SPATIAL_SAMPLES,
+        )
+      : {
+          step: Math.max(
+            2,
+            Math.ceil(Math.sqrt((width * height) / MAX_SPATIAL_SAMPLES)),
+          ),
+          seamDistMap: null,
+          invSeamSpan: 0,
+        };
+  const { step, seamDistMap, invSeamSpan } = samplingGeom;
   const samples: SpatialSample[] = [];
   const start = Math.max(1, Math.floor(step / 2));
   for (let y = start; y < height - 1; y += step) {
@@ -493,7 +520,9 @@ export function fitSpatialColorField(
       const flatWeight = 1 / (1 + (grad / 24) * (grad / 24));
       const nx = (x + 0.5) / width;
       const ny = (y + 0.5) / height;
-      const normEdgeDist = Math.min(nx, 1 - nx, ny, 1 - ny);
+      const normEdgeDist = seamDistMap
+        ? Math.min(1, seamDistMap[idx] * invSeamSpan)
+        : Math.min(nx, 1 - nx, ny, 1 - ny);
       const gridX = Math.floor(x / step);
       const gridY = Math.floor(y / step);
       const hash = (gridX * 73856093) ^ (gridY * 19349663);
@@ -507,7 +536,7 @@ export function fitSpatialColorField(
         refLuma,
         delta: [r0 - gOut[0], r1 - gOut[1], r2 - gOut[2]],
         flatWeight,
-        isSeam: normEdgeDist < 0.2,
+        isSeam: seamDistMap ? normEdgeDist < 0.22 : normEdgeDist < 0.2,
         validation: (hash & 3) === 0,
         excluded: false,
       });
@@ -577,6 +606,55 @@ export function fitSpatialColorField(
   let anchoredCells = 0;
   let anchoredLumaSum = 0;
 
+  // Identify validMask coverage per coarse grid cell in outpaint mode so seam
+  // cells (touching expansion zones) receive high anchor weight and outer expansion
+  // cells receive screened decay back toward 0.
+  let validCellFlags: Uint8Array | null = null;
+  let seamCellFlags: Uint8Array | null = null;
+  let validCellCount = cellCount;
+  let totalSeamBoundaryCells = 0;
+  if (outpaintMode && refPrepared.validMask) {
+    validCellFlags = new Uint8Array(cellCount);
+    const cellValidPx = new Int32Array(cellCount);
+    const cellTotalPx = new Int32Array(cellCount);
+    const vMask = refPrepared.validMask;
+    const scanStep = Math.max(1, Math.min(4, step));
+    for (let y = 0; y < height; y += scanStep) {
+      const cy = Math.min(gridHeight - 1, Math.floor(((y + 0.5) / height) * gridHeight));
+      const rowOff = y * width;
+      const cellRow = cy * gridWidth;
+      for (let x = 0; x < width; x += scanStep) {
+        const cx = Math.min(gridWidth - 1, Math.floor(((x + 0.5) / width) * gridWidth));
+        const cIdx = cellRow + cx;
+        cellTotalPx[cIdx]++;
+        if (vMask[rowOff + x]) cellValidPx[cIdx]++;
+      }
+    }
+    validCellCount = 0;
+    for (let i = 0; i < cellCount; i++) {
+      if (cellTotalPx[i] > 0 && cellValidPx[i] / cellTotalPx[i] >= 0.2) {
+        validCellFlags[i] = 1;
+        validCellCount++;
+      }
+    }
+    seamCellFlags = new Uint8Array(cellCount);
+    for (let cy = 0; cy < gridHeight; cy++) {
+      for (let cx = 0; cx < gridWidth; cx++) {
+        const idx = cy * gridWidth + cx;
+        if (!validCellFlags[idx]) continue;
+        const touchesExpanded =
+          (cx > 0 && !validCellFlags[idx - 1]) ||
+          (cx + 1 < gridWidth && !validCellFlags[idx + 1]) ||
+          (cy > 0 && !validCellFlags[idx - gridWidth]) ||
+          (cy + 1 < gridHeight && !validCellFlags[idx + gridWidth]);
+        if (touchesExpanded) {
+          seamCellFlags[idx] = 1;
+          totalSeamBoundaryCells++;
+        }
+      }
+    }
+  }
+
   for (let cy = 0; cy < gridHeight; cy++) {
     for (let cx = 0; cx < gridWidth; cx++) {
       const idx = cy * gridWidth + cx;
@@ -584,9 +662,16 @@ export function fitSpatialColorField(
       const len = cellCounts[idx];
       if (len < 3) continue;
       anchoredCells++;
-      const isBorderRing =
-        cx < 2 || cx >= gridWidth - 2 || cy < 2 || cy >= gridHeight - 2;
-      const borderScale = isBorderRing ? 2.0 : 1.0;
+      let borderScale = 1.0;
+      if (outpaintMode && seamCellFlags) {
+        if (seamCellFlags[idx]) {
+          borderScale = 2.5;
+        }
+      } else {
+        const isBorderRing =
+          cx < 2 || cx >= gridWidth - 2 || cy < 2 || cy >= gridHeight - 2;
+        if (isBorderRing) borderScale = 2.0;
+      }
       const densityScale = Math.min(1, len / 8);
       cellWeight[idx] = borderScale * densityScale;
 
@@ -755,34 +840,54 @@ export function fitSpatialColorField(
     }
   }
 
-  const anchoredFraction = anchoredCells / cellCount;
-  const sideRatio = (
-    coords: Array<[number, number]>,
-  ): number => {
-    let hit = 0;
-    for (const [x, y] of coords) {
-      if (cellWeight[y * gridWidth + x] > 0) hit++;
+  const anchoredFraction =
+    outpaintMode && validCellFlags
+      ? anchoredCells / Math.max(1, validCellCount)
+      : anchoredCells / cellCount;
+  let anchoredSides = 0;
+  let outpaintSeamAnchored = true;
+  if (outpaintMode && seamCellFlags && totalSeamBoundaryCells > 0) {
+    let anchoredSeamCells = 0;
+    for (let i = 0; i < cellCount; i++) {
+      if (seamCellFlags[i] && cellWeight[i] > 0) {
+        anchoredSeamCells++;
+      }
     }
-    return coords.length ? hit / coords.length : 0;
-  };
-  const topCoords: Array<[number, number]> = [];
-  const bottomCoords: Array<[number, number]> = [];
-  const leftCoords: Array<[number, number]> = [];
-  const rightCoords: Array<[number, number]> = [];
-  for (let x = 0; x < gridWidth; x++) {
-    topCoords.push([x, 0], [x, Math.min(1, gridHeight - 1)]);
-    bottomCoords.push([x, gridHeight - 1], [x, Math.max(0, gridHeight - 2)]);
+    const seamFrac = anchoredSeamCells / totalSeamBoundaryCells;
+    outpaintSeamAnchored =
+      anchoredSeamCells >= 2 && seamFrac >= OUTPAINT_MIN_SEAM_ANCHOR_FRACTION;
+    anchoredSides = outpaintSeamAnchored ? Math.min(4, anchoredSeamCells) : 0;
+  } else {
+    const sideRatio = (
+      coords: Array<[number, number]>,
+    ): number => {
+      let hit = 0;
+      for (const [x, y] of coords) {
+        if (cellWeight[y * gridWidth + x] > 0) hit++;
+      }
+      return coords.length ? hit / coords.length : 0;
+    };
+    const topCoords: Array<[number, number]> = [];
+    const bottomCoords: Array<[number, number]> = [];
+    const leftCoords: Array<[number, number]> = [];
+    const rightCoords: Array<[number, number]> = [];
+    for (let x = 0; x < gridWidth; x++) {
+      topCoords.push([x, 0], [x, Math.min(1, gridHeight - 1)]);
+      bottomCoords.push([x, gridHeight - 1], [x, Math.max(0, gridHeight - 2)]);
+    }
+    for (let y = 0; y < gridHeight; y++) {
+      leftCoords.push([0, y], [Math.min(1, gridWidth - 1), y]);
+      rightCoords.push([gridWidth - 1, y], [Math.max(0, gridWidth - 2), y]);
+    }
+    anchoredSides = [topCoords, bottomCoords, leftCoords, rightCoords].filter(
+      (side) => sideRatio(side) >= 0.25,
+    ).length;
   }
-  for (let y = 0; y < gridHeight; y++) {
-    leftCoords.push([0, y], [Math.min(1, gridWidth - 1), y]);
-    rightCoords.push([gridWidth - 1, y], [Math.max(0, gridWidth - 2), y]);
-  }
-  const anchoredSides = [topCoords, bottomCoords, leftCoords, rightCoords].filter(
-    (side) => sideRatio(side) >= 0.25,
-  ).length;
 
   // Solve bilateral-weighted screened harmonic PDE:
-  // min sum W_p (S_p - T_p)^2 + lap sum w_pq (S_p - S_q)^2 + zero sum S_p^2
+  // min sum W_p (S_p - T_p)^2 + lap sum w_pq (S_p - S_q)^2 + zero_p sum S_p^2
+  // In outpaint mode, unanchored expansion cells use higher screening damping so
+  // seam deltas decay smoothly and monotonically toward 0 outward (no overshoot).
   const deltas = new Float32Array(target);
   const lambdaLap = 1.8;
   const lambdaZero = 0.025;
@@ -829,25 +934,29 @@ export function fitSpatialColorField(
           sum2 += deltas[n + 2] * ew;
           neighborWeightSum += ew;
         }
-        const denom = w + lambdaLap * neighborWeightSum + lambdaZero;
+        const cellZero =
+          outpaintMode && validCellFlags && !validCellFlags[idx]
+            ? OUTPAINT_UNANCHORED_LAMBDA_ZERO
+            : lambdaZero;
+        const denom = w + lambdaLap * neighborWeightSum + cellZero;
         const o = idx * 3;
         const gs0 = (w * target[o] + lambdaLap * sum0) / denom;
         const gs1 = (w * target[o + 1] + lambdaLap * sum1) / denom;
         const gs2 = (w * target[o + 2] + lambdaLap * sum2) / denom;
         deltas[o] = clamp(
           deltas[o] + omega * (gs0 - deltas[o]),
-          -MAX_SPATIAL_DELTA,
-          MAX_SPATIAL_DELTA,
+          -maxDelta,
+          maxDelta,
         );
         deltas[o + 1] = clamp(
           deltas[o + 1] + omega * (gs1 - deltas[o + 1]),
-          -MAX_SPATIAL_DELTA,
-          MAX_SPATIAL_DELTA,
+          -maxDelta,
+          maxDelta,
         );
         deltas[o + 2] = clamp(
           deltas[o + 2] + omega * (gs2 - deltas[o + 2]),
-          -MAX_SPATIAL_DELTA,
-          MAX_SPATIAL_DELTA,
+          -maxDelta,
+          maxDelta,
         );
       }
     }
@@ -986,7 +1095,13 @@ export function fitSpatialColorField(
         baselineShadowChromaBias + MAX_SHADOW_CHROMA_BIAS_REGRESSION);
 
   let rejectionReason: string | undefined;
-  if (anchoredFraction < MIN_ANCHORED_FRACTION || anchoredSides < MIN_ANCHORED_SIDES) {
+  const insufficientAnchors = outpaintMode
+    ? anchoredFraction < MIN_ANCHORED_FRACTION || !outpaintSeamAnchored
+    : anchoredFraction < MIN_ANCHORED_FRACTION ||
+      anchoredSides < MIN_ANCHORED_SIDES;
+  const seamGainThresh = outpaintMode ? 0.45 : 0.55;
+  const seamRelThresh = outpaintMode ? 0.08 : 0.1;
+  if (insufficientAnchors) {
     rejectionReason = "insufficient spatial anchors";
   } else if (valCount < MIN_SPATIAL_VALIDATION_SAMPLES) {
     rejectionReason = "insufficient validation samples";
@@ -998,7 +1113,7 @@ export function fitSpatialColorField(
     rejectionReason = "spatial field did not improve validation error";
   } else if (
     !(overallGain >= 0.35 && overallRel >= 0.06) &&
-    !(seamCount >= 16 && seamGain >= 0.55 && seamRel >= 0.1)
+    !(seamCount >= 16 && seamGain >= seamGainThresh && seamRel >= seamRelThresh)
   ) {
     rejectionReason = "spatial improvement is too small";
   }

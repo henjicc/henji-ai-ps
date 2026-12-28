@@ -16,12 +16,12 @@
 固定调用链（自上而下，禁止反向依赖）：
 
 ```
-WebView React 界面 (src/webview/)
-  → 类型化消息桥 (src/webview-bridge/client.ts ↔ host.ts)
+MyGo 原生 GPU 界面 (installer/internal/nativeui/) 或 UXP WebView 界面 (src/webview/)
+  → 类型化消息桥 (protocol.ts: Go jsruntime ↔ headless-entry / client.ts ↔ host.ts)
     → feature use-case (features/*/use-cases, core/use-cases)
       → photoshop command/query (photoshop/commands, photoshop/queries)
          或 SDK 宿主桥接 (infrastructure/ai-sdk)
-        → UXP / Photoshop API（UXP 版）或 Desktop Companion 适配层（src/companion/ → Go HostService → HenjiBridge Unix Socket）
+        → Desktop Companion 适配层（src/companion/ → Go HostService / net/http → HenjiBridge 命名管道）或 UXP API
 ```
 
 - `src/webview/` 运行在独立 WebView2/WKWebView 沙箱内，**禁止**直接导入 `photoshop`、`uxp`、`src/photoshop/*`、`src/store/*`、`src/infrastructure/*`（由 `vite.webview.config.ts` 的 `guard-no-host-runtime-in-webview` 插件在构建期强制拦截）。
@@ -29,7 +29,7 @@ WebView React 界面 (src/webview/)
 
 ## 目录职责（相对 `src/`）
 
-- `companion/`：外部悬浮窗版桌面适配层（`bootstrap.ts`、`host-entry.ts`、`ps-shim.ts`、`uxp-shim.ts`、`net-proxy.ts`），在宿主页挂载 `globalThis.__HENJI_DESKTOP_HOST__` 使 `globals.ts` 与全部业务/Photoshop 代码无感复用于独立 MyGo 窗口。
+- `companion/`：外部悬浮窗版无头桌面适配层（`headless-polyfills.ts`、`headless-preload.ts`、`headless-entry.ts`、`ps-shim.ts`、`uxp-shim.ts`、`net-proxy.ts`），在进程内 QuickJS-NG 运行时挂载 `globalThis.__HENJI_DESKTOP_HOST__` 并直连 Go 原生 `fetch`/SSE、`WebSocket`、图像编解码、凭据与 `HenjiBridge.8li`，使全部核心业务与 Photoshop 逻辑零重写复用。
 
 - `webview/`：WebView 面板根入口、Photoshop 4 主题样式（`styles/ps-theme.css`）、通用控件（`components/ui.tsx`）及各面板视图（`panels/`）。
 - `webview-bridge/`：宿主与 WebView 之间的类型化协议（`protocol.ts`）、WebView 客户端桥（`client.ts`）及 UXP 宿主桥接（`host.ts`）。各领域的 RPC 处理函数在 `host/rpc/`，由 `host/rpc/index.ts` 汇总；新增方法加到对应领域文件，不写回 `host.ts`。

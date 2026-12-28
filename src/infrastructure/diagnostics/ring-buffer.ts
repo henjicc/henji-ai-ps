@@ -202,6 +202,15 @@ export function recordDiagnostic(
     if (storedCount < DIAGNOSTIC_RING_CAPACITY) {
       storedCount += 1;
     }
+    const nativeBridge = (
+      globalThis as unknown as {
+        __NATIVE__?: { log?: (level: string, msg: string) => void };
+      }
+    ).__NATIVE__;
+    if (typeof nativeBridge?.log === "function") {
+      const detailStr = entry.detail ? ` ${JSON.stringify(entry.detail)}` : "";
+      nativeBridge.log("INFO", `[DIAG][${entry.cat}] ${entry.event}${detailStr}`);
+    }
   } catch {
     // Diagnostic telemetry must never disrupt runtime execution.
   }

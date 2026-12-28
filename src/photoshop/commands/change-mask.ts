@@ -7,6 +7,31 @@ function upscaleMask(
   targetWidth: number,
   targetHeight: number,
 ): Uint8Array {
+  const nativeUpscale = (
+    globalThis as {
+      __NATIVE__?: {
+        upscaleMask?: (
+          m: Uint8Array,
+          sw: number,
+          sh: number,
+          dw: number,
+          dh: number,
+        ) => Uint8Array | null;
+      };
+    }
+  ).__NATIVE__?.upscaleMask;
+  if (typeof nativeUpscale === "function") {
+    const fast = nativeUpscale(
+      source.data,
+      source.width,
+      source.height,
+      targetWidth,
+      targetHeight,
+    );
+    if (fast && fast.byteLength === targetWidth * targetHeight) {
+      return fast;
+    }
+  }
   const output = new Uint8Array(targetWidth * targetHeight);
   for (let y = 0; y < targetHeight; y++) {
     const sourceY =
