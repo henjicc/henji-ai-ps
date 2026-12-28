@@ -296,7 +296,7 @@ async function fetchSameOriginManifest(signal?: AbortSignal): Promise<LatestPlug
   signal?.addEventListener("abort", onParentAbort, { once: true });
 
   try {
-    const res = await fetch(`./update.json?t=${Math.floor(Date.now() / 60_000)}`, {
+    const res = await fetch(`/t/henji-ai-ps/update.json?t=${Math.floor(Date.now() / 60_000)}`, {
       headers: { Accept: "application/json" },
       signal: controller.signal,
     });

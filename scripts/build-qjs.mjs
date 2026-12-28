@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Build henji_qjs.dll (QuickJS-NG C bridge) with MSVC /O1 /GL /LTCG /MT so the
+// Build henji_qjs.dll (QuickJS-NG C bridge) with MSVC /O2 /GL /LTCG /MT so the
 // resulting DLL depends ONLY on KERNEL32.dll and runs under CGO_ENABLED=0 via syscall.
 // Outputs:
 //   - installer/build/qjs/henji_qjs.dll

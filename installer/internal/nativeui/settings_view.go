@@ -1942,8 +1942,8 @@ func renderGeneralTabBody(a *AppState, sc *SettingsController, snap *HostSnapsho
 					ui.Text(a.T("update_status_available", "version", snap.UpdateState.LatestVersion)).
 						Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(p.Accent))
 					if notes := strings.TrimSpace(snap.UpdateState.Notes); notes != "" {
-						if len(notes) > 300 {
-							notes = notes[:300] + "…"
+						if runes := []rune(notes); len(runes) > 180 {
+							notes = string(runes[:180]) + "…"
 						}
 						ui.Text(notes).Style(s.FontSize(11), s.TextColor(p.TextMuted))
 					}

@@ -245,8 +245,8 @@ func ScrubMessage(input string) string {
 	s = reLongBase64.ReplaceAllStringFunc(s, func(m string) string {
 		return fmt.Sprintf("[BASE64:%d]", len(m))
 	})
-	if len(s) > maxLineLength {
-		s = s[:maxLineLength-3] + "..."
+	if runes := []rune(s); len(runes) > maxLineLength {
+		s = string(runes[:maxLineLength-3]) + "..."
 	}
 	return s
 }

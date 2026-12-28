@@ -183,15 +183,17 @@ func main() {
 				}
 				appState.ToggleCollapse()
 			}
-			hostSvc.SetOnPhotoshopExit(func() {
+			closeGracefully := func() {
 				shutdown()
 				appState.PostUI(func() {
 					if win != nil && !win.IsDestroyed() {
 						win.Close()
 					}
 				})
-			})
+			}
+			hostSvc.SetOnPhotoshopExit(closeGracefully)
 			watchInstanceWake(present)
+			watchInstanceClose(closeGracefully)
 
 			win.OnClosed(func() {
 				shutdown()

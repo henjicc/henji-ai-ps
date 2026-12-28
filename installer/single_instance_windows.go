@@ -15,6 +15,7 @@ const (
 	appSingleInstanceMutexName       = "Local\\HenjiAIPhotoshopInstallerMutex"
 	setupSingleInstanceMutexName     = "Local\\HenjiAIPhotoshopSetupMutex"
 	companionSingleInstanceMutexName = "Local\\HenjiAIPhotoshopCompanion"
+	companionCloseEventName          = "Local\\HenjiAIPhotoshopCompanionClose"
 	companionWindowTitle             = "痕迹 AI"
 )
 
@@ -105,10 +106,24 @@ func RequestRunningAppClose(windowTitle string, timeout time.Duration) bool {
 	return requestNamedAppClose(appSingleInstanceMutexName, windowTitle, timeout)
 }
 
-// RequestCompanionClose politely asks a running floating companion window to close via WM_CLOSE
-// and polls until Companion's own single-instance mutex becomes acquirable.
+// RequestCompanionClose politely asks a running floating companion window to close via its
+// named close event (with WM_CLOSE fallback for older builds) and polls until its mutex exits.
 func RequestCompanionClose(timeout time.Duration) bool {
+	signalNamedEvent(companionCloseEventName)
 	return requestNamedAppClose(companionSingleInstanceMutexName, companionWindowTitle, timeout)
+}
+
+func signalNamedEvent(name string) {
+	evPtr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return
+	}
+	h, err := windows.OpenEvent(windows.EVENT_MODIFY_STATE, false, evPtr)
+	if err != nil {
+		return
+	}
+	_ = windows.SetEvent(h)
+	_ = windows.CloseHandle(h)
 }
 
 func requestNamedAppClose(mutexName, windowTitle string, timeout time.Duration) bool {

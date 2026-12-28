@@ -122,8 +122,11 @@ jobs:
           ldflags="-s -w -H=windowsgui -X github.com/henjicc/henji-ai-ps/installer/internal/ui.AppVersion=${version}"
           comp_ldflags="-s -w -H=windowsgui"
 
+          go run ./cmd/gen-winres -arch amd64 -name "痕迹 AI" -slug "henji-companion" -identifier "com.henjicc.henji-ai-ps.companion" -version "${version}" -out cmd/companion/rsrc_windows_amd64.syso
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags "mygo_nowebview,embed_companion_ui" -ldflags="$comp_ldflags" -o payload/henji-companion.exe ./cmd/companion
-          go run ./cmd/gen-winres -arch amd64 -out rsrc_windows_amd64.syso
+          rm -f cmd/companion/rsrc_windows_amd64.syso
+
+          go run ./cmd/gen-winres -arch amd64 -version "${version}" -out rsrc_windows_amd64.syso
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags "mygo_nowebview,embed_companion,embed_bridge" -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" .
           rm -f rsrc_windows_amd64.syso payload/henji-companion.exe "payload/${bridge_file}"
 
@@ -297,3 +300,108 @@ jobs:
           rsync -rlpzc --omit-dir-times --delay-updates --chmod=D755,F644 \
             -e "ssh -i $ssh_dir/deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o ConnectTimeout=20 -o ServerAliveInterval=15" \
             "$manifest_stage/" "${ECS_USER}@${ECS_HOST}:${remote_dir}"
+
+      - name: Purge ESA edge cache for update manifest
+        continue-on-error: true
+        shell: bash
+        env:
+          ESA_ACCESS_KEY_ID: ${{ secrets.ESA_ACCESS_KEY_ID }}
+          ESA_ACCESS_KEY_SECRET: ${{ secrets.ESA_ACCESS_KEY_SECRET }}
+          ESA_SITE_ID: ${{ secrets.ESA_SITE_ID }}
+        run: |
+          node --input-type=module <<'EOF'
+          import crypto from 'node:crypto';
+
+          const accessKeyId = (process.env.ESA_ACCESS_KEY_ID || '').trim();
+          const accessKeySecret = (process.env.ESA_ACCESS_KEY_SECRET || '').trim();
+          const siteId = (process.env.ESA_SITE_ID || '').trim();
+          if (!accessKeyId || !accessKeySecret || !siteId) {
+            console.log('::notice::未配置 ESA 缓存刷新 Secrets，跳过更新清单刷新');
+            process.exit(0);
+          }
+
+          const urls = [
+            'https://henjicc.com/t/henji-ai-ps/update.json',
+            'https://henjicc.com/t/henji-ai-ps/latest.js',
+          ];
+
+          const pct = (s) =>
+            encodeURIComponent(String(s)).replace(
+              /[!'()*]/g,
+              (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase(),
+            );
+
+          const host = 'esa.cn-hangzhou.aliyuncs.com';
+          const query = {
+            Content: JSON.stringify({ Files: urls }),
+            SiteId: siteId,
+            Type: 'file',
+          };
+          const canonicalQuery = Object.entries(query)
+            .map(([k, v]) => [pct(k), pct(v)])
+            .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+            .map(([k, v]) => `${k}=${v}`)
+            .join('&');
+
+          const emptyHash = crypto.createHash('sha256').update('').digest('hex');
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          (async () => {
+            for (let attempt = 1; attempt <= 3; attempt++) {
+              const acsHeaders = {
+                'x-acs-action': 'PurgeCaches',
+                'x-acs-content-sha256': emptyHash,
+                'x-acs-date': new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+                'x-acs-signature-nonce': crypto.randomUUID(),
+                'x-acs-version': '2024-09-10',
+              };
+              const signedMap = { host, ...acsHeaders };
+              const headerKeys = Object.keys(signedMap).sort();
+              const canonicalHeaders = headerKeys.map((k) => `${k}:${signedMap[k]}\n`).join('');
+              const signedHeaders = headerKeys.join(';');
+              const canonicalRequest = [
+                'POST',
+                '/',
+                canonicalQuery,
+                canonicalHeaders,
+                signedHeaders,
+                emptyHash,
+              ].join('\n');
+              const stringToSign =
+                'ACS3-HMAC-SHA256\n' +
+                crypto.createHash('sha256').update(canonicalRequest, 'utf8').digest('hex');
+              const signature = crypto
+                .createHmac('sha256', accessKeySecret)
+                .update(stringToSign, 'utf8')
+                .digest('hex');
+
+              try {
+                const res = await fetch(`https://${host}/?${canonicalQuery}`, {
+                  method: 'POST',
+                  headers: {
+                    ...acsHeaders,
+                    Accept: 'application/json',
+                    Authorization: `ACS3-HMAC-SHA256 Credential=${accessKeyId},SignedHeaders=${signedHeaders},Signature=${signature}`,
+                  },
+                  signal: AbortSignal.timeout(15000),
+                });
+                const text = await res.text();
+                if (res.ok) {
+                  const data = JSON.parse(text);
+                  console.log(`ESA manifest cache purged: TaskId=${data.TaskId || ''} RequestId=${data.RequestId || ''}`);
+                  return;
+                }
+                if (res.status < 500 && res.status !== 429) {
+                  console.error(`ESA PurgeCaches failed (${res.status}): ${text}`);
+                  process.exit(1);
+                }
+                console.warn(`ESA PurgeCaches attempt ${attempt} HTTP ${res.status}: ${text}`);
+              } catch (err) {
+                console.warn(`ESA PurgeCaches attempt ${attempt} error:`, err?.cause?.code || err?.message || err);
+              }
+              if (attempt < 3) await sleep(attempt * 2000);
+            }
+            console.error('ESA PurgeCaches failed after 3 attempts');
+            process.exit(1);
+          })();
+          EOF

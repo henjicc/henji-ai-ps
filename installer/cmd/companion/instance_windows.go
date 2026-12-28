@@ -9,6 +9,7 @@ import (
 var (
 	user32ProcAllowSetForeground = windows.NewLazySystemDLL("user32.dll").NewProc("AllowSetForegroundWindow")
 	wakeEventHandle              windows.Handle
+	closeEventHandle             windows.Handle
 )
 
 const asfwAny = ^uintptr(0)
@@ -26,6 +27,10 @@ func claimInstance() bool {
 	evName, _ := windows.UTF16PtrFromString(`Local\HenjiAIPhotoshopCompanionWake`)
 	if h, evErr := windows.CreateEvent(nil, 0, 0, evName); evErr == nil {
 		wakeEventHandle = h
+	}
+	closeName, _ := windows.UTF16PtrFromString(`Local\HenjiAIPhotoshopCompanionClose`)
+	if h, evErr := windows.CreateEvent(nil, 0, 0, closeName); evErr == nil {
+		closeEventHandle = h
 	}
 	return true
 }
@@ -54,5 +59,20 @@ func watchInstanceWake(onWake func()) {
 			}
 			onWake()
 		}
+	}()
+}
+
+// watchInstanceClose runs onClose when the installer requests a graceful shutdown
+// before upgrading or removing henji-companion.exe (works even when hidden or collapsed).
+func watchInstanceClose(onClose func()) {
+	if closeEventHandle == 0 || onClose == nil {
+		return
+	}
+	go func() {
+		res, err := windows.WaitForSingleObject(closeEventHandle, windows.INFINITE)
+		if err != nil || res != windows.WAIT_OBJECT_0 {
+			return
+		}
+		onClose()
 	}()
 }

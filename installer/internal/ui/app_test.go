@@ -1576,3 +1576,127 @@ func TestComfyDeepProbeMultiInstancePickerAndStaleGuard(t *testing.T) {
 	}
 	assertNoUntracked(t, tester)
 }
+
+func TestNativeCompanionPreflightVersionDisplayLegacyUXPCleanupAndNoUACUpdate(t *testing.T) {
+	withAppVersion(t, "1.1.0")
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("APPDATA", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+
+	psDir := makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", "0.2.3")
+	inst := mustAddPS(t, psDir)
+	inst.NeedsAdmin = true
+
+	app := newTestApp()
+	app.NoPrefs = false
+	app.ActiveTab.Set("ps")
+	app.installedCompanionVersion = func() string { return "1.1.0" }
+	app.inspectPreflight = func() psdetect.PreflightEnv {
+		return psdetect.PreflightEnv{
+			WebView2Available:   false,
+			CcxConflictDetected: true,
+			CcxPluginInfoPath:   filepath.Join(tmp, "Adobe", "UXP", "PluginsInfo", "v1", "PS.json"),
+		}
+	}
+	app.discoverPS = func() []psdetect.PSInstance { return []psdetect.PSInstance{inst} }
+	app.RefreshPS()
+
+	var capturedCtx *mui.Context
+	tester := mui.NewTester(func() {
+		capturedCtx = mui.Current()
+		app.View()
+	}, 900, 600)
+	defer tester.Close()
+	tester.Frame()
+
+	// 1. Native Go companion requires zero WebView2: missing WebView2 must not show warning.
+	if tester.HasText("WebView2") {
+		t.Fatal("native companion installer must not warn about missing WebView2")
+	}
+
+	// 2. Upgrading legacy UXP to Companion installs bridge, removes old UXP folder, and cleans CCX.
+	var capturedPlan psdeploy.OpPlan
+	var capturedAdmin bool
+	companionDeployed := false
+	app.executePSPlan = func(plan psdeploy.OpPlan, _ psdeploy.PayloadSource, requireAdmin bool) ([]psdeploy.OpResult, error) {
+		capturedPlan = plan
+		capturedAdmin = requireAdmin
+		return nil, nil
+	}
+	app.deployCompanion = func(psdeploy.PayloadSource) (string, error) {
+		companionDeployed = true
+		return filepath.Join(tmp, "henji-companion.exe"), nil
+	}
+	done := make(chan error, 1)
+	app.runPSInstall(capturedCtx, func(err error) { done <- err })
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("legacy UXP -> companion install failed: %v", err)
+			}
+			goto afterInstall
+		default:
+		}
+	}
+	t.Fatal("timed out waiting for legacy UXP -> companion install")
+
+afterInstall:
+	if !companionDeployed || !capturedAdmin {
+		t.Fatalf("expected companion deployed (%v) with admin (%v)", companionDeployed, capturedAdmin)
+	}
+	kinds := map[string]bool{}
+	for _, act := range capturedPlan.Actions {
+		kinds[act.Kind] = true
+	}
+	if !kinds["install_bridge"] || !kinds["uninstall"] || !kinds["clean_ccx"] {
+		t.Fatalf("expected install_bridge + legacy UXP uninstall + clean_ccx, got actions %+v", capturedPlan.Actions)
+	}
+
+	// 3. Installed companion status displays product version (v1.1.0), not internal bridge version.
+	instUpToDate := mustAddPS(t, makeSyntheticPS(t, tmp, "Adobe Photoshop 2025", ""))
+	instUpToDate.BridgeInstalledVersion = psbridge.PinnedManifest().Version
+	instUpToDate.NeedsAdmin = true
+	if text, isUpd, isOK := app.psInstalledStatusText(instUpToDate); text != "已安装 v1.1.0" || isUpd || !isOK {
+		t.Fatalf("expected 已安装 v1.1.0, got (%q, isUpd=%v, isOK=%v)", text, isUpd, isOK)
+	}
+
+	// 4. Companion-only update (bridge already pinned) skips PS file ops and requires no UAC.
+	app.installedCompanionVersion = func() string { return "1.0.0" }
+	app.inspectPreflight = func() psdetect.PreflightEnv { return psdetect.PreflightEnv{} }
+	app.PsInstances.Set(nil)
+	app.discoverPS = func() []psdetect.PSInstance { return []psdetect.PSInstance{instUpToDate} }
+	app.RefreshPS()
+	tester.Frame()
+	if sum := app.selectedPSStats(); sum.SelectedUpdate != 1 || sum.NeedsAdmin {
+		t.Fatalf("expected companion-only update with NeedsAdmin=false, got %+v", sum)
+	}
+	execCalled := false
+	companionDeployed = false
+	app.executePSPlan = func(psdeploy.OpPlan, psdeploy.PayloadSource, bool) ([]psdeploy.OpResult, error) {
+		execCalled = true
+		return nil, nil
+	}
+	done2 := make(chan error, 1)
+	app.runPSInstall(capturedCtx, func(err error) { done2 <- err })
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+		select {
+		case err := <-done2:
+			if err != nil {
+				t.Fatalf("companion-only update failed: %v", err)
+			}
+			goto afterUpdate
+		default:
+		}
+	}
+	t.Fatal("timed out waiting for companion-only update")
+
+afterUpdate:
+	if execCalled || !companionDeployed {
+		t.Fatalf("expected companion-only update to skip executePSPlan (called=%v) and deploy companion (%v)", execCalled, companionDeployed)
+	}
+	assertNoUntracked(t, tester)
+}

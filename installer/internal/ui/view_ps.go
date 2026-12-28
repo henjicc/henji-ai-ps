@@ -71,18 +71,28 @@ func isPSBridgeOutdated(inst psdetect.PSInstance) bool {
 	return err == nil && cmp > 0
 }
 
-func (a *App) isCompanionAppOutdated() bool {
+func (a *App) currentCompanionVersion() string {
 	if a == nil {
-		return false
+		return ""
 	}
 	fn := a.installedCompanionVersion
 	if fn == nil {
 		if a.NoPrefs {
-			return false
+			return AppVersion
 		}
 		fn = psdeploy.InstalledCompanionVersion
 	}
-	ver := strings.TrimSpace(fn())
+	return strings.TrimSpace(fn())
+}
+
+func (a *App) isCompanionAppOutdated() bool {
+	if a == nil {
+		return false
+	}
+	if a.installedCompanionVersion == nil && a.NoPrefs {
+		return false
+	}
+	ver := a.currentCompanionVersion()
 	if ver == "" || ver == "0.0.0" {
 		return true
 	}
@@ -118,22 +128,24 @@ func (a *App) psNeedsInstallOrUpdate(inst psdetect.PSInstance) bool {
 func (a *App) psInstalledStatusText(inst psdetect.PSInstance) (text string, isUpdate bool, isOK bool) {
 	ed := inst.EffectiveEdition()
 	if ed == psdetect.EditionCompanion {
+		curVer := a.currentCompanionVersion()
 		if isPSBridgeOutdated(inst) {
-			return fmt.Sprintf("v%s → v%s", inst.BridgeInstalledVersion, psbridge.PinnedManifest().Version), true, false
+			if a.isCompanionAppOutdated() && curVer != "" && curVer != "0.0.0" {
+				return fmt.Sprintf("v%s → v%s", curVer, AppVersion), true, false
+			}
+			return fmt.Sprintf("桥接 v%s → v%s", inst.BridgeInstalledVersion, psbridge.PinnedManifest().Version), true, false
 		}
 		if isPSBridgeInstalled(inst) && a.isCompanionAppOutdated() {
-			fn := a.installedCompanionVersion
-			if fn == nil {
-				fn = psdeploy.InstalledCompanionVersion
-			}
-			curVer := strings.TrimSpace(fn())
 			if curVer == "" || curVer == "0.0.0" {
 				return "需修复悬浮窗", true, false
 			}
 			return fmt.Sprintf("v%s → v%s", curVer, AppVersion), true, false
 		}
 		if isPSBridgeInstalled(inst) {
-			return "已安装 v" + inst.BridgeInstalledVersion, false, true
+			if curVer != "" && curVer != "0.0.0" {
+				return "已安装 v" + curVer, false, true
+			}
+			return "已安装 v" + AppVersion, false, true
 		}
 		if isPSUXPInstalled(inst) {
 			return "旧版 UXP v" + inst.InstalledVersion, false, false
@@ -322,29 +334,13 @@ func (a *App) renderPSModule(c *mui.Context) {
 }
 
 func (a *App) renderPSPreflight(c *mui.Context) {
+	_ = c
 	mui.Dynamic(func() {
 		env := a.PsPreflight.Get()
-		if !env.WebView2Available {
-			mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-				renderStatusInline(ColDanger, "缺少 Microsoft Edge WebView2 运行库")
-				mui.Button("下载").Style(StBtnSecondary).OnClick(func() {
-					c.OpenURL("https://developer.microsoft.com/microsoft-edge/webview2/")
-				})
+		if env.CcxConflictDetected && len(a.PsInstances.Get()) > 0 {
+			mui.Row().Style(StNoticeSubtle, s.Align(s.Center)).Children(func() {
+				mui.Checkbox(a.CleanCcx, "安装时清理旧版 .ccx 记录，避免菜单重复")
 			})
-		}
-		if env.CcxConflictDetected {
-			hasUXPTarget := false
-			for _, inst := range a.PsInstances.Get() {
-				if inst.EffectiveEdition() == psdetect.EditionUXP {
-					hasUXPTarget = true
-					break
-				}
-			}
-			if hasUXPTarget {
-				mui.Row().Style(StNoticeSubtle, s.Align(s.Center)).Children(func() {
-					mui.Checkbox(a.CleanCcx, "安装时清理旧版 .ccx 记录，避免菜单重复")
-				})
-			}
 		}
 	})
 }
@@ -547,7 +543,13 @@ func (a *App) selectedPSStats() psSelectionSummary {
 			continue
 		}
 		if inst.NeedsAdmin {
-			sum.NeedsAdmin = true
+			companionOnlyUpdate := inst.EffectiveEdition() == psdetect.EditionCompanion &&
+				isPSBridgeInstalled(inst) &&
+				!isPSBridgeOutdated(inst) &&
+				!isPSUXPInstalled(inst)
+			if !companionOnlyUpdate {
+				sum.NeedsAdmin = true
+			}
 		}
 		if a.isPSPluginOutdated(inst) {
 			sum.SelectedUpdate++
@@ -678,26 +680,47 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 	preAnyRunning := false
 	hasCompanion := false
 	hasUXP := false
+	didPSPluginChange := false
 	affectedDirs := make(map[string]bool, len(targets))
 	for _, inst := range targets {
 		if !inst.Compatible {
 			continue
 		}
+		instTouchedPS := false
 		if inst.EffectiveEdition() == psdetect.EditionCompanion {
 			hasCompanion = true
-			plan.Actions = append(plan.Actions, psdeploy.OpAction{
-				Kind:       "install_bridge",
-				PluginsDir: inst.PluginsDir,
-			})
+			// Skip redundant .8li overwrite when bridge is already up to date (except explicit reinstall),
+			// avoiding unnecessary UAC prompts and Photoshop restarts even in mixed multi-PS deployments.
+			needBridgeDeploy := mode == psDeployReinstall || !isPSBridgeInstalled(inst) || isPSBridgeOutdated(inst)
+			if needBridgeDeploy {
+				plan.Actions = append(plan.Actions, psdeploy.OpAction{
+					Kind:       "install_bridge",
+					PluginsDir: inst.PluginsDir,
+				})
+				instTouchedPS = true
+			}
+			// Remove legacy UXP code folder on upgrade to Companion Edition so Photoshop doesn't
+			// show duplicate plugin menus (PluginsStorage user data is never touched).
+			if isPSUXPInstalled(inst) {
+				plan.Actions = append(plan.Actions, psdeploy.OpAction{
+					Kind:       "uninstall",
+					PluginsDir: inst.PluginsDir,
+				})
+				instTouchedPS = true
+			}
 		} else {
 			hasUXP = true
 			plan.Actions = append(plan.Actions, psdeploy.OpAction{
 				Kind:       "install",
 				PluginsDir: inst.PluginsDir,
 			})
+			instTouchedPS = true
 		}
-		if inst.NeedsAdmin {
-			requireAdmin = true
+		if instTouchedPS {
+			didPSPluginChange = true
+			if inst.NeedsAdmin {
+				requireAdmin = true
+			}
 		}
 		if inst.Running {
 			preAnyRunning = true
@@ -706,10 +729,10 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 			affectedDirs[key] = true
 		}
 	}
-	if len(plan.Actions) == 0 {
+	if len(plan.Actions) == 0 && !hasCompanion {
 		return
 	}
-	if hasUXP && env.CcxConflictDetected && a.CleanCcx.Peek() && env.CcxPluginInfoPath != "" {
+	if (hasUXP || hasCompanion) && env.CcxConflictDetected && a.CleanCcx.Peek() && env.CcxPluginInfoPath != "" {
 		plan.Actions = append(plan.Actions, psdeploy.OpAction{
 			Kind:    "clean_ccx",
 			CcxPath: env.CcxPluginInfoPath,
@@ -745,7 +768,10 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 	}
 
 	go func() {
-		_, err := execFn(plan, payload, requireAdmin)
+		var err error
+		if len(plan.Actions) > 0 {
+			_, err = execFn(plan, payload, requireAdmin)
+		}
 		var migNotice string
 		if err == nil && hasCompanion {
 			if len(payload.CompanionBytes) > 0 || strings.TrimSpace(payload.CompanionExePath) != "" || a.deployCompanion != nil {
@@ -788,7 +814,9 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 			}
 			notice := BuildRestartNotice(true, anyRunning, false, false)
 			if hasCompanion && !hasUXP {
-				if anyRunning {
+				if !didPSPluginChange {
+					notice = "悬浮窗已更新，在 Photoshop 中重新打开「文件 → 自动 → 痕迹 AI」即可"
+				} else if anyRunning {
 					notice = "已更新，重启 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"
 				} else {
 					notice = "已安装，启动 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"

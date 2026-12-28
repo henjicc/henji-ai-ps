@@ -39,4 +39,5 @@ func claimInstance() bool {
 	return true
 }
 
-func watchInstanceWake(func()) {}
+func watchInstanceWake(func())  {}
+func watchInstanceClose(func()) {}

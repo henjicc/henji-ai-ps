@@ -132,7 +132,31 @@ func InstallBridge(pluginsDir string, payload PayloadSource) error {
 	if hadExisting {
 		_ = os.Remove(backupFile)
 	}
+	cleanupStaleBridgeBackups(pluginsDir, backupFile)
 	return nil
+}
+
+func cleanupStaleBridgeBackups(pluginsDir, exclude string) {
+	entries, err := os.ReadDir(pluginsDir)
+	if err != nil {
+		return
+	}
+	oldPrefix := "." + psdetect.BridgeFileName + ".old-"
+	stagePrefix := "." + psdetect.BridgeFileName + ".staging-"
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if !strings.HasPrefix(name, oldPrefix) && !strings.HasPrefix(name, stagePrefix) {
+			continue
+		}
+		full := filepath.Join(pluginsDir, name)
+		if exclude != "" && strings.EqualFold(full, exclude) {
+			continue
+		}
+		_ = os.Remove(full)
+	}
 }
 
 // UninstallBridge removes `HenjiBridge.8li` (or macOS `HenjiBridge.plugin`) from pluginsDir.
@@ -152,6 +176,7 @@ func UninstallBridge(pluginsDir string) error {
 			return fmt.Errorf("无法卸载 macOS 桥接插件：%w", err)
 		}
 	}
+	cleanupStaleBridgeBackups(pluginsDir, "")
 	return nil
 }
 

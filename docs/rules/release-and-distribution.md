@@ -36,7 +36,7 @@
 | `pnpm build` / build | 一次性可调试构建 | 不压缩，inline sourcemap |
 | `pnpm ccx` / package、`pnpm zip` / zip | 发布打包 | terser 压缩，无 sourcemap |
 | `MODE=package pnpm companion:build` | 悬浮窗无头 TS 宿主构建 | 输出 `installer/build/companion-headless/host-bundle.js` 与 `installer/cmd/companion/payload/host-bundle.js.gz`，无 sourcemap |
-| `pnpm qjs:build` | QuickJS-NG 原生 DLL 构建 | 使用 MSVC（`/O1 /GL /LTCG /MT`）输出零 CRT 依赖的 `installer/build/qjs/henji_qjs.dll` 与 `installer/cmd/companion/payload/henji_qjs.dll.gz` |
+| `pnpm qjs:build` | QuickJS-NG 原生 DLL 构建 | 使用 MSVC（`/O2 /GL /LTCG /MT`）输出零 CRT 依赖的 `installer/build/qjs/henji_qjs.dll` 与 `installer/cmd/companion/payload/henji_qjs.dll.gz` |
 | `installer` Release 构建 | Windows x64 悬浮窗离线安装器 | 在 `windows-latest` 构建无头 TS 宿主与 `henji_qjs.dll`，按 `bridge_manifest.json` 下载并校验 `HenjiBridge.8li`，以 `-tags "mygo_nowebview,embed_companion_ui"` 编译零 WebView2 依赖的 `henji-companion.exe`，再以 `-tags "mygo_nowebview,embed_companion,embed_bridge" -ldflags="-s -w -H=windowsgui"` 嵌入悬浮窗、桥接载荷与多尺寸 PE 图标 |
 
 - 不手改 `dist`，不把调试产物当作发布包；打包检查按 [`testing.md`](testing.md) 协调共享 `dist` 目录，结束后恢复可调试产物。

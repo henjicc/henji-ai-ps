@@ -193,9 +193,10 @@ func BuildReport(ctx context.Context, in SnapshotInput) string {
 			kind = "unknown"
 		}
 		installed := sanitizeVersionOrFallback(ps.InstalledVersion, "none")
+		bridgeVer := sanitizeVersionOrFallback(ps.BridgeInstalledVersion, "none")
 		fmt.Fprintf(
 			&b,
-			"- ps[%d]: version=%s, kind=%s, compatible=%t, running=%t, needsAdmin=%t, installedVersion=%s\n",
+			"- ps[%d]: version=%s, kind=%s, compatible=%t, running=%t, needsAdmin=%t, installedVersion=%s, bridgeVersion=%s\n",
 			i,
 			ver,
 			kind,
@@ -203,6 +204,7 @@ func BuildReport(ctx context.Context, in SnapshotInput) string {
 			ps.Running,
 			ps.NeedsAdmin,
 			installed,
+			bridgeVer,
 		)
 	}
 

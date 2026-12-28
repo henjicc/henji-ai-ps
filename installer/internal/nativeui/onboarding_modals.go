@@ -53,7 +53,7 @@ func renderOnboardingViewBody(a *AppState) {
 					s.Width(s.Fill), s.Padding(10, 12), s.Radius(7), s.Gap(10),
 					s.Background(p.CardBg), s.BorderWidth(1), s.BorderColor(border),
 					s.Align(s.Center), s.Cursor(s.CursorPointer),
-					s.Hover(s.Background(s.Palette.SurfaceHover)),
+					s.Hover(s.Background(p.SurfaceHover)),
 				)
 				card.OnClick(onClick)
 				card.Children(func() {
@@ -272,8 +272,8 @@ func renderAppModalsBody(a *AppState) {
 			ui.Text(a.T("update_popup_title", "version", latest)).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(p.Text))
 			ui.Text(a.T("update_popup_hint")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 			if notes := strings.TrimSpace(snap.UpdateState.Notes); notes != "" {
-				if len(notes) > 260 {
-					notes = notes[:260] + "…"
+				if runes := []rune(notes); len(runes) > 160 {
+					notes = string(runes[:160]) + "…"
 				}
 				ui.Text(notes).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
 			}

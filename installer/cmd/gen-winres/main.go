@@ -38,6 +38,10 @@ func main() {
 	arch := flag.String("arch", "amd64", "target Windows GOARCH (amd64 or arm64)")
 	outPath := flag.String("out", "", "output .syso path (defaults to rsrc_windows_<arch>.syso)")
 	configPath := flag.String("config", "mygo.json", "path to mygo.json metadata")
+	nameOverride := flag.String("name", "", "override FileDescription / ProductName")
+	slugOverride := flag.String("slug", "", "override InternalName / OriginalFilename base")
+	idOverride := flag.String("identifier", "", "override Win32 assemblyIdentity name")
+	verOverride := flag.String("version", "", "override FileVersion / ProductVersion")
 	psIconsDir := flag.String("ps-icons", "", "if set, also rasterize Photoshop UXP PNG icons into this directory")
 	skipSyso := flag.Bool("skip-syso", false, "skip generating Windows .syso file")
 	flag.Parse()
@@ -57,6 +61,18 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "load config failed: %v\n", err)
 		os.Exit(1)
+	}
+	if s := strings.TrimSpace(*nameOverride); s != "" {
+		cfg.Name = s
+	}
+	if s := strings.TrimSpace(*slugOverride); s != "" {
+		cfg.Slug = s
+	}
+	if s := strings.TrimSpace(*idOverride); s != "" {
+		cfg.Identifier = s
+	}
+	if s := strings.TrimSpace(*verOverride); s != "" {
+		cfg.Version = s
 	}
 
 	syso, err := buildWinresSyso(cfg, *arch)

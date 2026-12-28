@@ -257,6 +257,7 @@ func locateOrExtractDLL(explicitPath string, dllGzip []byte, cacheDir string) (s
 		}
 		target := filepath.Join(rtDir, fmt.Sprintf("henji_qjs-%s.dll", gzTag))
 		if raw, err := os.ReadFile(target); err == nil && len(raw) > 0 {
+			pruneStaleRuntimeFiles(rtDir, "henji_qjs-", ".dll", filepath.Base(target))
 			sum := sha256.Sum256(raw)
 			return target, hex.EncodeToString(sum[:]), nil
 		}
@@ -290,6 +291,7 @@ func locateOrExtractDLL(explicitPath string, dllGzip []byte, cacheDir string) (s
 				return "", "", err
 			}
 		}
+		pruneStaleRuntimeFiles(rtDir, "henji_qjs-", ".dll", filepath.Base(target))
 		sum := sha256.Sum256(raw)
 		return target, hex.EncodeToString(sum[:]), nil
 	}

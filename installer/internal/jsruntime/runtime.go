@@ -364,6 +364,27 @@ func writeBytecodeCacheAtomic(path string, data []byte) {
 	}
 	if err := os.Rename(tmpPath, path); err != nil {
 		_ = os.Remove(tmpPath)
+		return
+	}
+	pruneStaleRuntimeFiles(dir, "host-bundle-", ".qbc", filepath.Base(path))
+}
+
+func pruneStaleRuntimeFiles(dir, prefix, suffix, keepName string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		if name == keepName {
+			continue
+		}
+		if strings.HasPrefix(name, prefix) && (strings.HasSuffix(name, suffix) || strings.HasSuffix(name, ".tmp")) {
+			_ = os.Remove(filepath.Join(dir, name))
+		}
 	}
 }
 
