@@ -119,14 +119,32 @@ export function App() {
   };
 
   const handleCopy = (key: string, value: string) => {
-    if (typeof navigator === "undefined" || !navigator.clipboard) return;
-    void navigator.clipboard
-      .writeText(value)
-      .then(() => {
-        setCopiedKey(key);
-        window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
-      })
-      .catch(() => {});
+    const markCopied = () => {
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
+    };
+    const fallbackCopy = () => {
+      if (typeof document === "undefined") return;
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        if (document.execCommand("copy")) markCopied();
+      } catch {
+        // 忽略受限环境剪贴板错误
+      } finally {
+        ta.remove();
+      }
+    };
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(value).then(markCopied).catch(fallbackCopy);
+      return;
+    }
+    fallbackCopy();
   };
 
   const pluginVersion = pluginLatest?.version ?? FALLBACK_PLUGIN_VERSION;
@@ -137,7 +155,7 @@ export function App() {
 
   const downloads = (
     <>
-      <a className="btn btn-solid" href={pluginLinks.windowsX64.primaryUrl}>
+      <a className="btn btn-solid" href={pluginLinks.windowsX64.primaryUrl} target="_blank" rel="noreferrer">
         <WindowsIcon size={17} />
         <span><i>{t("下载 ", "Download for ")}</i>Windows<i>{t(" 版", "")}</i></span>
         {winSize && <small>{winSize}</small>}
@@ -172,7 +190,7 @@ export function App() {
         <a className="bar-link" href="#fit">{t("对齐", "Alignment")}</a>
         <a className="bar-link" href="#installer">{t("安装", "Install")}</a>
         <a className={mounted && !heroGetShown && !endShown ? "bar-get is-on" : "bar-get"} href="#download">{t("下载", "Download")}</a>
-        <a className="bar-link bar-end" href={REPO_LINKS.authorHome}>{t("痕继痕迹", "henjicc.com")}</a>
+        <a className="bar-link bar-end" href={REPO_LINKS.authorHome} target="_blank" rel="noreferrer">{t("痕继痕迹", "henjicc.com")}</a>
         <a className="star" href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer">
           <GitHubIcon size={16} />
           <span>GitHub</span>
@@ -280,18 +298,18 @@ export function App() {
           </div>
           <footer>
             <div>
-              <a className="wide-only" href={pluginLinks.windowsX64.githubUrl}>{t("GitHub 直链 (x64)", "GitHub Direct (x64)")}</a>
-              <a className="wide-only" href={comfyZipLinks.primaryUrl}>{t("ComfyUI 节点", "ComfyUI nodes")}</a>
+              <a className="wide-only" href={pluginLinks.windowsX64.githubUrl} target="_blank" rel="noreferrer">{t("GitHub 直链 (x64)", "GitHub Direct (x64)")}</a>
+              <a className="wide-only" href={comfyZipLinks.primaryUrl} target="_blank" rel="noreferrer">{t("ComfyUI 节点", "ComfyUI nodes")}</a>
               <button type="button" onClick={() => setModal("verify")}>{t("更新日志与 SHA-256", "Release notes & SHA-256")}</button>
               <button type="button" onClick={() => setModal("faq")}>{t("常见问题", "FAQ")}</button>
               <a href={pluginLatest?.releaseUrl ?? REPO_LINKS.psReleases} target="_blank" rel="noreferrer">GitHub Releases</a>
             </div>
             <div>
               <span>© 2026 痕继痕迹 (henjicc)</span>
-              <a href={REPO_LINKS.authorHome}>{t("作者主页", "Author")}</a>
+              <a href={REPO_LINKS.authorHome} target="_blank" rel="noreferrer">{t("作者主页", "Author")}</a>
               <a href={REPO_LINKS.psLicense} target="_blank" rel="noreferrer">GPL-3.0</a>
               <a className="wide-only" href={REPO_LINKS.psBridgeGithub} target="_blank" rel="noreferrer">{t("桥接源码 (MPL-2.0)", "Bridge (MPL-2.0)")}</a>
-              <a className="wide-only" href="/t/henji-ai-ps/llms.txt" target="_blank" rel="noreferrer">llms.txt</a>
+              <a className="wide-only" href="https://henjicc.com/t/henji-ai-ps/llms.txt" target="_blank" rel="noreferrer">llms.txt</a>
             </div>
           </footer>
         </section>

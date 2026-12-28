@@ -11,6 +11,8 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const dirname = fileURLToPath(new URL(".", import.meta.url));
+const isToyBuild = process.env.SITE_TARGET === "toy";
+const TOY_SDK_URL = "https://s1.hdslb.com/bfs/seed/toy/app/sdk/toy-sdk.js";
 const pkgVersion = (
   JSON.parse(readFileSync(resolve(dirname, "package.json"), "utf8")) as {
     version: string;
@@ -105,16 +107,27 @@ function copyCuratedWorkflowsPlugin(): Plugin {
 
 export default defineConfig({
   root: resolve(dirname, "site"),
-  base: "/t/henji-ai-ps/",
+  base: isToyBuild ? "./" : "/t/henji-ai-ps/",
+  publicDir: isToyBuild ? false : "public",
   plugins: [
     react(),
     {
       name: "henji-ai-ps-site-version-html",
       transformIndexHtml(html) {
-        return html.replaceAll("%HENJI_PS_VERSION%", pkgVersion);
+        let out = html.replaceAll("%HENJI_PS_VERSION%", pkgVersion);
+        if (isToyBuild) {
+          out = out
+            .replaceAll('href="/t/henji-ai-ps/llms.txt"', 'href="https://henjicc.com/t/henji-ai-ps/llms.txt"')
+            .replaceAll('href="/llms-full.txt"', 'href="https://henjicc.com/llms-full.txt"');
+          return {
+            html: out,
+            tags: [{ tag: "script", attrs: { src: TOY_SDK_URL }, injectTo: "head" }],
+          };
+        }
+        return out;
       },
     },
-    copyCuratedWorkflowsPlugin(),
+    ...(isToyBuild ? [] : [copyCuratedWorkflowsPlugin()]),
   ],
   define: {
     __HENJI_PS_FALLBACK_VERSION__: JSON.stringify(pkgVersion),
@@ -134,7 +147,7 @@ export default defineConfig({
     strictPort: true,
   },
   build: {
-    outDir: "dist",
+    outDir: isToyBuild ? resolve(dirname, ".local/toy/dist") : "dist",
     emptyOutDir: true,
   },
 });

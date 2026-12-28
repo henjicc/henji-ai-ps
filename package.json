@@ -37,6 +37,7 @@
     "site:dev": "vite --config vite.site.config.ts",
     "site:typecheck": "tsc --noEmit -p tsconfig.site.json",
     "site:build": "vite build --config vite.site.config.ts && node site/scripts/prerender.mjs",
+    "site:toy": "cross-env SITE_TARGET=toy vite build --config vite.site.config.ts && cross-env SITE_TARGET=toy node site/scripts/prerender.mjs",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm build"
   },
   "dependencies": {

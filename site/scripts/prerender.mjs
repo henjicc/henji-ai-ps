@@ -10,9 +10,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "vite";
 
 const repoRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
-const distHtmlPath = resolve(repoRoot, "site/dist/index.html");
+const isToyBuild = process.env.SITE_TARGET === "toy";
+const outBaseDir = isToyBuild ? resolve(repoRoot, ".local/toy/dist") : resolve(repoRoot, "site/dist");
+const distHtmlPath = resolve(outBaseDir, "index.html");
 const ssrEntry = resolve(repoRoot, "site/src/entry-server.tsx");
-const ssrOutDir = resolve(repoRoot, "site/dist/.ssr-tmp");
+const ssrOutDir = resolve(outBaseDir, ".ssr-tmp");
 mkdirSync(ssrOutDir, { recursive: true });
 
 try {
