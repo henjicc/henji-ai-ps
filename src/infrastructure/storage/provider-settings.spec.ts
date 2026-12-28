@@ -33,6 +33,7 @@ vi.mock("../../globals", () => ({
   },
 }));
 
+import { resetCredentialStoreCacheForTests } from "./credential-store";
 import {
   addCustomLlmModels,
   getApiKey,
@@ -65,6 +66,7 @@ import {
 describe("provider settings", () => {
   beforeEach(() => {
     localItems.clear();
+    resetCredentialStoreCacheForTests();
   });
 
   it("only exposes user-manageable providers", () => {
@@ -174,6 +176,7 @@ describe("provider settings", () => {
     expect(await getApiKey("kie")).toBe("sk-secret-123456");
 
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    resetCredentialStoreCacheForTests();
     secureGetItem.mockRejectedValueOnce(
       new Error("failed decoding Bearer sk-secret-123456"),
     );

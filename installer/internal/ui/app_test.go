@@ -1498,6 +1498,12 @@ func TestComfyDeepProbeMultiInstancePickerAndStaleGuard(t *testing.T) {
 		t.Fatal("expected multi-instance probe to open ComfyPickerOpen dialog")
 	}
 	mustClick(t, tester, rootB)
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		tester.Frame()
+		if cur := app.ComfyInstance.Peek(); cur != nil && samePathFold(cur.RootDir, rootB) {
+			break
+		}
+	}
 	tester.Advance(200 * time.Millisecond)
 	if app.ComfyPickerOpen.Peek() {
 		t.Fatal("expected selecting a candidate to close ComfyPickerOpen dialog")
