@@ -285,7 +285,6 @@ export function App() {
               <a href={REPO_LINKS.psLicense} target="_blank" rel="noreferrer">GPL-3.0</a>
               <a className="wide-only" href={REPO_LINKS.psBridgeGithub} target="_blank" rel="noreferrer">{t("桥接源码 (MPL-2.0)", "Bridge (MPL-2.0)")}</a>
               <a className="wide-only" href="/t/henji-ai-ps/llms.txt" target="_blank" rel="noreferrer">llms.txt</a>
-              <a href={REPO_LINKS.icpUrl} target="_blank" rel="noreferrer">{REPO_LINKS.icpLabel}</a>
             </div>
           </footer>
         </section>

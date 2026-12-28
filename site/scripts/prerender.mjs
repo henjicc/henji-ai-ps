@@ -36,10 +36,12 @@ try {
   if (
     typeof appHtml !== "string" ||
     !appHtml.includes("ComfyUI-Henjicc") ||
-    !appHtml.includes("Henji Bridge") ||
-    !appHtml.includes("苏ICP备2026104281号-2")
+    !appHtml.includes("Henji Bridge")
   ) {
-    throw new Error("官网预渲染输出缺少预期核心文案（ComfyUI-Henjicc / Henji Bridge / 备案号），构建中止");
+    throw new Error("官网预渲染输出缺少预期核心文案（ComfyUI-Henjicc / Henji Bridge），构建中止");
+  }
+  if (appHtml.includes("苏ICP备") || appHtml.includes("苏公网安备")) {
+    throw new Error("子路径产品页不得挂载备案号（备案号仅挂主站首页），构建中止");
   }
 
   const template = readFileSync(distHtmlPath, "utf8");

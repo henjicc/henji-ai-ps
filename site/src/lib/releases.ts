@@ -46,8 +46,6 @@ const SHA256_RE = /^[a-f0-9]{64}$/i;
 export const REPO_LINKS = {
   authorHome: "https://henjicc.com/",
   bilibili: "https://space.bilibili.com/39337803",
-  icpUrl: "https://beian.miit.gov.cn/",
-  icpLabel: "苏ICP备2026104281号-2",
   psGithub: `https://github.com/${PS_REPO}`,
   psReleases: `https://github.com/${PS_REPO}/releases`,
   psChangelog: `https://github.com/${PS_REPO}/blob/main/CHANGELOG.md`,
