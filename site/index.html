@@ -86,7 +86,7 @@
             "@id": "https://henjicc.com/t/henji-ai-ps/#software",
             "name": "痕迹 AI · Photoshop 版 (Henji AI for Photoshop)",
             "alternateName": ["痕迹AI", "痕迹 AI PS 插件", "Henji AI PS", "henji-ai-ps"],
-            "description": "开源免费的 Photoshop AI 图像生成与修图插件（Windows x64 悬浮窗版），免 UXP 与 Creative Cloud 登录支持 Photoshop 2021+，集成统一创作面板、扩图/消除/放大/图层拆分工具箱、高速自动对齐与校色、多云端模型直连、流式提示词润色、ComfyUI 双向工作流联动及桌面安装与模型管家。",
+            "description": "开源免费的 Photoshop AI 图像生成与修图插件（Windows x64 原生悬浮窗版），免 UXP 与 Creative Cloud 登录支持 Photoshop 2021+，集成原生 GPU 悬浮窗创作面板、扩图/消除/放大/图层拆分工具箱、原生多核自动对齐与校色、多云端模型直连、流式提示词润色、ComfyUI 双向工作流联动及桌面安装与模型管家。",
             "applicationCategory": "DesignApplication",
             "applicationSubCategory": "Adobe Photoshop AI Plugin & ComfyUI Bridge",
             "operatingSystem": "Windows 10, Windows 11 (x64)",
@@ -104,7 +104,8 @@
             },
             "author": { "@id": "https://henjicc.com/#person" },
             "featureList": [
-              "统一创作面板：融合文生图、多图参考与选区局部精修，支持全图红框上下文、原分辨率内存烘焙四层自动对齐与三阶校色",
+              "原生 GPU 悬浮窗与悬浮球模式：零 WebView2 依赖、单进程轻量化运行，支持工作区停靠、四套 Photoshop 主题自动跟随与全程保留选区蚂蚁线",
+              "统一创作面板：融合文生图、多图参考与选区局部精修，支持全图红框上下文、原生多核四层自动对齐、三阶校色与扩图接缝空间色彩融合",
               "多云端顶尖模型直连（自带 API Key 零抽成，支持多厂商渠道与带参考画面的流式 AI 提示词润色）",
               "专业修图工具箱：AI 扩图（裁剪外拉与自适应高清分条）、AI 消除画笔、智能超分放大、一键图层拆分与 SVG 矢量置入",
               "Henji Bridge v1：与 ComfyUI 本地工作流双向无缝联动，支持显存自适应 K 档分辨率与自动释放显存",
@@ -148,7 +149,7 @@
                 "name": "支持哪些版本的 Photoshop 和操作系统？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "当前支持 Windows 10/11（64 位 x64）与 Adobe Photoshop 2021 (22.0) 及以上版本（含官方版与便携版）。采用外部悬浮窗 + 原生桥接插件架构，不依赖 UXP 与 Creative Cloud 登录；安装后在 Photoshop「文件 → 自动 → 痕迹 AI」打开，桌面安装器支持一键部署插件与 ComfyUI 并原地自动更新。"
+                  "text": "当前支持 Windows 10/11（64 位 x64）与 Adobe Photoshop 2021 (22.0) 及以上版本（含官方版与便携版）。采用原生独立悬浮窗与桥接插件架构，开箱即用，不依赖 WebView2、UXP 与 Creative Cloud 登录；安装后在 Photoshop「文件 → 自动 → 痕迹 AI」打开，桌面安装器支持一键部署插件与 ComfyUI 并原地自动更新。macOS 版本即将发布。"
                 }
               },
               {
@@ -180,7 +181,7 @@
                 "name": "我的 API Key 和画布数据安全吗？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "所有云端 API Key 与远程 ComfyUI 鉴权 Token 均保存在本机私有数据目录中，直接从本机请求你选择的模型服务商或本地 ComfyUI，不经过任何作者中转服务器。软件更新检查采用 Ed25519 公钥签名与双次 SHA-256 完整性校验。"
+                  "text": "所有云端 API Key 与远程 ComfyUI 鉴权 Token 均通过操作系统凭据管理器保存在本机，直接从本机请求你选择的模型服务商或本地 ComfyUI，不经过任何作者中转服务器。软件更新检查采用 Ed25519 公钥签名与 SHA-256 完整性校验。"
                 }
               }
             ]

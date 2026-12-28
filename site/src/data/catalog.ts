@@ -203,9 +203,9 @@ export const COMFY_NODES: readonly ComfyNodeItem[] = [
 export const FAQ_ITEMS: readonly FaqItem[] = [
   {
     qZh: "支持哪些版本的 Photoshop 和系统？",
-    aZh: "当前支持 Windows 10/11（64 位 x64）与 Adobe Photoshop 2021 (22.0) 及以上版本（含官方版与便携版）。采用独立悬浮窗面板 + 原生桥接插件架构，无需 UXP 与 Creative Cloud 登录，安装后在 Photoshop「文件 → 自动 → 痕迹 AI」打开。",
+    aZh: "当前支持 Windows 10/11（64 位 x64）与 Adobe Photoshop 2021 (22.0) 及以上版本（含官方版与便携版）。采用原生独立悬浮窗与桥接插件，开箱即用，无需 UXP 与 Creative Cloud 登录，安装后在 Photoshop「文件 → 自动 → 痕迹 AI」打开。macOS 版本即将发布。",
     qEn: "Which Photoshop versions and operating systems are supported?",
-    aEn: "Currently supports Windows 10/11 (64-bit x64) and Adobe Photoshop 2021 (22.0) or later, including portable builds. Runs as a companion floating panel paired with a native bridge plugin—no UXP or Creative Cloud sign-in required. Launch from File → Automate → Henji AI after installation.",
+    aEn: "Currently supports Windows 10/11 (64-bit x64) and Adobe Photoshop 2021 (22.0) or later, including portable builds. Runs as a native floating panel paired with a bridge plugin—no UXP, extra runtime, or Creative Cloud sign-in required. Launch from File → Automate → Henji AI after installation. macOS support is coming soon.",
   },
   {
     qZh: "没有独立显卡、不装 ComfyUI 也能用吗？",
@@ -221,9 +221,9 @@ export const FAQ_ITEMS: readonly FaqItem[] = [
   },
   {
     qZh: "API Key 与更新包如何保障安全？",
-    aZh: "密钥仅存于本机应用数据目录，请求直连你选择的服务商或本机 ComfyUI，不经作者中转；更新清单采用 Ed25519 公钥验签，安装包附带 SHA-256 校验。",
+    aZh: "密钥通过系统凭据管理器保存在本机，请求直连你选择的服务商或本机 ComfyUI，不经作者中转；更新清单采用 Ed25519 公钥验签，安装包附带 SHA-256 校验。",
     qEn: "How are API keys and updates secured?",
-    aEn: "API keys stay strictly in local app storage with direct requests to your chosen provider or local ComfyUI. Updates are verified with Ed25519 signed manifests and SHA-256 checksums.",
+    aEn: "API keys are stored locally via the OS credential manager, with requests sent directly to your chosen provider or local ComfyUI. Updates are verified with Ed25519 signed manifests and SHA-256 checksums.",
   },
 ];
 

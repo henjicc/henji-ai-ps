@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 产品官网与常见问题 / Website & FAQ
+    url: https://henjicc.com/t/henji-ai-ps/#faq
+    about: 查看下载指引、支持版本与高频问题解答 / Downloads, compatibility, and FAQ.
+  - name: 🧩 ComfyUI-Henjicc 节点仓反馈 / ComfyUI Node Issues
+    url: https://github.com/henjicc/ComfyUI-Henjicc/issues
+    about: 仅涉及 ComfyUI-Henjicc 自定义节点的问题请提交至节点仓 / Report ComfyUI-Henjicc node-only issues here.
+  - name: 🔌 henji-ps-bridge 桥接仓 / Native Bridge Repository
+    url: https://github.com/henjicc/henji-ps-bridge/issues
+    about: Photoshop C++ 原生桥接插件（HenjiBridge.8li）相关问题 / Report HenjiBridge.8li C++ bridge issues here.
