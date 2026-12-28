@@ -22,7 +22,7 @@ const (
 	AboutAuthorName  = "痕继痕迹 (henjicc)"
 	AboutLicenseName = "GPL-3.0"
 	AboutProductURL  = updater.SiteBaseURL + "/"
-	AboutAuthorURL   = "https://www.henjihenji.com/"
+	AboutAuthorURL   = "https://henjicc.com/"
 	AboutGitHubURL   = "https://github.com/henjicc/henji-ai-ps"
 	AboutBilibiliURL = "https://space.bilibili.com/39337803"
 )

@@ -49,12 +49,12 @@ MAX_CURATED_MANIFEST_BYTES = 8 * 1024 * 1024
 MAX_CURATED_TEMPLATE_BYTES = 8 * 1024 * 1024
 CURATED_MANIFEST_URLS: tuple[str, ...] = (
     "https://cdn.jsdelivr.net/gh/henjicc/henji-ai-ps@main/installer/assets/workflows-manifest.json",
-    "https://henjihenji.com/t/henji-ai-ps/workflows/workflows-manifest.json",
+    "https://henjicc.com/t/henji-ai-ps/workflows/workflows-manifest.json",
     "https://raw.githubusercontent.com/henjicc/henji-ai-ps/main/installer/assets/workflows-manifest.json",
 )
 CURATED_TEMPLATE_BASES: tuple[str, ...] = (
     "https://cdn.jsdelivr.net/gh/henjicc/henji-ai-ps@main/installer/assets/templates/",
-    "https://henjihenji.com/t/henji-ai-ps/workflows/templates/",
+    "https://henjicc.com/t/henji-ai-ps/workflows/templates/",
     "https://raw.githubusercontent.com/henjicc/henji-ai-ps/main/installer/assets/templates/",
 )
 
@@ -67,7 +67,7 @@ KNOWN_NODE_PACK_ALIASES: dict[str, dict[str, Any]] = {
         "zip_urls": (
             "https://cnb.cool/henjicc/ComfyUI-Henjicc/-/releases/download/latest/ComfyUI-Henjicc.zip",
             "https://github.com/henjicc/ComfyUI-Henjicc/releases/latest/download/ComfyUI-Henjicc.zip",
-            "https://henjihenji.com/t/henji-ai-ps/ComfyUI-Henjicc.zip",
+            "https://henjicc.com/t/henji-ai-ps/ComfyUI-Henjicc.zip",
         ),
         "git_urls": (
             "https://cnb.cool/henjicc/ComfyUI-Henjicc.git",

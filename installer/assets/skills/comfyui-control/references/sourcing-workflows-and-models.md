@@ -32,7 +32,7 @@ python "<SKILL_DIR>/scripts/comfy_ctl.py" recommend --task "<任务词，如 文
 
 - **公开清单源（按高并发 CDN 优先降级）**：
   1. **主源（jsDelivr CDN）**：`https://cdn.jsdelivr.net/gh/henjicc/henji-ai-ps@main/installer/assets/workflows-manifest.json`
-  2. **国内自有回退**：`https://henjihenji.com/t/henji-ai-ps/workflows/workflows-manifest.json`
+  2. **国内自有回退**：`https://henjicc.com/t/henji-ai-ps/workflows/workflows-manifest.json`
   3. **GitHub Raw 回退**：`https://raw.githubusercontent.com/henjicc/henji-ai-ps/main/installer/assets/workflows-manifest.json`
 - **覆盖范围（8 套调优 2026 图像工作流）**：`Qwen Image 2.1 Turbo`、`Ideogram 4.6`、`MOSS Image`、`Z-Image Turbo`、`Krea 2 Turbo`、`Anima 1.2 Turbo`、`Ming Image 0.2 Design`、`MiniMax H3 Image`，均附已核验的魔搭 ModelScope / HF-Mirror / HuggingFace 权重链接。
 - **极简依赖**：除 ComfyUI 核心外最多仅依赖 1 个轻量可选节点包 `ComfyUI-Henjicc`（若本机已有纯 `comfy-core` 官方模板可用，仍优先原生模板）。
@@ -81,7 +81,7 @@ python "<SKILL_DIR>/scripts/comfy_ctl.py" restart --url <URL> --wait --verify-no
 |---|---|---|---|
 | **1（主选）** | **CNB 高并发直链 ZIP / Git** | ZIP：`https://cnb.cool/henjicc/ComfyUI-Henjicc/-/releases/download/latest/ComfyUI-Henjicc.zip`<br>Git：`https://cnb.cool/henjicc/ComfyUI-Henjicc.git` | 国内高并发免代理首选（ZIP 免 Git 直装） |
 | **2（次选）** | **Comfy Registry / GitHub Release** | Registry ID：`comfyui-henjicc`<br>ZIP：`https://github.com/henjicc/ComfyUI-Henjicc/releases/latest/download/ComfyUI-Henjicc.zip` | Manager / Registry 直装或海外稳定直连 |
-| **3（兜底）** | **国内自有回退 ZIP** | `https://henjihenji.com/t/henji-ai-ps/ComfyUI-Henjicc.zip` | 仅当 CNB 与 GitHub 均不可达时启用 |
+| **3（兜底）** | **国内自有回退 ZIP** | `https://henjicc.com/t/henji-ai-ps/ComfyUI-Henjicc.zip` | 仅当 CNB 与 GitHub 均不可达时启用 |
 
 ---
 

@@ -1901,7 +1901,7 @@ func renderGeneralTabBody(a *AppState, sc *SettingsController, snap *HostSnapsho
 				})
 				PsButton(a, ButtonOptions{
 					Label: a.T("update_btn_website"), Small: true, Variant: BtnSecondary,
-					OnClick: func() { a.RPC("app.openExternal", map[string]any{"url": "https://henjihenji.com/t/henji-ai-ps/"}, nil, nil) },
+					OnClick: func() { a.RPC("app.openExternal", map[string]any{"url": "https://henjicc.com/t/henji-ai-ps/"}, nil, nil) },
 				})
 				PsButton(a, ButtonOptions{
 					Label: a.T("onboarding_btn_reopen"), Small: true, Variant: BtnSecondary,
@@ -1971,7 +1971,7 @@ func renderGeneralTabBody(a *AppState, sc *SettingsController, snap *HostSnapsho
 						OnClick: func() {
 							u := snap.UpdateState.ComfyNode.ReleaseURL
 							if u == "" {
-								u = "https://henjihenji.com/t/henji-ai-ps/#comfyui"
+								u = "https://henjicc.com/t/henji-ai-ps/#comfyui"
 							}
 							a.RPC("app.openExternal", map[string]any{"url": u}, nil, nil)
 						},
@@ -1990,7 +1990,7 @@ func renderGeneralTabBody(a *AppState, sc *SettingsController, snap *HostSnapsho
 			ui.Text(a.T("about_author_license")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
 			ui.Row().Style(s.Gap(8)).Children(func() {
 				for _, link := range []struct{ key, url string }{
-					{"about_link_homepage", "https://www.henjihenji.com/"},
+					{"about_link_homepage", "https://henjicc.com/"},
 					{"about_link_github", "https://github.com/henjicc/henji-ai-ps"},
 					{"about_link_bilibili", "https://space.bilibili.com/39337803"},
 				} {

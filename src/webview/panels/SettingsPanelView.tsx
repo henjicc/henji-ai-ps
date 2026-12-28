@@ -47,7 +47,7 @@ import {
 import { ComfyPreflightCard } from "../components/ComfyPreflightCard";
 
 const ABOUT_EXTERNAL_LINKS = [
-  { labelKey: "about_link_homepage", url: "https://www.henjihenji.com/" },
+  { labelKey: "about_link_homepage", url: "https://henjicc.com/" },
   {
     labelKey: "about_link_github",
     url: "https://github.com/henjicc/henji-ai-ps",
@@ -2410,7 +2410,7 @@ export function SettingsPanelView({
                   variant="secondary"
                   size="sm"
                   onClick={() =>
-                    openExternalUrl("https://henjihenji.com/t/henji-ai-ps/")
+                    openExternalUrl("https://henjicc.com/t/henji-ai-ps/")
                   }
                 >
                   {t("update_btn_website")}
@@ -2529,7 +2529,7 @@ export function SettingsPanelView({
                     void rpc("app.openExternal", {
                       url:
                         snapshot.updateState.comfyNode?.releaseUrl ||
-                        "https://henjihenji.com/t/henji-ai-ps/#comfyui",
+                        "https://henjicc.com/t/henji-ai-ps/#comfyui",
                     })
                   }
                 >

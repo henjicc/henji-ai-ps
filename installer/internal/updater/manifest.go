@@ -17,7 +17,7 @@ const (
 	KeyID           = "henjicc-henji-ai-ps-updater-v1"
 	PublicKeyBase64 = "ykPnFEL2qvjeqHvFKhII6HRgRvvftvhm+mcjtt0DU6o="
 
-	SiteBaseURL       = "https://henjihenji.com/t/henji-ai-ps"
+	SiteBaseURL       = "https://henjicc.com/t/henji-ai-ps"
 	MaxManifestBytes  = 512 * 1024
 	MaxAssetSizeBytes = 512 * 1024 * 1024
 )

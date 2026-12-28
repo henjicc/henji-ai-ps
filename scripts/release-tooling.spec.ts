@@ -77,7 +77,7 @@ describe("CHANGELOG extraction and multi-file version verification", () => {
     expect(body.startsWith("### 核心插件")).toBe(true);
 
     const rendered = buildReleaseNotes(SAMPLE_CHANGELOG, "1.0.1", { includeCnb: true });
-    expect(rendered).toContain("https://henjihenji.com/t/henji-ai-ps/");
+    expect(rendered).toContain("https://henjicc.com/t/henji-ai-ps/");
     expect(rendered).toContain("HenjiAI-PS_1.0.1_windows-x64-installer.exe");
     expect(rendered).toContain("Photoshop 2021 (22.0)");
     expect(rendered).toContain("https://github.com/henjicc/henji-ps-bridge");
@@ -319,7 +319,7 @@ describe("Ed25519 manifest signing, JSONP escaping, and CNB pruning", () => {
     );
     const loadedStubOnly = await loadExistingManifestPayload({
       publicKeyBase64: pubB64,
-      candidates: ["https://henjihenji.com/t/henji-ai-ps/update.json"],
+      candidates: ["https://henjicc.com/t/henji-ai-ps/update.json"],
       fetchImpl: async () => new Response(JSON.stringify(signedStub), { status: 200 }),
     });
     expect(loadedStubOnly.channels.stable).toBeNull();
@@ -343,11 +343,11 @@ describe("Ed25519 manifest signing, JSONP escaping, and CNB pruning", () => {
     const loadedPreferValid = await loadExistingManifestPayload({
       publicKeyBase64: pubB64,
       candidates: [
-        "https://henjihenji.com/t/henji-ai-ps/update.json",
+        "https://henjicc.com/t/henji-ai-ps/update.json",
         "https://github.com/henjicc/henji-ai-ps/releases/download/update-manifest/update.json",
       ],
       fetchImpl: async (url) => {
-        if (String(url).includes("henjihenji.com")) {
+        if (String(url).includes("henjicc.com")) {
           return new Response(JSON.stringify(signedStub), { status: 200 });
         }
         return new Response(JSON.stringify(signedReal009), { status: 200 });

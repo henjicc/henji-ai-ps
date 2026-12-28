@@ -49,8 +49,8 @@
 ## 更新检测、国内分发与对外门面
 
 - **小清单走自有国内加速域、大安装包走镜像与 GitHub**：
-  - 签名更新清单主源：`https://henjihenji.com/t/henji-ai-ps/update.json`（官网静态元数据 `latest.js` 同目录），备用源：CNB `update-manifest` Tag 与 GitHub `update-manifest` Tag；
-  - 配套 `ComfyUI-Henjicc` 节点清单：`https://henjihenji.com/t/henji-ai-ps/comfyui-update.json`（由节点仓发版流独立签署同步，不删除官网既有文件）；
+  - 签名更新清单主源：`https://henjicc.com/t/henji-ai-ps/update.json`（官网静态元数据 `latest.js` 同目录），备用源：CNB `update-manifest` Tag 与 GitHub `update-manifest` Tag；
+  - 配套 `ComfyUI-Henjicc` 节点清单：`https://henjicc.com/t/henji-ai-ps/comfyui-update.json`（由节点仓发版流独立签署同步，不删除官网既有文件）；
   - 大安装包（`.exe` / `.ccx` / `.zip`）主源为 CNB Releases（配置 `CNB_TOKEN` 时自动同步并滚动清理老版本，仅保留最近 2 个正式版与 2 个测试版），GitHub Releases 负责永久历史归档与海外兜底；
   - 严禁在客户端、安装器或官网硬编码第三方公益 GitHub 反代（如 `ghfast.top` / `ghproxy`）或直接请求未认证 `api.github.com` 检查更新。
 - **Ed25519 原始字符串信封验签**：`update.json` 采用 `{ formatVersion, keyId, payload, signature }`，公钥内置于插件、安装器与发布校验脚本，私钥仅存 GitHub Secret `UPDATER_SIGNING_PRIVATE_KEY`（并离线冷备，绝不入库）。发布生成新清单前须拉取已有有效清单合并另一通道，非全 404 失败时立即中止防清空。

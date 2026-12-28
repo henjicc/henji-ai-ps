@@ -6,7 +6,7 @@ export const UPDATER_KEY_ID = "henjicc-henji-ai-ps-updater-v1";
 export const UPDATER_PUBLIC_KEY_BASE64 =
   "ykPnFEL2qvjeqHvFKhII6HRgRvvftvhm+mcjtt0DU6o=";
 
-export const SITE_BASE_URL = "https://henjihenji.com/t/henji-ai-ps";
+export const SITE_BASE_URL = "https://henjicc.com/t/henji-ai-ps";
 export const SITE_DOWNLOAD_URL = `${SITE_BASE_URL}/#download`;
 export const SITE_COMFY_URL = `${SITE_BASE_URL}/#comfyui`;
 export const MAX_MANIFEST_BYTES = 512 * 1024;

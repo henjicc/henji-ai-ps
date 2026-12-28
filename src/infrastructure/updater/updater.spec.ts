@@ -73,6 +73,9 @@ describe("Plugin updater manifest verification, SemVer, and fallback", () => {
 
   it("enforces HTTPS trusted host whitelist", () => {
     expect(
+      isTrustedUpdateUrl("https://henjicc.com/t/henji-ai-ps/update.json"),
+    ).toBe(true);
+    expect(
       isTrustedUpdateUrl("https://henjihenji.com/t/henji-ai-ps/update.json"),
     ).toBe(true);
     expect(
@@ -81,7 +84,7 @@ describe("Plugin updater manifest verification, SemVer, and fallback", () => {
       ),
     ).toBe(true);
     expect(
-      isTrustedUpdateUrl("http://henjihenji.com/t/henji-ai-ps/update.json"),
+      isTrustedUpdateUrl("http://henjicc.com/t/henji-ai-ps/update.json"),
     ).toBe(false);
     expect(
       isTrustedUpdateUrl("https://ghfast.top/https://github.com/a/b"),
@@ -102,7 +105,7 @@ describe("Plugin updater manifest verification, SemVer, and fallback", () => {
             prerelease: false,
             notes: "- 新增签名更新检测",
             releaseUrl: "https://github.com/henjicc/henji-ai-ps/releases/tag/v1.2.0",
-            siteUrl: "https://henjihenji.com/t/henji-ai-ps/",
+            siteUrl: "https://henjicc.com/t/henji-ai-ps/",
             assets: {
               "windows-x86_64": {
                 filename: "HenjiAI-PS_1.2.0_windows-x64-installer.exe",
@@ -151,7 +154,7 @@ describe("Plugin updater manifest verification, SemVer, and fallback", () => {
 
     const mockFetch = (async (input: string | URL | Request) => {
       const url = String(input);
-      if (url.includes("henjihenji.com/t/henji-ai-ps/update.json")) {
+      if (url.includes("henjicc.com/t/henji-ai-ps/update.json")) {
         return new Response("gateway timeout", { status: 504 });
       }
       if (url.includes("github.com/henjicc/henji-ai-ps")) {
@@ -206,7 +209,7 @@ describe("Plugin updater manifest verification, SemVer, and fallback", () => {
             prerelease: false,
             notes: "- 预置空壳清单",
             releaseUrl: "https://github.com/henjicc/henji-ai-ps/releases/tag/v1.0.1",
-            siteUrl: "https://henjihenji.com/t/henji-ai-ps/",
+            siteUrl: "https://henjicc.com/t/henji-ai-ps/",
             assets: {},
           },
           beta: {
@@ -282,7 +285,7 @@ describe("Plugin updater manifest verification, SemVer, and fallback", () => {
             prerelease: false,
             notes: "- 修复与增强",
             releaseUrl: "https://github.com/henjicc/henji-ai-ps/releases/tag/v0.1.1",
-            siteUrl: "https://henjihenji.com/t/henji-ai-ps/",
+            siteUrl: "https://henjicc.com/t/henji-ai-ps/",
             assets: {
               ccx: {
                 filename: "HenjiAI-PS_0.1.1.ccx",

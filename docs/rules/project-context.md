@@ -31,7 +31,7 @@ template_version: 34
 | SDK 宿主桥接               | [src/infrastructure/ai-sdk](../../src/infrastructure/ai-sdk/)                                        |
 | 自动检查、发版与官网部署 | [check.yml](../../.github/workflows/check.yml)、[release.yml](../../.github/workflows/release.yml)、[deploy-site-ecs.yml](../../.github/workflows/deploy-site-ecs.yml) |
 | 版本单一事实源与更新清单 | [CHANGELOG.md](../../CHANGELOG.md)、[verify-release-version.mjs](../../scripts/verify-release-version.mjs)、[release-notes.mjs](../../scripts/release-notes.mjs)、[updater-manifest.mjs](../../scripts/updater-manifest.mjs)、[publish-update-mirror.mjs](../../scripts/publish-update-mirror.mjs) |
-| 应用内与安装器更新检测 | [src/infrastructure/updater](../../src/infrastructure/updater/)、[installer/internal/updater](../../installer/internal/updater/)（主源 `https://henjihenji.com/t/henji-ai-ps/update.json` + CNB / GitHub 备用，Ed25519 验签） |
+| 应用内与安装器更新检测 | [src/infrastructure/updater](../../src/infrastructure/updater/)、[installer/internal/updater](../../installer/internal/updater/)（主源 `https://henjicc.com/t/henji-ai-ps/update.json` + CNB / GitHub 备用，Ed25519 验签） |
 | 产品静态官网（含 ComfyUI 专题） | [site](../../site/)、[vite.site.config.ts](../../vite.site.config.ts)、[tsconfig.site.json](../../tsconfig.site.json)（线上路径 `https://henjicc.com/t/henji-ai-ps/`，构建期静态预渲染） |
 | ComfyUI 双仓联动与桥接契约 | [comfyui-co-dev.md](comfyui-co-dev.md)、[src/infrastructure/comfyui](../../src/infrastructure/comfyui/) |
 | 桌面安装与模型管家（MyGo） | [installer](../../installer/)（独立 Go 模块，当前主力分发 Windows 64 位 `windows/amd64` 离线安装包，`//go:embed` 打包悬浮窗程序 `henji-companion.exe`、桥接插件 `HenjiBridge.8li`、8 套精选工作流 API+UI 模板与 `comfyui-control` Skill，内置自更新与节点签名拉取） |

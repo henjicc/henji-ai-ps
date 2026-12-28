@@ -6,7 +6,7 @@ export const UPDATER_PUBLIC_KEY_BASE64 = "ykPnFEL2qvjeqHvFKhII6HRgRvvftvhm+mcjtt
 
 export const GITHUB_REPO = "henjicc/henji-ai-ps";
 export const CNB_REPO = "henjicc/henji-ai-ps";
-export const SITE_BASE_URL = "https://henjihenji.com/t/henji-ai-ps";
+export const SITE_BASE_URL = "https://henjicc.com/t/henji-ai-ps";
 
 export const MANIFEST_TAG = "update-manifest";
 export const MANIFEST_FILENAME = "update.json";

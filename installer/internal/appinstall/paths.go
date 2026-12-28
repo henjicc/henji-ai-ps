@@ -25,7 +25,7 @@ const (
 	MacShortcutName    = "痕迹 AI（Photoshop 版）.app"
 	Publisher          = "痕继痕迹 (henjicc)"
 	UninstallRegSubkey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\com.henjicc.henji-ai-ps.installer`
-	URLInfoAbout       = "https://henjihenji.com/t/henji-ai-ps/"
+	URLInfoAbout       = "https://henjicc.com/t/henji-ai-ps/"
 	UpdateCacheDirName = "henji-ai-ps-updates"
 	PrefsDirName       = "HenjiAI-PS-Installer"
 )
