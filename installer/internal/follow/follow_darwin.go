@@ -7,11 +7,11 @@ import (
 	"os"
 	"sync"
 	"sync/atomic"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
-	"time"
 )
 
 // macOS window following WITHOUT Accessibility (AXUIElement) or Screen Recording permissions:
@@ -21,18 +21,20 @@ import (
 //     kCGWindowName requires Screen Recording, and we match strictly by PID + layer 0).
 //   - NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier detects whether Photoshop
 //     or this companion is active without Accessibility permissions.
-//   - Positioning and z-ordering our own NSWindow runs on the macOS main queue via dispatch_async_f.
+//   - Live titlebar & floating-ball dragging reads [NSEvent mouseLocation] in AppKit screen points,
+//     and positioning / z-ordering our own NSPanel runs on the macOS main queue via dispatch_async_f.
 
 const (
-	cgWindowListOptionOnScreenOnly         uint32 = 1 << 0
-	cgWindowListOptionExcludeDesktopElems  uint32 = 1 << 4
-	cgNullWindowID                         uint32 = 0
-	cfNumberSInt32Type                            = 3
-	cfNumberSInt64Type                            = 4
-	nsNormalWindowLevel                    int64  = 0
-	nsFloatingWindowLevel                  int64  = 3
-	nsWindowAbove                          int64  = 1
-	nsApplicationActivateIgnoringOtherApps uint64 = 1 << 1
+	cgWindowListOptionOnScreenOnly        uint32 = 1 << 0
+	cgWindowListOptionExcludeDesktopElems uint32 = 1 << 4
+	cgNullWindowID                        uint32 = 0
+	cfNumberSInt32Type                           = 3
+	cfNumberSInt64Type                           = 4
+	nsNormalWindowLevel                   int64  = 0
+	nsFloatingWindowLevel                 int64  = 3
+	nsWindowAbove                         int64  = 1
+	nsApplicationActivateIgnoringOtherApp uint64 = 1 << 1
+	maxActiveDisplays                     uint32 = 16
 )
 
 type cgPoint struct{ X, Y float64 }
@@ -49,6 +51,7 @@ type darwinAPIs struct {
 	cgRectMakeWithDict         func(dict uintptr, rect *cgRect) bool
 	cgMainDisplayID            func() uint32
 	cgDisplayBounds            func(display uint32) cgRect
+	cgGetActiveDisplayList     func(maxDisplays uint32, activeDisplays *uint32, displayCount *uint32) int32
 
 	cfArrayGetCount       func(arr uintptr) int
 	cfArrayGetValueAtIdx  func(arr uintptr, idx int) uintptr
@@ -65,11 +68,13 @@ type darwinAPIs struct {
 
 	clsNSWorkspace          objc.Class
 	clsNSRunningApplication objc.Class
+	clsNSEvent              objc.Class
 	selSharedWorkspace      objc.SEL
 	selFrontmostApp         objc.SEL
 	selProcessIdentifier    objc.SEL
 	selRunningAppWithPID    objc.SEL
 	selActivateWithOptions  objc.SEL
+	selMouseLocation        objc.SEL
 	selFrame                objc.SEL
 	selSetFrameOrigin       objc.SEL
 	selSetLevel             objc.SEL
@@ -77,6 +82,8 @@ type darwinAPIs struct {
 	selOrderWindowRelTo     objc.SEL
 	selOrderOut             objc.SEL
 	selMakeKeyAndOrderFront objc.SEL
+	selResignKeyWindow      objc.SEL
+	selIsKeyWindow          objc.SEL
 	selIsMiniaturized       objc.SEL
 	selDeminiaturize        objc.SEL
 }
@@ -98,6 +105,7 @@ func loadDarwinAPIs() *darwinAPIs {
 		purego.RegisterLibFunc(&macAPI.cgRectMakeWithDict, cg, "CGRectMakeWithDictionaryRepresentation")
 		purego.RegisterLibFunc(&macAPI.cgMainDisplayID, cg, "CGMainDisplayID")
 		purego.RegisterLibFunc(&macAPI.cgDisplayBounds, cg, "CGDisplayBounds")
+		purego.RegisterLibFunc(&macAPI.cgGetActiveDisplayList, cg, "CGGetActiveDisplayList")
 
 		purego.RegisterLibFunc(&macAPI.cfArrayGetCount, cf, "CFArrayGetCount")
 		purego.RegisterLibFunc(&macAPI.cfArrayGetValueAtIdx, cf, "CFArrayGetValueAtIndex")
@@ -129,11 +137,13 @@ func loadDarwinAPIs() *darwinAPIs {
 
 		macAPI.clsNSWorkspace = objc.GetClass("NSWorkspace")
 		macAPI.clsNSRunningApplication = objc.GetClass("NSRunningApplication")
+		macAPI.clsNSEvent = objc.GetClass("NSEvent")
 		macAPI.selSharedWorkspace = objc.RegisterName("sharedWorkspace")
 		macAPI.selFrontmostApp = objc.RegisterName("frontmostApplication")
 		macAPI.selProcessIdentifier = objc.RegisterName("processIdentifier")
 		macAPI.selRunningAppWithPID = objc.RegisterName("runningApplicationWithProcessIdentifier:")
 		macAPI.selActivateWithOptions = objc.RegisterName("activateWithOptions:")
+		macAPI.selMouseLocation = objc.RegisterName("mouseLocation")
 		macAPI.selFrame = objc.RegisterName("frame")
 		macAPI.selSetFrameOrigin = objc.RegisterName("setFrameOrigin:")
 		macAPI.selSetLevel = objc.RegisterName("setLevel:")
@@ -141,6 +151,8 @@ func loadDarwinAPIs() *darwinAPIs {
 		macAPI.selOrderWindowRelTo = objc.RegisterName("orderWindow:relativeTo:")
 		macAPI.selOrderOut = objc.RegisterName("orderOut:")
 		macAPI.selMakeKeyAndOrderFront = objc.RegisterName("makeKeyAndOrderFront:")
+		macAPI.selResignKeyWindow = objc.RegisterName("resignKeyWindow")
+		macAPI.selIsKeyWindow = objc.RegisterName("isKeyWindow")
 		macAPI.selIsMiniaturized = objc.RegisterName("isMiniaturized")
 		macAPI.selDeminiaturize = objc.RegisterName("deminiaturize:")
 		macAPI.ready = true
@@ -181,18 +193,24 @@ func dispatchMain(api *darwinAPIs, fn func()) {
 }
 
 // Follower polls Photoshop's on-screen window rect via CGWindowListCopyWindowInfo
-// and adjusts our NSWindow on the main queue without requiring Accessibility permission.
+// and adjusts our NSPanel/NSWindow on the main queue without requiring Accessibility permission.
 type Follower struct {
-	self          objc.ID
-	pid           atomic.Int32
-	stopCh        chan struct{}
-	stopOnce      sync.Once
-	mu            sync.Mutex
-	att           offset
-	lastHostRect  Rect
-	lastSelfRect  Rect
-	onStateChange func(WindowState)
-	onDockChange  func(Edge)
+	self      objc.ID
+	pid       atomic.Int32
+	collapsed atomic.Bool
+	dragging  atomic.Bool
+	stopCh    chan struct{}
+	stopOnce  sync.Once
+
+	mu                sync.Mutex
+	att               offset
+	lastHostRect      Rect
+	lastSelfRect      Rect
+	dragStartMouse    cgPoint
+	dragStartOrigin   cgPoint
+	onStateChange     func(WindowState)
+	onDockChange      func(Edge)
+	onCollapsedChange func(bool)
 }
 
 func Start(window uintptr) *Follower {
@@ -220,36 +238,239 @@ func (f *Follower) SetOnDockChange(fn func(Edge)) {
 	f.mu.Unlock()
 }
 
+func (f *Follower) SetOnCollapsedChange(fn func(bool)) {
+	f.mu.Lock()
+	f.onCollapsedChange = fn
+	f.mu.Unlock()
+}
+
 func (f *Follower) DockEdge() Edge {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.att.edge
 }
 
-func (f *Follower) ToggleDock() {
-	f.mu.Lock()
-	next := EdgeRight
-	if f.att.edge != EdgeNone {
-		next = EdgeNone
+func (f *Follower) setAttachmentLocked(next offset) func() {
+	prevEdge := f.att.edge
+	f.att = next
+	if prevEdge == next.edge || f.onDockChange == nil {
+		return nil
 	}
-	f.att = offset{edge: next, inside: false}
 	cb := f.onDockChange
+	edge := next.edge
+	return func() { go cb(edge) }
+}
+
+func (f *Follower) ToggleDock() {
+	api := loadDarwinAPIs()
+	if api == nil || f.self == 0 {
+		return
+	}
+	targetPID := f.pid.Load()
+	hostRect, _, hasHost := Rect{}, int64(0), false
+	if targetPID > 0 {
+		hostRect, _, hasHost = queryMainWindowQuartz(api, targetPID)
+	}
+	primaryH := primaryDisplayHeight(api)
+	allMons, primaryMon := queryAllMonitorsQuartz(api)
+
+	dispatchMain(api, func() {
+		curFrame := objc.Send[cgRect](f.self, api.selFrame)
+		selfQuartz := appKitToQuartzRect(curFrame, primaryH)
+
+		f.mu.Lock()
+		var next offset
+		if f.att.edge != EdgeNone || !hasHost {
+			next = offset{edge: EdgeNone}
+		} else {
+			hostMon := bestMonitorForRect(hostRect, allMons, primaryMon)
+			next = ToggleDockOffset(f.att, selfQuartz, hostRect, hostMon, hostMon, allMons, 96)
+		}
+		dockNotify := f.setAttachmentLocked(next)
+		stateCB := f.onStateChange
+		f.mu.Unlock()
+
+		if hasHost && next.edge != EdgeNone {
+			hostMon := bestMonitorForRect(hostRect, allMons, primaryMon)
+			winW, winH := selfQuartz.Width(), selfQuartz.Height()
+			nx, ny := resolveAlignedPosition(next, winW, winH, hostRect, hostMon, hostMon, allMons)
+			appKitY := primaryH - (float64(ny) + curFrame.Size.Height)
+			objc.Send[struct{}](f.self, api.selSetFrameOrigin, cgPoint{X: float64(nx), Y: appKitY})
+			selfQuartz = Rect{Left: nx, Top: ny, Right: nx + winW, Bottom: ny + winH}
+			f.mu.Lock()
+			f.lastSelfRect = selfQuartz
+			f.lastHostRect = hostRect
+			f.mu.Unlock()
+		}
+
+		if dockNotify != nil {
+			dockNotify()
+		}
+		if stateCB != nil && !f.collapsed.Load() {
+			st := WindowState{
+				Width:       int(selfQuartz.Width()),
+				Height:      int(selfQuartz.Height()),
+				X:           selfQuartz.Left,
+				Y:           selfQuartz.Top,
+				HasPos:      true,
+				DockEdge:    next.edge,
+				DockInside:  next.inside,
+				DockOffsetY: next.dy,
+			}
+			go stateCB(st)
+		}
+	})
+}
+
+func (f *Follower) IsCollapsed() bool {
+	return f.collapsed.Load()
+}
+
+func (f *Follower) SetCustomCollapsed(collapsed bool) {
+	prev := f.collapsed.Swap(collapsed)
+	var dockNotify func()
+	var collapseCB func(bool)
+	f.mu.Lock()
+	if collapsed {
+		dockNotify = f.setAttachmentLocked(offset{})
+	}
+	if prev != collapsed {
+		collapseCB = f.onCollapsedChange
+	}
 	f.mu.Unlock()
-	if cb != nil {
-		go cb(next)
+	if dockNotify != nil {
+		dockNotify()
+	}
+	if collapseCB != nil {
+		go collapseCB(collapsed)
+	}
+	if collapsed {
+		f.RestoreHostFocus()
 	}
 }
 
-func (f *Follower) IsCollapsed() bool               { return false }
-func (f *Follower) SetCustomCollapsed(bool)         {}
-func (f *Follower) SetOnCollapsedChange(func(bool)) {}
-func (f *Follower) SetCollapsed(bool, int) bool     { return false }
-func (f *Follower) BeginBallDrag()                  {}
-func (f *Follower) UpdateBallDrag()                 {}
-func (f *Follower) EndBallDrag()                    {}
-func (f *Follower) NotifyMoveSizeEnd()              {}
-func (f *Follower) SelfThreadID() uint32            { return 0 }
-func (f *Follower) SelfHWND() uintptr               { return uintptr(f.self) }
+func (f *Follower) SetCollapsed(collapsed bool, _ int) bool {
+	f.SetCustomCollapsed(collapsed)
+	return collapsed
+}
+
+// BeginBallDrag anchors a direct AppKit window drag (used by both the companion titlebar
+// and the collapsed floating ball in shell.go) without activating the companion app.
+func (f *Follower) BeginBallDrag() {
+	api := loadDarwinAPIs()
+	if api == nil || f.self == 0 || api.clsNSEvent == 0 {
+		return
+	}
+	f.dragging.Store(true)
+	dispatchMain(api, func() {
+		mouse := objc.Send[cgPoint](objc.ID(api.clsNSEvent), api.selMouseLocation)
+		frame := objc.Send[cgRect](f.self, api.selFrame)
+		f.mu.Lock()
+		f.dragStartMouse = mouse
+		f.dragStartOrigin = frame.Origin
+		f.mu.Unlock()
+	})
+}
+
+// UpdateBallDrag moves the window smoothly with the live AppKit cursor position.
+func (f *Follower) UpdateBallDrag() {
+	if !f.dragging.Load() {
+		return
+	}
+	api := loadDarwinAPIs()
+	if api == nil || f.self == 0 || api.clsNSEvent == 0 {
+		return
+	}
+	dispatchMain(api, func() {
+		if !f.dragging.Load() {
+			return
+		}
+		mouse := objc.Send[cgPoint](objc.ID(api.clsNSEvent), api.selMouseLocation)
+		f.mu.Lock()
+		startMouse := f.dragStartMouse
+		startOrigin := f.dragStartOrigin
+		f.mu.Unlock()
+		nx := startOrigin.X + (mouse.X - startMouse.X)
+		ny := startOrigin.Y + (mouse.Y - startMouse.Y)
+		objc.Send[struct{}](f.self, api.selSetFrameOrigin, cgPoint{X: nx, Y: ny})
+	})
+}
+
+// EndBallDrag finishes dragging, clamps the window onto visible monitors, evaluates
+// magnetic docking against Photoshop when expanded, and persists WindowState.
+func (f *Follower) EndBallDrag() {
+	if !f.dragging.Swap(false) {
+		return
+	}
+	api := loadDarwinAPIs()
+	if api == nil || f.self == 0 {
+		return
+	}
+	targetPID := f.pid.Load()
+	hostRect, _, hasHost := Rect{}, int64(0), false
+	if targetPID > 0 {
+		hostRect, _, hasHost = queryMainWindowQuartz(api, targetPID)
+	}
+	primaryH := primaryDisplayHeight(api)
+	allMons, primaryMon := queryAllMonitorsQuartz(api)
+	isCollapsed := f.collapsed.Load()
+
+	dispatchMain(api, func() {
+		curFrame := objc.Send[cgRect](f.self, api.selFrame)
+		selfQuartz := appKitToQuartzRect(curFrame, primaryH)
+		winW, winH := selfQuartz.Width(), selfQuartz.Height()
+
+		nx, ny := NormalizeRestoredOrigin(selfQuartz.Left, selfQuartz.Top, winW, winH, allMons, primaryMon)
+		nextAtt := offset{}
+		if !isCollapsed && hasHost {
+			dropped := Rect{Left: nx, Top: ny, Right: nx + winW, Bottom: ny + winH}
+			nextAtt = attach(dropped, hostRect)
+			if nextAtt.edge != EdgeNone {
+				hostMon := bestMonitorForRect(hostRect, allMons, primaryMon)
+				nx, ny = resolveAlignedPosition(nextAtt, winW, winH, hostRect, hostMon, hostMon, allMons)
+			}
+		}
+		if nx != selfQuartz.Left || ny != selfQuartz.Top {
+			appKitY := primaryH - (float64(ny) + curFrame.Size.Height)
+			objc.Send[struct{}](f.self, api.selSetFrameOrigin, cgPoint{X: float64(nx), Y: appKitY})
+			selfQuartz = Rect{Left: nx, Top: ny, Right: nx + winW, Bottom: ny + winH}
+		}
+
+		f.mu.Lock()
+		f.lastSelfRect = selfQuartz
+		if hasHost {
+			f.lastHostRect = hostRect
+		}
+		var dockNotify func()
+		if !isCollapsed {
+			dockNotify = f.setAttachmentLocked(nextAtt)
+		}
+		stateCB := f.onStateChange
+		att := f.att
+		f.mu.Unlock()
+
+		if dockNotify != nil {
+			dockNotify()
+		}
+		if stateCB != nil && !isCollapsed {
+			st := WindowState{
+				Width:       int(winW),
+				Height:      int(winH),
+				X:           selfQuartz.Left,
+				Y:           selfQuartz.Top,
+				HasPos:      true,
+				DockEdge:    att.edge,
+				DockInside:  att.inside,
+				DockOffsetY: att.dy,
+			}
+			go stateCB(st)
+		}
+	})
+}
+
+func (f *Follower) NotifyMoveSizeEnd()                     {}
+func (f *Follower) SelfThreadID() uint32                   { return 0 }
+func (f *Follower) SelfHWND() uintptr                      { return uintptr(f.self) }
 func (f *Follower) SetActivationHooks(func(), func(uint32)) {}
 
 func (f *Follower) Restore(st WindowState) {
@@ -257,23 +478,42 @@ func (f *Follower) Restore(st WindowState) {
 	if api == nil || f.self == 0 {
 		return
 	}
+	var dockNotify func()
 	f.mu.Lock()
 	if st.DockEdge != EdgeNone {
-		f.att = offset{edge: st.DockEdge, inside: st.DockInside, dy: st.DockOffsetY}
+		dx := int32(0)
+		if st.DockEdge == EdgeRight && st.DockInside && st.Width > 0 {
+			dx = -int32(st.Width)
+		} else if st.DockEdge == EdgeLeft && !st.DockInside && st.Width > 0 {
+			dx = -int32(st.Width)
+		}
+		dockNotify = f.setAttachmentLocked(offset{edge: st.DockEdge, inside: st.DockInside, dx: dx, dy: st.DockOffsetY})
 	}
 	f.mu.Unlock()
+	if dockNotify != nil {
+		dockNotify()
+	}
 	if !st.HasPos {
 		return
 	}
+	allMons, primaryMon := queryAllMonitorsQuartz(api)
+	primaryH := primaryDisplayHeight(api)
 	dispatchMain(api, func() {
-		primaryH := primaryDisplayHeight(api)
 		cur := objc.Send[cgRect](f.self, api.selFrame)
-		winH := cur.Size.Height
-		if winH <= 0 {
-			winH = 680
+		winW := int32(math.Round(cur.Size.Width))
+		winH := int32(math.Round(cur.Size.Height))
+		if winW <= 0 {
+			winW = 392
 		}
-		appKitY := primaryH - (float64(st.Y) + winH)
-		objc.Send[struct{}](f.self, api.selSetFrameOrigin, cgPoint{X: float64(st.X), Y: appKitY})
+		if winH <= 0 {
+			winH = 712
+		}
+		nx, ny := NormalizeRestoredOrigin(st.X, st.Y, winW, winH, allMons, primaryMon)
+		appKitY := primaryH - (float64(ny) + cur.Size.Height)
+		objc.Send[struct{}](f.self, api.selSetFrameOrigin, cgPoint{X: float64(nx), Y: appKitY})
+		f.mu.Lock()
+		f.lastSelfRect = Rect{Left: nx, Top: ny, Right: nx + winW, Bottom: ny + winH}
+		f.mu.Unlock()
 	})
 }
 
@@ -286,26 +526,44 @@ func (f *Follower) Present() {
 		if objc.Send[bool](f.self, api.selIsMiniaturized) {
 			objc.Send[struct{}](f.self, api.selDeminiaturize, objc.ID(0))
 		}
+		objc.Send[struct{}](f.self, api.selOrderFrontRegardless)
 		objc.Send[struct{}](f.self, api.selMakeKeyAndOrderFront, objc.ID(0))
 	})
 }
 
 func (f *Follower) FocusHost() {
 	api := loadDarwinAPIs()
-	pid := f.pid.Load()
-	if api == nil || pid <= 0 || api.clsNSRunningApplication == 0 {
+	if api == nil {
 		return
 	}
+	pid := f.pid.Load()
+	selfPID := int32(os.Getpid())
+	frontPID := frontmostPID(api)
 	dispatchMain(api, func() {
-		app := objc.Send[objc.ID](objc.ID(api.clsNSRunningApplication), api.selRunningAppWithPID, pid)
-		if app != 0 {
-			objc.Send[bool](app, api.selActivateWithOptions, nsApplicationActivateIgnoringOtherApps)
+		// Relinquish NSPanel key-window input immediately so Photoshop single-key shortcuts work,
+		// without deactivating Photoshop if Photoshop is already the active frontmost app.
+		if f.self != 0 && objc.Send[bool](f.self, api.selIsKeyWindow) {
+			objc.Send[struct{}](f.self, api.selResignKeyWindow)
+		}
+		if pid > 0 && api.clsNSRunningApplication != 0 && (frontPID == selfPID || frontPID == pid) {
+			app := objc.Send[objc.ID](objc.ID(api.clsNSRunningApplication), api.selRunningAppWithPID, pid)
+			if app != 0 && frontPID != pid {
+				objc.Send[bool](app, api.selActivateWithOptions, nsApplicationActivateIgnoringOtherApp)
+			}
 		}
 	})
 }
 
 func (f *Follower) ActivateForTextInput() bool {
-	f.Present()
+	api := loadDarwinAPIs()
+	if api == nil || f.self == 0 {
+		return false
+	}
+	dispatchMain(api, func() {
+		if !objc.Send[bool](f.self, api.selIsKeyWindow) {
+			objc.Send[struct{}](f.self, api.selMakeKeyAndOrderFront, objc.ID(0))
+		}
+	})
 	return true
 }
 
@@ -338,11 +596,11 @@ func (f *Follower) loop() {
 }
 
 func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
+	if f.dragging.Load() {
+		return
+	}
 	targetPID := f.pid.Load()
 	if targetPID <= 0 {
-		dispatchMain(api, func() {
-			objc.Send[struct{}](f.self, api.selSetLevel, nsNormalWindowLevel)
-		})
 		return
 	}
 	hostRect, hostWinNum, ok := queryMainWindowQuartz(api, targetPID)
@@ -351,35 +609,41 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 	}
 	frontPID := frontmostPID(api)
 	primaryH := primaryDisplayHeight(api)
-	monRect := Rect{Left: 0, Top: 0, Right: int32(math.Round(api.cgDisplayBounds(api.cgMainDisplayID()).Size.Width)), Bottom: int32(math.Round(primaryH))}
+	allMons, primaryMon := queryAllMonitorsQuartz(api)
+	hostMon := bestMonitorForRect(hostRect, allMons, primaryMon)
+	isCollapsed := f.collapsed.Load()
 
 	dispatchMain(api, func() {
+		if f.dragging.Load() {
+			return
+		}
 		// 1. Update z-order: float above Photoshop when Photoshop or companion is frontmost,
-		// otherwise drop to normal level directly above Photoshop so other apps aren't covered.
+		// otherwise drop to normal level directly above Photoshop so third-party apps aren't covered.
 		if frontPID == targetPID || frontPID == selfPID {
 			objc.Send[struct{}](f.self, api.selSetLevel, nsFloatingWindowLevel)
-			objc.Send[struct{}](f.self, api.selOrderFrontRegardless)
 		} else {
+			if objc.Send[bool](f.self, api.selIsKeyWindow) {
+				objc.Send[struct{}](f.self, api.selResignKeyWindow)
+			}
 			objc.Send[struct{}](f.self, api.selSetLevel, nsNormalWindowLevel)
 			if hostWinNum > 0 {
 				objc.Send[struct{}](f.self, api.selOrderWindowRelTo, nsWindowAbove, int64(hostWinNum))
 			}
 		}
 
-		// 2. Track user moves of our own window and align when host moves.
-		curFrame := objc.Send[cgRect](f.self, api.selFrame)
-		selfQuartz := Rect{
-			Left:   int32(math.Round(curFrame.Origin.X)),
-			Top:    int32(math.Round(primaryH - (curFrame.Origin.Y + curFrame.Size.Height))),
-			Right:  int32(math.Round(curFrame.Origin.X + curFrame.Size.Width)),
-			Bottom: int32(math.Round(primaryH - curFrame.Origin.Y)),
+		if isCollapsed {
+			return
 		}
+
+		// 2. Track user moves/resizes of our own window and follow when Photoshop moves.
+		curFrame := objc.Send[cgRect](f.self, api.selFrame)
+		selfQuartz := appKitToQuartzRect(curFrame, primaryH)
 
 		f.mu.Lock()
 		selfMoved := f.lastSelfRect != (Rect{}) && selfQuartz != f.lastSelfRect
 		hostMoved := f.lastHostRect != (Rect{}) && hostRect != f.lastHostRect
 		if selfMoved {
-			f.att = attach(selfQuartz, hostRect)
+			dockNotify := f.setAttachmentLocked(attach(selfQuartz, hostRect))
 			f.lastSelfRect = selfQuartz
 			cb := f.onStateChange
 			st := WindowState{
@@ -393,14 +657,18 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 				DockOffsetY: f.att.dy,
 			}
 			f.mu.Unlock()
+			if dockNotify != nil {
+				dockNotify()
+			}
 			if cb != nil {
 				go cb(st)
 			}
 			return
 		}
+		var initDockNotify func()
 		if f.lastHostRect == (Rect{}) {
 			if f.att.edge == EdgeNone {
-				f.att = attach(selfQuartz, hostRect)
+				initDockNotify = f.setAttachmentLocked(attach(selfQuartz, hostRect))
 			}
 			f.lastHostRect = hostRect
 			f.lastSelfRect = selfQuartz
@@ -408,6 +676,9 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 		att := f.att
 		f.lastHostRect = hostRect
 		f.mu.Unlock()
+		if initDockNotify != nil {
+			initDockNotify()
+		}
 
 		if hostMoved && att.edge != EdgeNone {
 			winW, winH := selfQuartz.Width(), selfQuartz.Height()
@@ -424,7 +695,7 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 					att.dx = -winW
 				}
 			}
-			nx, ny := resolveAlignedPosition(att, winW, winH, hostRect, monRect, monRect, []Rect{monRect})
+			nx, ny := resolveAlignedPosition(att, winW, winH, hostRect, hostMon, hostMon, allMons)
 			appKitY := primaryH - (float64(ny) + curFrame.Size.Height)
 			objc.Send[struct{}](f.self, api.selSetFrameOrigin, cgPoint{X: float64(nx), Y: appKitY})
 			f.mu.Lock()
@@ -432,6 +703,66 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 			f.mu.Unlock()
 		}
 	})
+}
+
+func appKitToQuartzRect(frame cgRect, primaryH float64) Rect {
+	return Rect{
+		Left:   int32(math.Round(frame.Origin.X)),
+		Top:    int32(math.Round(primaryH - (frame.Origin.Y + frame.Size.Height))),
+		Right:  int32(math.Round(frame.Origin.X + frame.Size.Width)),
+		Bottom: int32(math.Round(primaryH - frame.Origin.Y)),
+	}
+}
+
+func cgRectToQuartz(r cgRect) Rect {
+	return Rect{
+		Left:   int32(math.Round(r.Origin.X)),
+		Top:    int32(math.Round(r.Origin.Y)),
+		Right:  int32(math.Round(r.Origin.X + r.Size.Width)),
+		Bottom: int32(math.Round(r.Origin.Y + r.Size.Height)),
+	}
+}
+
+func queryAllMonitorsQuartz(api *darwinAPIs) (all []Rect, primary Rect) {
+	mainBounds := api.cgDisplayBounds(api.cgMainDisplayID())
+	primary = cgRectToQuartz(mainBounds)
+	if primary.Empty() {
+		primary = Rect{Left: 0, Top: 0, Right: 1920, Bottom: 1080}
+	}
+	if api.cgGetActiveDisplayList == nil {
+		return []Rect{primary}, primary
+	}
+	var ids [maxActiveDisplays]uint32
+	var count uint32
+	if api.cgGetActiveDisplayList(maxActiveDisplays, &ids[0], &count) != 0 || count == 0 {
+		return []Rect{primary}, primary
+	}
+	if count > maxActiveDisplays {
+		count = maxActiveDisplays
+	}
+	all = make([]Rect, 0, int(count))
+	for i := uint32(0); i < count; i++ {
+		r := cgRectToQuartz(api.cgDisplayBounds(ids[i]))
+		if !r.Empty() {
+			all = append(all, r)
+		}
+	}
+	if len(all) == 0 {
+		all = []Rect{primary}
+	}
+	return all, primary
+}
+
+func bestMonitorForRect(target Rect, all []Rect, fallback Rect) Rect {
+	best := fallback
+	var bestArea int64
+	for _, m := range all {
+		if a := target.IntersectionArea(m); a > bestArea {
+			bestArea = a
+			best = m
+		}
+	}
+	return best
 }
 
 func primaryDisplayHeight(api *darwinAPIs) float64 {
@@ -502,12 +833,7 @@ func queryMainWindowQuartz(api *darwinAPIs, targetPID int32) (Rect, int64, bool)
 		area := int64(r.Size.Width * r.Size.Height)
 		if area > bestArea {
 			bestArea = area
-			bestRect = Rect{
-				Left:   int32(math.Round(r.Origin.X)),
-				Top:    int32(math.Round(r.Origin.Y)),
-				Right:  int32(math.Round(r.Origin.X + r.Size.Width)),
-				Bottom: int32(math.Round(r.Origin.Y + r.Size.Height)),
-			}
+			bestRect = cgRectToQuartz(r)
 			if api.kNumber != 0 {
 				if numObj := api.cfDictionaryGetValue(dict, api.kNumber); numObj != 0 {
 					var num int64

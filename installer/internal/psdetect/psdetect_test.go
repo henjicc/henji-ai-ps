@@ -95,6 +95,23 @@ func TestCcxConflictAndInstalledManifestDetection(t *testing.T) {
 	if got := ReadInstalledBridgeVersion(pluginsDir); got != "0.1.0" {
 		t.Fatalf("expected unversioned prototype bridge fallback 0.1.0, got %q", got)
 	}
+	_ = os.Remove(fakeBridge)
+
+	macBridgeContents := filepath.Join(pluginsDir, MacBridgeBundleName, "Contents")
+	if err := os.MkdirAll(macBridgeContents, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	macBridgePlist := `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+	<key>CFBundleIdentifier</key><string>com.henjicc.ps-bridge</string>
+	<key>CFBundleShortVersionString</key><string>0.5.0</string>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(macBridgeContents, "Info.plist"), []byte(macBridgePlist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := ReadInstalledBridgeVersion(pluginsDir); got != "0.5.0" {
+		t.Fatalf("expected macOS 0.x bridge version 0.5.0, got %q", got)
+	}
 }
 
 func TestResolveMacPhotoshopAppBundle(t *testing.T) {

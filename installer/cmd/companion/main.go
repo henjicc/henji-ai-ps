@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"sync"
 	"sync/atomic"
@@ -55,6 +56,10 @@ func main() {
 	// Declare supported UI languages so mygo.App.Locale() resolves Chinese on Chinese OS
 	// instead of falling back to English-only default, and native dialogs match the OS language.
 	mygo.App.SetLanguages("zh-CN", "en-US")
+	if runtime.GOOS == "darwin" {
+		// Hide floating companion from macOS Dock & Cmd+Tab switcher (matching Windows SkipTaskbar).
+		mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	}
 
 	payload, err := resolveCompanionPayload()
 	if err != nil {
@@ -141,6 +146,7 @@ func main() {
 			SkipTaskbar:     true,
 			DisableMinimize: true,
 			DisableMaximize: true,
+			Panel:           runtime.GOOS == "darwin",
 			Content:         ui.View(nativeui.NewNativeCompanionView(appState)),
 		})
 		appState.Win = win

@@ -16,6 +16,7 @@ import (
 type MigrationSummary struct {
 	FoundUXPData          bool
 	CopiedComfyWorkflows  int
+	CopiedAPIKeys         int
 	HasSharedComfySync    bool
 	RequiresAPIKeyReentry bool
 }
@@ -28,7 +29,11 @@ func (m MigrationSummary) Notice() string {
 	var parts []string
 	if m.CopiedComfyWorkflows > 0 {
 		parts = append(parts, fmt.Sprintf("已迁移 %d 个 ComfyUI 工作流", m.CopiedComfyWorkflows))
-	} else if m.HasSharedComfySync {
+	}
+	if m.CopiedAPIKeys > 0 {
+		parts = append(parts, fmt.Sprintf("已迁移 %d 项 API 密钥", m.CopiedAPIKeys))
+	}
+	if m.CopiedComfyWorkflows == 0 && m.CopiedAPIKeys == 0 && m.HasSharedComfySync {
 		parts = append(parts, "已复用本机 ComfyUI 配置")
 	}
 	if m.RequiresAPIKeyReentry {
@@ -67,7 +72,9 @@ func MigrateFromUXP(companionDataDir, sharedInstallerDir, uxpStorageDir string) 
 	if err != nil {
 		return sum, nil
 	}
+	companionConfigDir := filepath.Dir(filepath.Clean(companionDataDir))
 	dstWfDir := filepath.Join(companionDataDir, "comfyui-workflows-v1")
+	totalMacVaultKeys := 0
 	for _, hostEnt := range hosts {
 		if !hostEnt.IsDir() {
 			continue
@@ -100,6 +107,16 @@ func MigrateFromUXP(companionDataDir, sharedInstallerDir, uxpStorageDir string) 
 				}
 				sum.FoundUXPData = true
 
+				// macOS UXP v0.1.7+ persists credentials in PluginData/credentials.v1.json,
+				// which we can migrate seamlessly into companion/secrets.v1.json on macOS.
+				if runtime.GOOS == "darwin" {
+					srcCredFile := filepath.Join(pluginDir, "PluginData", uxpMacCredentialFileName)
+					if found, copied, cerr := migrateMacUXPCredentials(srcCredFile, companionConfigDir); cerr == nil && found > 0 {
+						totalMacVaultKeys += found
+						sum.CopiedAPIKeys += copied
+					}
+				}
+
 				// Adobe UXP encrypts SecureStorage per-host; detect presence so UI warns user to re-enter keys.
 				secDir := filepath.Join(pluginDir, "SecureStorage")
 				if secEntries, serr := os.ReadDir(secDir); serr == nil && len(secEntries) > 0 {
@@ -112,8 +129,10 @@ func MigrateFromUXP(companionDataDir, sharedInstallerDir, uxpStorageDir string) 
 			}
 		}
 	}
-	// On platforms where SecureStorage folder is absent or nested differently, still inform user if any UXP data was found.
-	if sum.FoundUXPData && runtime.GOOS != "" {
+	if totalMacVaultKeys > 0 {
+		sum.RequiresAPIKeyReentry = false
+	} else if sum.FoundUXPData && runtime.GOOS != "" {
+		// On platforms where SecureStorage folder is absent or nested differently, still inform user if any UXP data was found.
 		sum.RequiresAPIKeyReentry = true
 	}
 	return sum, nil

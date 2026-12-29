@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows || darwin
 
 package jsruntime
 
@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -59,9 +60,13 @@ func requireBuildArtifacts(t *testing.T) (bundleJS []byte, dllPath string) {
 	if err != nil {
 		t.Skipf("host-bundle.js not built (%s); run vite build --config vite.headless.config.ts", bundlePath)
 	}
-	dll, _ := filepath.Abs(filepath.Join("..", "..", "build", "qjs", "henji_qjs.dll"))
+	libName := "henji_qjs.dll"
+	if runtime.GOOS == "darwin" {
+		libName = "libhenji_qjs.dylib"
+	}
+	dll, _ := filepath.Abs(filepath.Join("..", "..", "build", "qjs", libName))
 	if _, err := os.Stat(dll); err != nil {
-		t.Skipf("henji_qjs.dll not built (%s); run node scripts/build-qjs.mjs", dll)
+		t.Skipf("%s not built (%s); run node scripts/build-qjs.mjs", libName, dll)
 	}
 	return raw, dll
 }

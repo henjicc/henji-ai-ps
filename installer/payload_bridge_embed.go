@@ -1,4 +1,4 @@
-//go:build embed_bridge
+//go:build embed_bridge && windows
 
 package main
 

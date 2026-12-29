@@ -5,8 +5,10 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 )
 
@@ -241,5 +243,96 @@ func TestInstallUpgradeUninstallBridgeAndCompanionApp(t *testing.T) {
 	}
 	if _, err := os.Stat(regPath); !os.IsNotExist(err) {
 		t.Fatal("expected companion-path.txt removed")
+	}
+}
+
+func makeSyntheticMacBridgeBundle(t *testing.T, parentDir, version, extraFile string) string {
+	t.Helper()
+	bundleDir := filepath.Join(parentDir, psdetect.MacBridgeBundleName)
+	_ = os.MkdirAll(filepath.Join(bundleDir, "Contents", "MacOS"), 0o755)
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.henjicc.ps-bridge</string>
+	<key>CFBundleShortVersionString</key>
+	<string>` + version + `</string>
+</dict>
+</plist>`
+	if err := os.WriteFile(filepath.Join(bundleDir, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bundleDir, "Contents", "MacOS", "HenjiBridge"), []byte("bridge-"+version), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if extraFile != "" {
+		if err := os.WriteFile(filepath.Join(bundleDir, "Contents", extraFile), []byte("stale"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return bundleDir
+}
+
+func TestMacPluginBundleInstallUpgradeAndFailedInstallPreservesUXP(t *testing.T) {
+	tmp := t.TempDir()
+	pluginsDir := filepath.Join(tmp, "Plug-ins")
+
+	// 1. Install macOS HenjiBridge.plugin from packed .plugin.zip and verify version & executable bit.
+	srcV1 := makeSyntheticMacBridgeBundle(t, filepath.Join(tmp, "v1"), "0.4.0", "stale.rsrc")
+	zipV1, err := psbridge.PackPluginBundleZip(srcV1)
+	if err != nil {
+		t.Fatalf("PackPluginBundleZip: %v", err)
+	}
+	if err := InstallBridge(pluginsDir, PayloadSource{BridgeBytes: zipV1, SkipBridgeVerify: true}); err != nil {
+		t.Fatalf("InstallBridge from .plugin.zip failed: %v", err)
+	}
+	if got := psdetect.ReadInstalledBridgeVersion(pluginsDir); got != "0.4.0" {
+		t.Fatalf("ReadInstalledBridgeVersion = %q, want 0.4.0", got)
+	}
+	if runtime.GOOS != "windows" {
+		fi, serr := os.Stat(filepath.Join(pluginsDir, psdetect.MacBridgeBundleName, "Contents", "MacOS", "HenjiBridge"))
+		if serr != nil || fi.Mode().Perm()&0o111 == 0 {
+			t.Fatalf("expected Contents/MacOS/HenjiBridge to be executable, err=%v mode=%v", serr, fi.Mode())
+		}
+	}
+
+	// 2. Upgrade from local .plugin directory removes stale files from previous bundle.
+	srcV2 := makeSyntheticMacBridgeBundle(t, filepath.Join(tmp, "v2"), "0.5.0", "")
+	if err := InstallBridge(pluginsDir, PayloadSource{BridgeFilePath: srcV2, SkipBridgeVerify: true}); err != nil {
+		t.Fatalf("InstallBridge upgrade from .plugin dir failed: %v", err)
+	}
+	if got := psdetect.ReadInstalledBridgeVersion(pluginsDir); got != "0.5.0" {
+		t.Fatalf("ReadInstalledBridgeVersion after upgrade = %q, want 0.5.0", got)
+	}
+	if _, err := os.Stat(filepath.Join(pluginsDir, psdetect.MacBridgeBundleName, "Contents", "stale.rsrc")); !os.IsNotExist(err) {
+		t.Fatal("expected stale file inside previous HenjiBridge.plugin bundle to be removed on upgrade")
+	}
+
+	// 3. Failed install_bridge in ExecutePlan must NEVER uninstall existing legacy UXP folder.
+	uxpZip := buildTestPluginZip(t, "", "0.1.7")
+	if err := InstallFromPayload(pluginsDir, PayloadSource{ZipBytes: uxpZip}); err != nil {
+		t.Fatalf("seed legacy UXP failed: %v", err)
+	}
+	_, planErr := ExecutePlan(OpPlan{
+		BridgePath:       filepath.Join(tmp, "nonexistent-bridge.zip"),
+		SkipBridgeVerify: true,
+		Actions: []OpAction{
+			{Kind: "install_bridge", PluginsDir: pluginsDir},
+			{Kind: "uninstall", PluginsDir: pluginsDir},
+		},
+	})
+	if planErr == nil {
+		t.Fatal("expected ExecutePlan to fail when bridge source is missing")
+	}
+	if gotUXP := psdetect.ReadInstalledPluginVersion(pluginsDir); gotUXP != "0.1.7" {
+		t.Fatalf("failed install_bridge wiped existing UXP plugin: got %q, want 0.1.7", gotUXP)
+	}
+
+	if err := UninstallBridge(pluginsDir); err != nil {
+		t.Fatalf("UninstallBridge failed: %v", err)
+	}
+	if got := psdetect.ReadInstalledBridgeVersion(pluginsDir); got != "" {
+		t.Fatalf("expected empty bridge version after UninstallBridge, got %q", got)
 	}
 }

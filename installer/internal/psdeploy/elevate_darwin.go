@@ -66,7 +66,7 @@ func ExecutePlanWithElevation(plan OpPlan, payload PayloadSource, requireAdmin b
 		plan.ZipPath = zipFile
 	}
 	if len(payload.BridgeBytes) > 0 {
-		bridgeFile := filepath.Join(tmpDir, "HenjiBridge.8li")
+		bridgeFile := filepath.Join(tmpDir, "HenjiBridge.plugin.zip")
 		if err := os.WriteFile(bridgeFile, payload.BridgeBytes, 0o600); err != nil {
 			return nil, err
 		}

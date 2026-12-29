@@ -63,3 +63,32 @@ func TestVerifyRealBridgeBuildIfConfigured(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDarwinUniversalAssetFallbackAndBundlePack(t *testing.T) {
+	m := BridgeManifest{
+		Assets: map[string]BridgeAsset{
+			"darwin-universal": {Filename: "HenjiBridge.plugin.zip", SHA256: strings.Repeat("a", 64)},
+		},
+	}
+	for _, arch := range []string{"arm64", "amd64"} {
+		asset, ok := m.AssetFor("darwin", arch)
+		if !ok || asset.Filename != "HenjiBridge.plugin.zip" {
+			t.Fatalf("AssetFor(darwin, %s) = (%+v, %v), want darwin-universal asset", arch, asset, ok)
+		}
+	}
+
+	tmp := t.TempDir()
+	bundleDir := filepath.Join(tmp, "HenjiBridge.plugin")
+	_ = os.MkdirAll(filepath.Join(bundleDir, "Contents", "MacOS"), 0o755)
+	_ = os.WriteFile(filepath.Join(bundleDir, "Contents", "Info.plist"), []byte(`<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.5.0</string></dict></plist>`), 0o644)
+	_ = os.WriteFile(filepath.Join(bundleDir, "Contents", "MacOS", "HenjiBridge"), []byte("macho-stub"), 0o644)
+
+	t.Setenv("HENJI_PS_BRIDGE_PATH", bundleDir)
+	zipped, src, err := LoadDevBridgeBytes("darwin", "arm64", "")
+	if err != nil {
+		t.Fatalf("LoadDevBridgeBytes darwin bundle dir failed: %v", err)
+	}
+	if src != bundleDir || len(zipped) == 0 {
+		t.Fatalf("unexpected LoadDevBridgeBytes result: src=%q len=%d", src, len(zipped))
+	}
+}

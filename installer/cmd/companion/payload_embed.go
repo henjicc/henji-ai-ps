@@ -1,4 +1,4 @@
-//go:build embed_companion_ui
+//go:build embed_companion_ui && windows
 
 package main
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// Build henji_qjs.dll (QuickJS-NG C bridge) with MSVC /O2 /GL /LTCG /MT so the
-// resulting DLL depends ONLY on KERNEL32.dll and runs under CGO_ENABLED=0 via syscall.
-// Outputs:
-//   - installer/build/qjs/henji_qjs.dll
-//   - installer/cmd/companion/payload/henji_qjs.dll.gz
+// Build QuickJS-NG C bridge native shared library for CGO_ENABLED=0 loading:
+//   - Windows (MSVC /O2 /GL /LTCG /MT):
+//       installer/build/qjs/henji_qjs.dll
+//       installer/cmd/companion/payload/henji_qjs.dll.gz
+//   - macOS (Apple clang universal arm64+x86_64, macOS 13.0+):
+//       installer/build/qjs/libhenji_qjs.dylib
+//       installer/cmd/companion/payload/libhenji_qjs.dylib.gz
 
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -162,10 +164,71 @@ function buildWindowsDll() {
   );
 }
 
-if (process.platform !== "win32") {
-  console.error("[build-qjs] Only Windows MSVC build is implemented so far.");
-  process.exit(1);
+function writeGzipAndReport(binPath, gzPath) {
+  const raw = fs.readFileSync(binPath);
+  const gz = zlib.gzipSync(raw, { level: 9 });
+  fs.writeFileSync(gzPath, gz);
+  console.log(
+    `[build-qjs] Built ${path.relative(repoRoot, binPath)} (${(raw.length / 1024).toFixed(1)} KB, gzip ${(gz.length / 1024).toFixed(1)} KB)`,
+  );
+}
+
+function buildDarwinDylib() {
+  fs.mkdirSync(outDir, { recursive: true });
+  fs.mkdirSync(payloadDir, { recursive: true });
+
+  const dylibOut = path.join(outDir, "libhenji_qjs.dylib");
+  const dylibGzOut = path.join(payloadDir, "libhenji_qjs.dylib.gz");
+  const cFiles = [
+    bridgeSrc,
+    ...manifest.sources.map((s) => path.join(srcDir, s)),
+  ];
+  const commonFlags = [
+    "-O2",
+    "-flto",
+    "-std=c11",
+    "-fvisibility=hidden",
+    "-D_GNU_SOURCE",
+    "-mmacosx-version-min=13.0",
+    "-Wno-unused-parameter",
+    "-Wno-sign-compare",
+    "-Wno-implicit-const-int-float-conversion",
+    `-I${srcDir}`,
+    "-dynamiclib",
+    "-Wl,-dead_strip",
+    "-Wl,-x",
+    "-install_name",
+    "@rpath/libhenji_qjs.dylib",
+    ...cFiles,
+    "-o",
+    dylibOut,
+  ];
+
+  // Prefer a universal (arm64 + x86_64) Mach-O dylib so one artifact supports both architectures.
+  let res = spawnSync("clang", ["-arch", "arm64", "-arch", "x86_64", ...commonFlags], {
+    stdio: "inherit",
+    cwd: outDir,
+  });
+  if (res.status !== 0) {
+    console.warn("[build-qjs] Universal build unavailable; falling back to host architecture...");
+    res = spawnSync("clang", commonFlags, {
+      stdio: "inherit",
+      cwd: outDir,
+    });
+  }
+  if (res.status !== 0) {
+    process.exit(res.status ?? 1);
+  }
+
+  writeGzipAndReport(dylibOut, dylibGzOut);
 }
 
 ensureSources();
-buildWindowsDll();
+if (process.platform === "win32") {
+  buildWindowsDll();
+} else if (process.platform === "darwin") {
+  buildDarwinDylib();
+} else {
+  console.error(`[build-qjs] Unsupported platform: ${process.platform}`);
+  process.exit(1);
+}

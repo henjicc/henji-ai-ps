@@ -740,6 +740,27 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 	}
 
 	payload := a.resolvePluginPayload()
+	// Fail fast before prompting for OS admin elevation when an unmocked bridge deployment lacks its bridge binary.
+	if a.executePSPlan == nil {
+		for _, act := range plan.Actions {
+			if act.Kind == "install_bridge" && len(payload.BridgeBytes) == 0 && strings.TrimSpace(payload.BridgeFilePath) == "" {
+				var missingErr error
+				if runtime.GOOS == "darwin" {
+					missingErr = fmt.Errorf("未找到 macOS 桥接插件（HenjiBridge.plugin），需先使用 macOS Photoshop SDK 编译桥接包")
+				} else {
+					missingErr = fmt.Errorf("未找到桥接插件（HenjiBridge.8li）")
+				}
+				a.PsStatusMessage.Set("安装失败：" + missingErr.Error())
+				if c != nil {
+					c.Toast("安装失败")
+				}
+				if then != nil {
+					then(missingErr)
+				}
+				return
+			}
+		}
+	}
 	a.PsBusy.Set(true)
 	a.PsInstallDone.Set(false)
 	a.PsRestartNotice.Set("")

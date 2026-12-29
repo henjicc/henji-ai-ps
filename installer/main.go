@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -275,7 +276,7 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 		payload.DistDir = devCfg.PluginDistDir
 	}
 	if len(payload.BridgeBytes) == 0 {
-		if candidate := findLocalCompanionArtifact(selfExe, "HenjiBridge.8li"); candidate != "" {
+		if candidate := findLocalBridgeArtifact(selfExe); candidate != "" {
 			payload.BridgeFilePath = candidate
 		}
 	}
@@ -412,7 +413,11 @@ func runElevatedOps(planPath string) int {
 	if embeddedBridge, berr := embeddedBridgeBinary(); berr == nil && len(embeddedBridge) > 0 && !devCfg.Enabled {
 		plan.BridgePath = ""
 		plan.SkipBridgeVerify = false
-		bf, tmpErr := os.CreateTemp("", "henji-elevated-bridge-*.8li")
+		bridgePattern := "henji-elevated-bridge-*.8li"
+		if runtime.GOOS == "darwin" {
+			bridgePattern = "henji-elevated-bridge-*.zip"
+		}
+		bf, tmpErr := os.CreateTemp("", bridgePattern)
 		if tmpErr != nil {
 			writeElevatedResult(planPath, nil, fmt.Errorf("准备内置桥接插件失败：%w", tmpErr))
 			return 1
@@ -451,7 +456,24 @@ func writeElevatedResult(planPath string, results []psdeploy.OpResult, err error
 	_ = os.WriteFile(planPath+".result.json", raw, 0o644)
 }
 
+func findLocalBridgeArtifact(selfExe string) string {
+	names := []string{"HenjiBridge.8li"}
+	if runtime.GOOS == "darwin" {
+		names = []string{"HenjiBridge.plugin.zip", "HenjiBridge.plugin", "HenjiBridge.8li"}
+	}
+	for _, name := range names {
+		if p := findLocalCompanionPath(selfExe, name, runtime.GOOS == "darwin" && strings.HasSuffix(name, ".plugin")); p != "" {
+			return p
+		}
+	}
+	return ""
+}
+
 func findLocalCompanionArtifact(selfExe, filename string) string {
+	return findLocalCompanionPath(selfExe, filename, false)
+}
+
+func findLocalCompanionPath(selfExe, filename string, allowDir bool) string {
 	candidates := []string{
 		filepath.Join("build", filename),
 		filepath.Join("payload", filename),
@@ -465,12 +487,17 @@ func findLocalCompanionArtifact(selfExe, filename string) string {
 		)
 	}
 	for _, p := range candidates {
-		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			if abs, err := filepath.Abs(p); err == nil {
-				return abs
-			}
-			return p
+		st, err := os.Stat(p)
+		if err != nil {
+			continue
 		}
+		if st.IsDir() && !allowDir {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs
+		}
+		return p
 	}
 	return ""
 }

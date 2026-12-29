@@ -120,6 +120,39 @@ func parseVersionString(raw string) (major, minor int, full string, ok bool) {
 	return maj, min, s, true
 }
 
+func parsePluginVersionString(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", false
+	}
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
+	if idx := strings.IndexAny(s, " ("); idx > 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	base := s
+	if idx := strings.IndexAny(base, "-+"); idx > 0 {
+		base = base[:idx]
+	}
+	parts := strings.Split(base, ".")
+	if len(parts) == 0 {
+		return "", false
+	}
+	anyPositive := false
+	for _, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return "", false
+		}
+		if n > 0 {
+			anyPositive = true
+		}
+	}
+	if !anyPositive {
+		return "", false
+	}
+	return s, true
+}
+
 // findEnclosingAppBundle returns the `.app` directory enclosing p, or "" if p is not in a `.app`.
 func findEnclosingAppBundle(p string) string {
 	cur := filepath.Clean(strings.TrimSpace(p))

@@ -6,7 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 )
+
+func qjsNativeNames() (rawName, gzName string) {
+	if runtime.GOOS == "darwin" {
+		return "libhenji_qjs.dylib", "libhenji_qjs.dylib.gz"
+	}
+	return "henji_qjs.dll", "henji_qjs.dll.gz"
+}
 
 func resolveCompanionPayload() (companionPayload, error) {
 	var out companionPayload
@@ -47,6 +55,7 @@ func resolveCompanionPayload() (companionPayload, error) {
 		return out, fmt.Errorf("missing headless host bundle; run `pnpm companion:build` first")
 	}
 
+	rawLib, gzLib := qjsNativeNames()
 	dllCandidates := []string{}
 	if envPath := os.Getenv("HENJI_QJS_DLL"); envPath != "" {
 		dllCandidates = append(dllCandidates, envPath)
@@ -54,18 +63,18 @@ func resolveCompanionPayload() (companionPayload, error) {
 	if exe, err := os.Executable(); err == nil {
 		dir := filepath.Dir(exe)
 		dllCandidates = append(dllCandidates,
-			filepath.Join(dir, "qjs", "henji_qjs.dll"),
-			filepath.Join(dir, "henji_qjs.dll"),
-			filepath.Join(dir, "..", "build", "qjs", "henji_qjs.dll"),
-			filepath.Join(dir, "payload", "henji_qjs.dll.gz"),
+			filepath.Join(dir, "qjs", rawLib),
+			filepath.Join(dir, rawLib),
+			filepath.Join(dir, "..", "build", "qjs", rawLib),
+			filepath.Join(dir, "payload", gzLib),
 		)
 	}
 	if wd, err := os.Getwd(); err == nil {
 		dllCandidates = append(dllCandidates,
-			filepath.Join(wd, "build", "qjs", "henji_qjs.dll"),
-			filepath.Join(wd, "installer", "build", "qjs", "henji_qjs.dll"),
-			filepath.Join(wd, "cmd", "companion", "payload", "henji_qjs.dll.gz"),
-			filepath.Join(wd, "installer", "cmd", "companion", "payload", "henji_qjs.dll.gz"),
+			filepath.Join(wd, "build", "qjs", rawLib),
+			filepath.Join(wd, "installer", "build", "qjs", rawLib),
+			filepath.Join(wd, "cmd", "companion", "payload", gzLib),
+			filepath.Join(wd, "installer", "cmd", "companion", "payload", gzLib),
 		)
 	}
 	for _, p := range dllCandidates {
@@ -84,7 +93,7 @@ func resolveCompanionPayload() (companionPayload, error) {
 		}
 	}
 	if out.DLLPath == "" && len(out.DLLGzip) == 0 {
-		return out, fmt.Errorf("missing henji_qjs.dll; run `pnpm qjs:build` first")
+		return out, fmt.Errorf("missing %s; run `pnpm qjs:build` first", rawLib)
 	}
 	return out, nil
 }

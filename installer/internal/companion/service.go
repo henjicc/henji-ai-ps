@@ -330,7 +330,7 @@ func NewHostService(opts Options) (*HostService, error) {
 
 	secrets := opts.Secrets
 	if secrets == nil {
-		secrets = mygoSecretBackend{svc: mygo.Secrets.Service(secretServiceName)}
+		secrets = defaultSecretBackend(configDir)
 	}
 	emitStatus := opts.EmitStatus
 	if emitStatus == nil {

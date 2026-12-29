@@ -53,3 +53,50 @@ func TestMigrateFromUXPNonDestructiveAndReportsKeyReentry(t *testing.T) {
 		t.Fatalf("unexpected migration notice: %q", notice)
 	}
 }
+
+func TestLocalCredentialVaultAndMacUXPCredentialMigration(t *testing.T) {
+	root := t.TempDir()
+	srcVaultPath := filepath.Join(root, "PluginData", uxpMacCredentialFileName)
+	srcVault := newLocalCredentialVault(srcVaultPath)
+	if err := srcVault.Set("api_key_kie", []byte("sk-kie-123")); err != nil {
+		t.Fatalf("srcVault.Set: %v", err)
+	}
+	if err := srcVault.Set("api_key_fal", []byte("sk-fal-中文-456")); err != nil {
+		t.Fatalf("srcVault.Set utf8: %v", err)
+	}
+	rawSrc, err := os.ReadFile(srcVaultPath)
+	if err != nil {
+		t.Fatalf("read srcVault: %v", err)
+	}
+	if strings.Contains(string(rawSrc), "sk-kie-123") {
+		t.Fatal("vault file must not persist raw plaintext secret")
+	}
+
+	compCfgDir := filepath.Join(root, "companion")
+	dstVault := newLocalCredentialVault(filepath.Join(compCfgDir, localVaultFileName))
+	// Pre-populate api_key_kie in companion to ensure migration never overwrites newer user keys.
+	if err := dstVault.Set("api_key_kie", []byte("sk-kie-newer")); err != nil {
+		t.Fatalf("dstVault.Set: %v", err)
+	}
+
+	found, copied, err := migrateMacUXPCredentials(srcVaultPath, compCfgDir)
+	if err != nil {
+		t.Fatalf("migrateMacUXPCredentials: %v", err)
+	}
+	if found != 2 || copied != 1 {
+		t.Fatalf("found=%d copied=%d, want found=2 copied=1", found, copied)
+	}
+
+	if got, err := dstVault.Get("api_key_kie"); err != nil || string(got) != "sk-kie-newer" {
+		t.Fatalf("existing key overwritten: got=%q err=%v", string(got), err)
+	}
+	if got, err := dstVault.Get("api_key_fal"); err != nil || string(got) != "sk-fal-中文-456" {
+		t.Fatalf("migrated key mismatch: got=%q err=%v", string(got), err)
+	}
+	if err := dstVault.Delete("api_key_fal"); err != nil {
+		t.Fatalf("dstVault.Delete: %v", err)
+	}
+	if _, err := dstVault.Get("api_key_fal"); err == nil {
+		t.Fatal("expected ErrSecretNotFound after Delete")
+	}
+}

@@ -8,7 +8,13 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
+
+func testHoldFlock(f *os.File) error {
+	return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+}
 
 func TestSingleInstanceFlockBlocksSecondInstanceDarwin(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -131,5 +137,37 @@ func TestIsElevatedPlanPathAllowedDarwin(t *testing.T) {
 	_ = os.WriteFile(badPlan, []byte(`{}`), 0o600)
 	if isElevatedPlanPathAllowed(badPlan) {
 		t.Fatal("expected plan.json outside system temp to be rejected")
+	}
+}
+
+func TestRequestCompanionClosePollsFlockReleaseDarwin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if !RequestCompanionClose(200 * time.Millisecond) {
+		t.Fatal("expected true when companion.lock does not exist")
+	}
+
+	lockPath := companionLockPath()
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Hold exclusive flock without our own PID in file so we don't SIGTERM the test runner.
+	if err := testHoldFlock(f); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if RequestCompanionClose(200 * time.Millisecond) {
+		_ = f.Close()
+		t.Fatal("expected false while companion.lock remains held")
+	}
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		_ = f.Close()
+	}()
+	if !RequestCompanionClose(1500 * time.Millisecond) {
+		t.Fatal("expected true once companion.lock is released")
 	}
 }

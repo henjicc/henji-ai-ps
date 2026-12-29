@@ -128,12 +128,53 @@ func RequestRunningAppClose(windowTitle string, timeout time.Duration) bool {
 	return requestNamedAppClose(appSingleInstanceLockName, windowTitle, timeout)
 }
 
-func RequestCompanionClose(_ time.Duration) bool {
-	return true
+func companionLockPath() string {
+	base, err := os.UserCacheDir()
+	if err != nil || strings.TrimSpace(base) == "" {
+		base = os.TempDir()
+	}
+	return filepath.Join(base, "HenjiAI", "companion.lock")
+}
+
+// RequestCompanionClose politely asks a running macOS floating companion process to flush and exit
+// via SIGTERM, polling until its advisory flock on companion.lock is released.
+func RequestCompanionClose(timeout time.Duration) bool {
+	return requestLockPathClose(companionLockPath(), timeout)
 }
 
 func requestNamedAppClose(lockName, _ string, timeout time.Duration) bool {
-	if rel, _, ok := acquireNamedSingleInstanceNoFocus(lockName); ok {
+	return requestLockPathClose(singleInstanceLockPath(lockName), timeout)
+}
+
+func tryAcquireLockFile(lockPath string) (release func(), ok bool) {
+	if _, err := os.Stat(lockPath); os.IsNotExist(err) {
+		return func() {}, true
+	}
+	f, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return func() {}, true
+		}
+		return func() {}, true
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = f.Close()
+		if err == unix.EWOULDBLOCK || err == unix.EAGAIN {
+			return nil, false
+		}
+		return func() {}, true
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
+			_ = f.Close()
+		})
+	}, true
+}
+
+func requestLockPathClose(lockPath string, timeout time.Duration) bool {
+	if rel, ok := tryAcquireLockFile(lockPath); ok {
 		rel()
 		return true
 	}
@@ -142,22 +183,22 @@ func requestNamedAppClose(lockName, _ string, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for {
 		if !sentTerm {
-			pid := readLockFilePID(singleInstanceLockPath(lockName))
+			pid := readLockFilePID(lockPath)
 			if pid > 0 && pid != os.Getpid() {
 				_ = syscall.Kill(pid, syscall.SIGTERM)
 				sentTerm = true
 			}
 		}
-		if rel, _, ok := acquireNamedSingleInstanceNoFocus(lockName); ok {
+		if rel, ok := tryAcquireLockFile(lockPath); ok {
 			rel()
 			return true
 		}
 		if time.Now().After(deadline) {
 			break
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(80 * time.Millisecond)
 	}
-	if rel, _, ok := acquireNamedSingleInstanceNoFocus(lockName); ok {
+	if rel, ok := tryAcquireLockFile(lockPath); ok {
 		rel()
 		return true
 	}

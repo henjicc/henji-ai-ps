@@ -2,8 +2,10 @@ package ui
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	s "github.com/egoist/mygo/style"
@@ -507,6 +509,13 @@ func (a *App) openPhotoshop(c *mui.Context) {
 		if !isPSPluginInstalled(inst) || inst.ExePath == "" {
 			continue
 		}
+		if runtime.GOOS == "darwin" {
+			if appBundle := enclosingMacAppBundle(inst.ExePath); appBundle != "" {
+				if err := exec.Command("/usr/bin/open", appBundle).Start(); err == nil {
+					return
+				}
+			}
+		}
 		cmd := exec.Command(inst.ExePath)
 		cmd.Dir = filepath.Dir(inst.ExePath)
 		if err := cmd.Start(); err != nil {
@@ -516,4 +525,21 @@ func (a *App) openPhotoshop(c *mui.Context) {
 		_ = cmd.Process.Release()
 		return
 	}
+}
+
+func enclosingMacAppBundle(exePath string) string {
+	cur := filepath.Clean(strings.TrimSpace(exePath))
+	for cur != "" {
+		if strings.HasSuffix(strings.ToLower(cur), ".app") {
+			if st, err := os.Stat(cur); err == nil && st.IsDir() {
+				return cur
+			}
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			break
+		}
+		cur = parent
+	}
+	return ""
 }

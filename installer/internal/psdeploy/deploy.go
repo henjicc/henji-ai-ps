@@ -250,20 +250,40 @@ func ExecutePlan(plan OpPlan) ([]OpResult, error) {
 	payload.SkipBridgeVerify = plan.SkipBridgeVerify
 
 	results := make([]OpResult, 0, len(plan.Actions))
+	failedInstallDirs := make(map[string]bool)
 	var firstErr error
 	for _, act := range plan.Actions {
+		dirKey := strings.ToLower(filepath.Clean(strings.TrimSpace(act.PluginsDir)))
 		var err error
 		switch act.Kind {
 		case "install":
 			err = InstallFromPayload(act.PluginsDir, payload)
+			if err != nil && dirKey != "" {
+				failedInstallDirs[dirKey] = true
+			}
 		case "uninstall":
-			err = Uninstall(act.PluginsDir)
+			if dirKey != "" && failedInstallDirs[dirKey] {
+				err = errors.New("前置安装未完成，已保留现有插件目录")
+			} else {
+				err = Uninstall(act.PluginsDir)
+			}
 		case "install_bridge":
 			err = InstallBridge(act.PluginsDir, payload)
+			if err != nil && dirKey != "" {
+				failedInstallDirs[dirKey] = true
+			}
 		case "uninstall_bridge":
-			err = UninstallBridge(act.PluginsDir)
+			if dirKey != "" && failedInstallDirs[dirKey] {
+				err = errors.New("前置安装未完成，已保留现有桥接插件")
+			} else {
+				err = UninstallBridge(act.PluginsDir)
+			}
 		case "clean_ccx":
-			err = CleanCcxConflict(act.CcxPath)
+			if len(failedInstallDirs) > 0 {
+				err = errors.New("前置安装未完成，已跳过清理旧版记录")
+			} else {
+				err = CleanCcxConflict(act.CcxPath)
+			}
 		default:
 			err = fmt.Errorf("未知操作类型：%s", act.Kind)
 		}

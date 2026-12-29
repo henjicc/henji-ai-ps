@@ -1,9 +1,14 @@
 package psdeploy
 
 import (
+	"archive/zip"
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -71,12 +76,31 @@ func InstalledCompanionVersion() string {
 	return v
 }
 
-// InstallBridge deploys `HenjiBridge.8li` into `<pluginsDir>/HenjiBridge.8li` with SHA-256 verification
-// and atomic staging/rollback. If Photoshop is running and locks the `.8li`, returns an actionable error.
+// InstallBridge deploys `HenjiBridge.8li` (Windows) or `HenjiBridge.plugin` (macOS bundle from
+// `.plugin.zip` or `.plugin` directory) into `<pluginsDir>/` with SHA-256 verification and
+// atomic staging/rollback.
 func InstallBridge(pluginsDir string, payload PayloadSource) error {
 	if strings.TrimSpace(pluginsDir) == "" {
 		return errors.New("目标 Plug-ins 目录为空")
 	}
+
+	// Direct local `.plugin` directory source (dev builds with SkipBridgeVerify).
+	if len(payload.BridgeBytes) == 0 && strings.TrimSpace(payload.BridgeFilePath) != "" {
+		if st, err := os.Stat(payload.BridgeFilePath); err == nil && st.IsDir() {
+			if !payload.SkipBridgeVerify {
+				zipped, zerr := psbridge.PackPluginBundleZip(payload.BridgeFilePath)
+				if zerr != nil {
+					return fmt.Errorf("打包桥接插件目录失败：%w", zerr)
+				}
+				if err := psbridge.VerifyBridgeBytes(runtime.GOOS, runtime.GOARCH, zipped); err != nil {
+					return fmt.Errorf("桥接插件完整性校验失败：%w", err)
+				}
+				return installMacBridgeFromZip(pluginsDir, zipped)
+			}
+			return installMacBridgeFromDir(pluginsDir, payload.BridgeFilePath)
+		}
+	}
+
 	var raw []byte
 	var err error
 	switch {
@@ -88,6 +112,9 @@ func InstallBridge(pluginsDir string, payload PayloadSource) error {
 			return fmt.Errorf("读取桥接插件文件失败：%w", err)
 		}
 	default:
+		if runtime.GOOS == "darwin" {
+			return errors.New("未找到可部署的 macOS 桥接插件（HenjiBridge.plugin），需先使用 macOS Photoshop SDK 编译桥接包")
+		}
 		return errors.New("未找到可部署的桥接插件（HenjiBridge.8li）")
 	}
 
@@ -95,6 +122,10 @@ func InstallBridge(pluginsDir string, payload PayloadSource) error {
 		if err := psbridge.VerifyBridgeBytes(runtime.GOOS, runtime.GOARCH, raw); err != nil {
 			return fmt.Errorf("桥接插件完整性校验失败：%w", err)
 		}
+	}
+
+	if isMacPluginZipArchive(raw) {
+		return installMacBridgeFromZip(pluginsDir, raw)
 	}
 
 	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
@@ -136,26 +167,302 @@ func InstallBridge(pluginsDir string, payload PayloadSource) error {
 	return nil
 }
 
+func isMacPluginZipArchive(raw []byte) bool {
+	if len(raw) < 4 || raw[0] != 'P' || raw[1] != 'K' || raw[2] != 0x03 || raw[3] != 0x04 {
+		return false
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return false
+	}
+	for _, f := range zr.File {
+		norm := strings.ToLower(strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "./"))
+		if norm == "contents/info.plist" || strings.HasSuffix(norm, ".plugin/contents/info.plist") {
+			return true
+		}
+	}
+	return false
+}
+
+func installMacBridgeFromZip(pluginsDir string, zipBytes []byte) error {
+	return stageAndSwapMacBridgeBundle(pluginsDir, func(stagingDir string) error {
+		return extractMacPluginZip(zipBytes, stagingDir)
+	})
+}
+
+func installMacBridgeFromDir(pluginsDir, srcBundleDir string) error {
+	return stageAndSwapMacBridgeBundle(pluginsDir, func(stagingDir string) error {
+		if err := copyDirContents(srcBundleDir, stagingDir); err != nil {
+			return fmt.Errorf("复制桥接插件包失败：%w", err)
+		}
+		return ensureMacBundleExecPermissions(stagingDir)
+	})
+}
+
+func stageAndSwapMacBridgeBundle(pluginsDir string, populate func(stagingDir string) error) error {
+	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
+		return fmt.Errorf("无法创建 Plug-ins 目录：%w", err)
+	}
+	stagingDir := filepath.Join(pluginsDir, fmt.Sprintf(".%s.staging-%d", psdetect.MacBridgeBundleName, time.Now().UnixNano()))
+	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
+		return fmt.Errorf("无法创建临时桥接目录：%w", err)
+	}
+	cleanupStaging := true
+	defer func() {
+		if cleanupStaging {
+			_ = os.RemoveAll(stagingDir)
+		}
+	}()
+
+	if err := populate(stagingDir); err != nil {
+		return err
+	}
+	if err := validateStagedMacBridgeBundle(stagingDir); err != nil {
+		return err
+	}
+	ensureDarwinAdHocSignedIfNeeded(stagingDir, true)
+
+	targetDir := filepath.Join(pluginsDir, psdetect.MacBridgeBundleName)
+	backupDir := filepath.Join(pluginsDir, fmt.Sprintf(".%s.old-%d", psdetect.MacBridgeBundleName, time.Now().UnixNano()))
+	hadExisting := false
+	if _, err := os.Stat(targetDir); err == nil {
+		if err := os.Rename(targetDir, backupDir); err != nil {
+			return fmt.Errorf("无法替换桥接插件（请先关闭 Photoshop 后再重试）：%w", err)
+		}
+		hadExisting = true
+	}
+	if err := os.Rename(stagingDir, targetDir); err != nil {
+		if hadExisting {
+			_ = os.Rename(backupDir, targetDir)
+		}
+		return fmt.Errorf("部署 macOS 桥接插件失败：%w", err)
+	}
+	cleanupStaging = false
+	if hadExisting {
+		_ = os.RemoveAll(backupDir)
+	}
+	cleanupStaleBridgeBackups(pluginsDir, backupDir)
+	return nil
+}
+
+func extractMacPluginZip(zipBytes []byte, destDir string) error {
+	zr, err := zip.NewReader(bytes.NewReader(zipBytes), int64(len(zipBytes)))
+	if err != nil {
+		return fmt.Errorf("解析 macOS 桥接插件包失败：%w", err)
+	}
+	if len(zr.File) > maxPluginZipEntries {
+		return fmt.Errorf("桥接插件包条目数超出上限 (%d)", maxPluginZipEntries)
+	}
+
+	stripPrefix := ""
+	for _, f := range zr.File {
+		norm := strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "./")
+		low := strings.ToLower(norm)
+		if low == "contents/info.plist" {
+			stripPrefix = ""
+			break
+		}
+		if strings.HasSuffix(low, "/contents/info.plist") {
+			cand := norm[:len(norm)-len("contents/info.plist")]
+			if stripPrefix == "" || len(cand) < len(stripPrefix) {
+				stripPrefix = cand
+			}
+		}
+	}
+
+	absDest, err := filepath.Abs(destDir)
+	if err != nil {
+		return err
+	}
+	var totalExtracted int64
+	for _, f := range zr.File {
+		if f.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("检测到不允许的符号链接 ZIP 条目：%s", f.Name)
+		}
+		norm := strings.TrimPrefix(strings.ReplaceAll(f.Name, "\\", "/"), "./")
+		if strings.HasPrefix(norm, "/") || strings.Contains(norm, ":") {
+			return fmt.Errorf("检测到越界 ZIP 路径：%s", f.Name)
+		}
+		if stripPrefix != "" {
+			if !strings.HasPrefix(norm, stripPrefix) {
+				continue
+			}
+			norm = strings.TrimPrefix(norm, stripPrefix)
+		}
+		if norm == "" {
+			continue
+		}
+		nativeRel := filepath.FromSlash(norm)
+		if filepath.IsAbs(nativeRel) || filepath.VolumeName(nativeRel) != "" {
+			return fmt.Errorf("检测到越界 ZIP 路径：%s", f.Name)
+		}
+		target := filepath.Join(absDest, nativeRel)
+		if !isSubpath(absDest, target) {
+			return fmt.Errorf("检测到越界 ZIP 路径：%s", f.Name)
+		}
+		if strings.HasSuffix(norm, "/") || f.FileInfo().IsDir() {
+			if err := os.MkdirAll(target, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if f.Mode().Perm()&0o111 != 0 || strings.HasPrefix(strings.ToLower(norm), "contents/macos/") {
+			mode = 0o755
+		}
+		rc, err := f.Open()
+		if err != nil {
+			return err
+		}
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			_ = rc.Close()
+			return err
+		}
+		n, copyErr := io.Copy(out, io.LimitReader(rc, maxPluginSingleFile+1))
+		closeErr := out.Close()
+		_ = rc.Close()
+		if copyErr != nil {
+			return copyErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		if n > maxPluginSingleFile {
+			return fmt.Errorf("桥接插件单文件超出 32 MB 上限：%s", f.Name)
+		}
+		totalExtracted += n
+		if totalExtracted > maxPluginTotalExtract {
+			return errors.New("桥接插件总解压体积超出 128 MB 上限")
+		}
+	}
+	return ensureMacBundleExecPermissions(absDest)
+}
+
+func ensureMacBundleExecPermissions(bundleDir string) error {
+	macosDir := filepath.Join(bundleDir, "Contents", "MacOS")
+	entries, err := os.ReadDir(macosDir)
+	if err != nil {
+		return fmt.Errorf("桥接插件缺少 Contents/MacOS 目录：%w", err)
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		_ = os.Chmod(filepath.Join(macosDir, ent.Name()), 0o755)
+	}
+	return nil
+}
+
+func validateStagedMacBridgeBundle(bundleDir string) error {
+	plistPath := filepath.Join(bundleDir, "Contents", "Info.plist")
+	if st, err := os.Stat(plistPath); err != nil || st.IsDir() || st.Size() == 0 {
+		return errors.New("macOS 桥接插件缺少有效的 Contents/Info.plist")
+	}
+	macosDir := filepath.Join(bundleDir, "Contents", "MacOS")
+	entries, err := os.ReadDir(macosDir)
+	if err != nil {
+		return errors.New("macOS 桥接插件缺少 Contents/MacOS 可执行目录")
+	}
+	hasExec := false
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		if st, serr := ent.Info(); serr == nil && st.Size() > 0 {
+			hasExec = true
+			break
+		}
+	}
+	if !hasExec {
+		return errors.New("macOS 桥接插件缺少主可执行文件")
+	}
+	return nil
+}
+
+func hasMachOMagicFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var hdr [4]byte
+	if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		return false
+	}
+	magic := binary.BigEndian.Uint32(hdr[:])
+	switch magic {
+	case 0xFEEDFACF, 0xCFFAEDFE, 0xFEEDFACE, 0xCEFAEDFE, 0xCAFEBABE, 0xBEBAFECA:
+		return true
+	default:
+		return false
+	}
+}
+
+// ensureDarwinAdHocSignedIfNeeded clears quarantine attributes and ensures real Mach-O binaries
+// or bundles carry at least an ad-hoc code signature so Apple Silicon arm64 never SIGKILLs them.
+func ensureDarwinAdHocSignedIfNeeded(target string, isBundle bool) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
+	if isBundle {
+		macosDir := filepath.Join(target, "Contents", "MacOS")
+		entries, err := os.ReadDir(macosDir)
+		if err != nil {
+			return
+		}
+		hasMachO := false
+		for _, ent := range entries {
+			if !ent.IsDir() && hasMachOMagicFile(filepath.Join(macosDir, ent.Name())) {
+				hasMachO = true
+				break
+			}
+		}
+		if !hasMachO {
+			return
+		}
+		_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", target).Run()
+		if exec.Command("/usr/bin/codesign", "--verify", "--deep", "--strict", target).Run() != nil {
+			_ = exec.Command("/usr/bin/codesign", "--force", "--deep", "--sign", "-", target).Run()
+		}
+		return
+	}
+	if !hasMachOMagicFile(target) {
+		return
+	}
+	_ = exec.Command("/usr/bin/xattr", "-d", "com.apple.quarantine", target).Run()
+	if exec.Command("/usr/bin/codesign", "--verify", "--strict", target).Run() != nil {
+		_ = exec.Command("/usr/bin/codesign", "--force", "--sign", "-", target).Run()
+	}
+}
+
 func cleanupStaleBridgeBackups(pluginsDir, exclude string) {
 	entries, err := os.ReadDir(pluginsDir)
 	if err != nil {
 		return
 	}
-	oldPrefix := "." + psdetect.BridgeFileName + ".old-"
-	stagePrefix := "." + psdetect.BridgeFileName + ".staging-"
+	winOldPrefix := "." + psdetect.BridgeFileName + ".old-"
+	winStagePrefix := "." + psdetect.BridgeFileName + ".staging-"
+	macOldPrefix := "." + psdetect.MacBridgeBundleName + ".old-"
+	macStagePrefix := "." + psdetect.MacBridgeBundleName + ".staging-"
 	for _, ent := range entries {
-		if ent.IsDir() {
-			continue
-		}
 		name := ent.Name()
-		if !strings.HasPrefix(name, oldPrefix) && !strings.HasPrefix(name, stagePrefix) {
-			continue
-		}
 		full := filepath.Join(pluginsDir, name)
 		if exclude != "" && strings.EqualFold(full, exclude) {
 			continue
 		}
-		_ = os.Remove(full)
+		if ent.IsDir() {
+			if strings.HasPrefix(name, macOldPrefix) || strings.HasPrefix(name, macStagePrefix) {
+				_ = os.RemoveAll(full)
+			}
+			continue
+		}
+		if strings.HasPrefix(name, winOldPrefix) || strings.HasPrefix(name, winStagePrefix) {
+			_ = os.Remove(full)
+		}
 	}
 }
 
@@ -231,6 +538,10 @@ func DeployCompanionAppTo(dstExe string, payload PayloadSource) (string, error) 
 	if err := appinstall.TransactionalReplaceFile(srcPath, dstExe); err != nil {
 		return "", fmt.Errorf("安装悬浮窗程序失败：%w", err)
 	}
+	if runtime.GOOS != "windows" {
+		_ = os.Chmod(dstExe, 0o755)
+	}
+	ensureDarwinAdHocSignedIfNeeded(dstExe, false)
 
 	if ver := strings.TrimSpace(payload.CompanionVersion); ver != "" {
 		_ = os.WriteFile(filepath.Join(filepath.Dir(dstExe), "version.txt"), []byte(ver+"\n"), 0o644)

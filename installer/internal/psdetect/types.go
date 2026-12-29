@@ -132,10 +132,10 @@ func ReadInstalledBridgeVersion(pluginsDir string) string {
 	macBundle := filepath.Join(pluginsDir, MacBridgeBundleName)
 	if st, err := os.Stat(macBundle); err == nil && st.IsDir() {
 		if plist, perr := readMacAppPlist(macBundle); perr == nil {
-			if _, _, full, ok := parseVersionString(plist.ShortVersionString); ok {
+			if full, ok := parsePluginVersionString(plist.ShortVersionString); ok {
 				return full
 			}
-			if _, _, full, ok := parseVersionString(plist.BundleVersion); ok {
+			if full, ok := parsePluginVersionString(plist.BundleVersion); ok {
 				return full
 			}
 		}
