@@ -33,6 +33,7 @@ const (
 	cgNullWindowID                        uint32 = 0
 	cfNumberSInt32Type                           = 3
 	cfNumberSInt64Type                           = 4
+	cfNumberFloat64Type                          = 6
 	cfStringEncodingUTF8                  uint32 = 0x08000100
 	axValueTypeCGPoint                    int32  = 1
 	axValueTypeCGSize                     int32  = 2
@@ -90,6 +91,7 @@ type darwinAPIs struct {
 	kLayer    uintptr
 	kBounds   uintptr
 	kNumber   uintptr
+	kAlpha    uintptr
 
 	clsNSWorkspace          objc.Class
 	clsNSRunningApplication objc.Class
@@ -121,8 +123,10 @@ type darwinAPIs struct {
 	selSetCollectionBehavior objc.SEL
 	selSetLevel              objc.SEL
 	selOrderFrontRegardless  objc.SEL
+	selOrderBack             objc.SEL
 	selOrderWindowRelTo      objc.SEL
 	selOrderOut              objc.SEL
+	selIsVisible             objc.SEL
 	selClose                 objc.SEL
 	selMakeKeyAndOrderFront  objc.SEL
 	selResignKeyWindow       objc.SEL
@@ -204,6 +208,7 @@ func loadDarwinAPIs() *darwinAPIs {
 		macAPI.kLayer = derefCFString("kCGWindowLayer")
 		macAPI.kBounds = derefCFString("kCGWindowBounds")
 		macAPI.kNumber = derefCFString("kCGWindowNumber")
+		macAPI.kAlpha = derefCFString("kCGWindowAlpha")
 		if macAPI.kOwnerPID == 0 || macAPI.kBounds == 0 {
 			return
 		}
@@ -238,8 +243,10 @@ func loadDarwinAPIs() *darwinAPIs {
 		macAPI.selSetCollectionBehavior = objc.RegisterName("setCollectionBehavior:")
 		macAPI.selSetLevel = objc.RegisterName("setLevel:")
 		macAPI.selOrderFrontRegardless = objc.RegisterName("orderFrontRegardless")
+		macAPI.selOrderBack = objc.RegisterName("orderBack:")
 		macAPI.selOrderWindowRelTo = objc.RegisterName("orderWindow:relativeTo:")
 		macAPI.selOrderOut = objc.RegisterName("orderOut:")
+		macAPI.selIsVisible = objc.RegisterName("isVisible")
 		macAPI.selClose = objc.RegisterName("close")
 		macAPI.selMakeKeyAndOrderFront = objc.RegisterName("makeKeyAndOrderFront:")
 		macAPI.selResignKeyWindow = objc.RegisterName("resignKeyWindow")
@@ -308,7 +315,10 @@ type Follower struct {
 	stopCh    chan struct{}
 	stopOnce  sync.Once
 
-	preview snapPreviewBar // main-thread only
+	preview       snapPreviewBar // main-thread only
+	hiddenForHost bool           // main-thread only
+	currentLevel  int64          // main-thread only
+	hasLevel      bool           // main-thread only
 
 	mu                  sync.Mutex
 	att                 offset
@@ -353,6 +363,17 @@ func (f *Follower) SetTarget(pid int) {
 		f.mu.Unlock()
 		if dockNotify != nil {
 			dockNotify()
+		}
+		if api := loadDarwinAPIs(); api != nil && f.self != 0 {
+			dispatchMain(api, func() {
+				if f.hiddenForHost {
+					f.hiddenForHost = false
+					f.setWindowLevelMain(api, nsNormalWindowLevel)
+					objc.Send[struct{}](f.self, api.selOrderFrontRegardless)
+				} else {
+					f.setWindowLevelMain(api, nsNormalWindowLevel)
+				}
+			})
 		}
 		return
 	}
@@ -866,7 +887,14 @@ func (f *Follower) Present() {
 	if api == nil || f.self == 0 {
 		return
 	}
+	hasTarget := f.pid.Load() > 0
 	dispatchMain(api, func() {
+		f.hiddenForHost = false
+		if hasTarget {
+			f.setWindowLevelMain(api, nsFloatingWindowLevel)
+		} else {
+			f.setWindowLevelMain(api, nsNormalWindowLevel)
+		}
 		if objc.Send[bool](f.self, api.selIsMiniaturized) {
 			objc.Send[struct{}](f.self, api.selDeminiaturize, objc.ID(0))
 		}
@@ -938,7 +966,7 @@ func (f *Follower) loop() {
 		return
 	}
 	selfPID := int32(os.Getpid())
-	ticker := time.NewTicker(120 * time.Millisecond)
+	ticker := time.NewTicker(80 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		select {
@@ -950,6 +978,60 @@ func (f *Follower) loop() {
 	}
 }
 
+type hostVisibilityAction int
+
+const (
+	hostVisHide hostVisibilityAction = iota
+	hostVisShowFloating
+	hostVisShowNormalBehind
+)
+
+func decideHostVisibility(hasHost bool, frontPID, targetPID, selfPID int32, coveredByForeign bool) hostVisibilityAction {
+	if !hasHost {
+		return hostVisHide
+	}
+	if frontPID == targetPID || frontPID == selfPID {
+		return hostVisShowFloating
+	}
+	if coveredByForeign {
+		return hostVisHide
+	}
+	return hostVisShowNormalBehind
+}
+
+func isRectCoveredByAny(target Rect, foreign []Rect) bool {
+	if target.Empty() || len(foreign) == 0 {
+		return false
+	}
+	for _, r := range foreign {
+		if target.Intersects(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Follower) setWindowLevelMain(api *darwinAPIs, level int64) {
+	if f.hasLevel && f.currentLevel == level {
+		return
+	}
+	objc.Send[struct{}](f.self, api.selSetLevel, level)
+	f.currentLevel = level
+	f.hasLevel = true
+}
+
+func (f *Follower) hideForHostMain(api *darwinAPIs) {
+	f.preview.hide(api)
+	if objc.Send[bool](f.self, api.selIsKeyWindow) {
+		objc.Send[struct{}](f.self, api.selResignKeyWindow)
+	}
+	f.setWindowLevelMain(api, nsNormalWindowLevel)
+	if !f.hiddenForHost || objc.Send[bool](f.self, api.selIsVisible) {
+		objc.Send[struct{}](f.self, api.selOrderOut, objc.ID(0))
+	}
+	f.hiddenForHost = true
+}
+
 func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 	if f.dragging.Load() {
 		return
@@ -958,11 +1040,19 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 	if targetPID <= 0 {
 		return
 	}
-	hostRect, hostWinNum, ok := queryMainWindowQuartz(api, targetPID)
-	if !ok {
+	snap := queryHostWindowSnapshotQuartz(api, targetPID, selfPID)
+	if !snap.hasHost {
+		// Photoshop is minimized, hidden (Cmd+H), or on another Space: hide our companion too.
+		dispatchMain(api, func() {
+			if f.dragging.Load() || f.pid.Load() != targetPID {
+				return
+			}
+			f.hideForHostMain(api)
+		})
 		return
 	}
-	frontPID := frontmostPID(api)
+
+	hostRect := snap.hostRect
 	primaryH := primaryDisplayHeight(api)
 	isCollapsed := f.collapsed.Load()
 	if !isCollapsed {
@@ -976,20 +1066,33 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 	ws := f.resolveWorkspace(api, targetPID, hostRect)
 
 	dispatchMain(api, func() {
-		if f.dragging.Load() {
+		if f.dragging.Load() || f.pid.Load() != targetPID {
 			return
 		}
-		// 1. Update z-order: float above Photoshop when Photoshop or companion is frontmost,
-		// otherwise drop to normal level directly above Photoshop so third-party apps aren't covered.
-		if frontPID == targetPID || frontPID == selfPID {
-			objc.Send[struct{}](f.self, api.selSetLevel, nsFloatingWindowLevel)
-		} else {
-			if objc.Send[bool](f.self, api.selIsKeyWindow) {
-				objc.Send[struct{}](f.self, api.selResignKeyWindow)
+		curFrame := objc.Send[cgRect](f.self, api.selFrame)
+		selfQuartz := appKitToQuartzRect(curFrame, primaryH)
+
+		// 1. Update visibility & z-order on the main thread using live frontmost app + global Z-order.
+		frontPID := frontmostPID(api)
+		covered := isRectCoveredByAny(selfQuartz, snap.foreignAboveHost)
+		switch decideHostVisibility(true, frontPID, targetPID, selfPID, covered) {
+		case hostVisHide:
+			f.hideForHostMain(api)
+			return
+		case hostVisShowFloating:
+			f.setWindowLevelMain(api, nsFloatingWindowLevel)
+			if f.hiddenForHost || !objc.Send[bool](f.self, api.selIsVisible) {
+				objc.Send[struct{}](f.self, api.selOrderFrontRegardless)
+				f.hiddenForHost = false
 			}
-			objc.Send[struct{}](f.self, api.selSetLevel, nsNormalWindowLevel)
-			if hostWinNum > 0 {
-				objc.Send[struct{}](f.self, api.selOrderWindowRelTo, nsWindowAbove, int64(hostWinNum))
+		case hostVisShowNormalBehind:
+			// Photoshop is visible side-by-side with a non-overlapping foreign window: keep
+			// normal level without calling cross-process orderWindow:relativeTo: (which can
+			// promote NSPanel above the newly activated app).
+			f.setWindowLevelMain(api, nsNormalWindowLevel)
+			if f.hiddenForHost {
+				objc.Send[struct{}](f.self, api.selOrderBack, objc.ID(0))
+				f.hiddenForHost = false
 			}
 		}
 
@@ -1000,8 +1103,6 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 		// 2. Track user moves/resizes of our own window and follow Photoshop window & workspace docks.
 		allMons, allWorks, primaryMon, primaryWork := queryScreenGeometryMain(api, primaryH)
 		hostMon, hostWork := bestMonitorAndWorkForRect(hostRect, allMons, allWorks, primaryMon, primaryWork)
-		curFrame := objc.Send[cgRect](f.self, api.selFrame)
-		selfQuartz := appKitToQuartzRect(curFrame, primaryH)
 
 		f.mu.Lock()
 		selfMoved := f.lastSelfRect != (Rect{}) && selfQuartz != f.lastSelfRect
@@ -1290,18 +1391,33 @@ func frontmostPID(api *darwinAPIs) int32 {
 	return objc.Send[int32](app, api.selProcessIdentifier)
 }
 
-func queryMainWindowQuartz(api *darwinAPIs, targetPID int32) (Rect, int64, bool) {
+type hostWindowSnapshot struct {
+	hostRect         Rect
+	hostWinNum       int64
+	hasHost          bool
+	foreignAboveHost []Rect
+}
+
+// queryHostWindowSnapshotQuartz inspects the global front-to-back on-screen CGWindow list
+// in one call, returning Photoshop's main normal window AND all visible foreign normal
+// windows that sit strictly above Photoshop in global Z-order.
+func queryHostWindowSnapshotQuartz(api *darwinAPIs, targetPID, selfPID int32) hostWindowSnapshot {
 	arr := api.cgWindowListCopyWindowInfo(cgWindowListOptionOnScreenOnly|cgWindowListOptionExcludeDesktopElems, cgNullWindowID)
 	if arr == 0 {
-		return Rect{}, 0, false
+		return hostWindowSnapshot{}
 	}
 	defer api.cfRelease(arr)
 
+	type foreignEntry struct {
+		idx  int
+		rect Rect
+	}
+
 	n := api.cfArrayGetCount(arr)
-	var bestRect Rect
+	var snap hostWindowSnapshot
 	var bestArea int64
-	var bestNum int64
-	found := false
+	bestHostIdx := -1
+	var foreign []foreignEntry
 
 	for i := 0; i < n; i++ {
 		dict := api.cfArrayGetValueAtIdx(arr, i)
@@ -1313,7 +1429,7 @@ func queryMainWindowQuartz(api *darwinAPIs, targetPID int32) (Rect, int64, bool)
 			continue
 		}
 		var pid int32
-		if !api.cfNumberGetValue(pidNum, cfNumberSInt32Type, unsafe.Pointer(&pid)) || pid != targetPID {
+		if !api.cfNumberGetValue(pidNum, cfNumberSInt32Type, unsafe.Pointer(&pid)) {
 			continue
 		}
 		if api.kLayer != 0 {
@@ -1324,30 +1440,64 @@ func queryMainWindowQuartz(api *darwinAPIs, targetPID int32) (Rect, int64, bool)
 				}
 			}
 		}
+		if api.kAlpha != 0 {
+			if alphaNum := api.cfDictionaryGetValue(dict, api.kAlpha); alphaNum != 0 {
+				var alpha float64
+				if api.cfNumberGetValue(alphaNum, cfNumberFloat64Type, unsafe.Pointer(&alpha)) && alpha <= 0.05 {
+					continue
+				}
+			}
+		}
 		boundsDict := api.cfDictionaryGetValue(dict, api.kBounds)
 		if boundsDict == 0 {
 			continue
 		}
 		var r cgRect
-		if !api.cgRectMakeWithDict(boundsDict, &r) || r.Size.Width < 200 || r.Size.Height < 200 {
+		if !api.cgRectMakeWithDict(boundsDict, &r) {
 			continue
 		}
-		area := int64(r.Size.Width * r.Size.Height)
-		if area > bestArea {
-			bestArea = area
-			bestRect = cgRectToQuartz(r)
-			if api.kNumber != 0 {
-				if numObj := api.cfDictionaryGetValue(dict, api.kNumber); numObj != 0 {
-					var num int64
-					if api.cfNumberGetValue(numObj, cfNumberSInt64Type, unsafe.Pointer(&num)) {
-						bestNum = num
+		if pid == targetPID {
+			if r.Size.Width < 200 || r.Size.Height < 200 {
+				continue
+			}
+			area := int64(r.Size.Width * r.Size.Height)
+			if area > bestArea {
+				bestArea = area
+				bestHostIdx = i
+				snap.hostRect = cgRectToQuartz(r)
+				snap.hasHost = true
+				if api.kNumber != 0 {
+					if numObj := api.cfDictionaryGetValue(dict, api.kNumber); numObj != 0 {
+						var num int64
+						if api.cfNumberGetValue(numObj, cfNumberSInt64Type, unsafe.Pointer(&num)) {
+							snap.hostWinNum = num
+						}
 					}
 				}
 			}
-			found = true
+			continue
+		}
+		if pid != selfPID && r.Size.Width >= 80 && r.Size.Height >= 80 {
+			qr := cgRectToQuartz(r)
+			if !qr.Empty() {
+				foreign = append(foreign, foreignEntry{idx: i, rect: qr})
+			}
 		}
 	}
-	return bestRect, bestNum, found
+
+	if snap.hasHost && bestHostIdx > 0 {
+		for _, fe := range foreign {
+			if fe.idx < bestHostIdx {
+				snap.foreignAboveHost = append(snap.foreignAboveHost, fe.rect)
+			}
+		}
+	}
+	return snap
+}
+
+func queryMainWindowQuartz(api *darwinAPIs, targetPID int32) (Rect, int64, bool) {
+	snap := queryHostWindowSnapshotQuartz(api, targetPID, int32(os.Getpid()))
+	return snap.hostRect, snap.hostWinNum, snap.hasHost
 }
 
 // queryFloatingDocksQuartz collects other visible Photoshop windows (e.g. Toolbar, Options Bar,

@@ -96,3 +96,44 @@ func TestDarwinWorkspaceHintAndQuartzRoundtrip(t *testing.T) {
 		t.Fatalf("docked rect = %+v, want %+v", docked, want)
 	}
 }
+
+func TestDarwinHostVisibilityDecision(t *testing.T) {
+	const psPID, selfPID, chromePID = int32(100), int32(200), int32(300)
+
+	// 1. Photoshop minimized / hidden / on another Space -> always hide companion.
+	if got := decideHostVisibility(false, psPID, psPID, selfPID, false); got != hostVisHide {
+		t.Fatalf("minimized/off-space PS: got %v, want hostVisHide", got)
+	}
+	if got := decideHostVisibility(false, chromePID, psPID, selfPID, false); got != hostVisHide {
+		t.Fatalf("minimized PS + other app active: got %v, want hostVisHide", got)
+	}
+
+	// 2. Photoshop or companion frontmost -> show floating above PS.
+	if got := decideHostVisibility(true, psPID, psPID, selfPID, true); got != hostVisShowFloating {
+		t.Fatalf("PS frontmost: got %v, want hostVisShowFloating", got)
+	}
+	if got := decideHostVisibility(true, selfPID, psPID, selfPID, true); got != hostVisShowFloating {
+		t.Fatalf("companion frontmost: got %v, want hostVisShowFloating", got)
+	}
+
+	// 3. Another app frontmost AND overlapping companion -> hide cleanly (never float over other app).
+	if got := decideHostVisibility(true, chromePID, psPID, selfPID, true); got != hostVisHide {
+		t.Fatalf("switched app covering companion: got %v, want hostVisHide", got)
+	}
+
+	// 4. Another app frontmost side-by-side NOT overlapping companion -> stay normal behind active app.
+	if got := decideHostVisibility(true, chromePID, psPID, selfPID, false); got != hostVisShowNormalBehind {
+		t.Fatalf("side-by-side non-overlapping app: got %v, want hostVisShowNormalBehind", got)
+	}
+
+	// 5. Overlap check helper.
+	comp := Rect{Left: 722, Top: 97, Right: 1082, Bottom: 881}
+	sideFinder := Rect{Left: 50, Top: 120, Right: 650, Bottom: 600}
+	coveringBrowser := Rect{Left: 0, Top: 33, Right: 1470, Bottom: 881}
+	if isRectCoveredByAny(comp, []Rect{sideFinder}) {
+		t.Fatal("non-overlapping Finder should not mark companion covered")
+	}
+	if !isRectCoveredByAny(comp, []Rect{sideFinder, coveringBrowser}) {
+		t.Fatal("overlapping browser above PS should mark companion covered")
+	}
+}
