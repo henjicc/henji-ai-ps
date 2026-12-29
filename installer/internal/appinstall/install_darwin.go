@@ -333,8 +333,13 @@ func ApplyOTAUpdateWithPackage(targetExe, packagePath string, parentPID int, fro
 	}
 
 	var replaceErr error
+	installedVersion := strings.TrimSpace(appVersion)
 	if cleanPackage != "" {
-		replaceErr = applyDMGPatchToTarget(cleanPackage, cleanTarget, targetBundle)
+		var mountedVer string
+		mountedVer, replaceErr = applyDMGPatchToTarget(cleanPackage, cleanTarget, targetBundle)
+		if mountedVer != "" {
+			installedVersion = mountedVer
+		}
 	} else if selfBundle := findEnclosingAppBundle(selfExe); selfBundle != "" && targetBundle != "" {
 		replaceErr = transactionalReplaceAppBundle(selfBundle, targetBundle)
 	} else {
@@ -354,7 +359,7 @@ func ApplyOTAUpdateWithPackage(targetExe, packagePath string, parentPID int, fro
 		installDir = filepath.Dir(targetBundle)
 	}
 	if matchesInstalledExe(cleanTarget, regDir) || matchesInstalledExe(cleanTarget, defaultDir) || isMacInstalledAppExe(cleanTarget) {
-		_ = WriteInstallRecord(installDir, appVersion)
+		_ = WriteInstallRecord(installDir, installedVersion)
 	}
 
 	args := []string{"--after-update"}
@@ -367,42 +372,91 @@ func ApplyOTAUpdateWithPackage(targetExe, packagePath string, parentPID int, fro
 	return LaunchInstalledApp(cleanTarget, args)
 }
 
-func applyDMGPatchToTarget(dmgPath, cleanTarget, targetBundle string) error {
+func applyDMGPatchToTarget(dmgPath, cleanTarget, targetBundle string) (string, error) {
 	mountPoint, err := attachDMGReadOnly(dmgPath)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer detachDMG(mountPoint)
 
 	mountedApp, err := findVerifiedAppInMount(mountPoint)
 	if err != nil {
-		return err
+		return "", err
 	}
+	mountedVersion := readBundleShortVersion(mountedApp)
 	if targetBundle != "" {
-		return transactionalReplaceAppBundle(mountedApp, targetBundle)
+		return mountedVersion, transactionalReplaceAppBundle(mountedApp, targetBundle)
 	}
 	mountedBin := filepath.Join(mountedApp, "Contents", "MacOS", MacExeName)
 	if !fileExists(mountedBin) {
-		return fmt.Errorf("镜像中的应用缺少主程序：%s", mountedBin)
+		return "", fmt.Errorf("镜像中的应用缺少主程序：%s", mountedBin)
 	}
-	return TransactionalReplaceFile(mountedBin, cleanTarget)
+	return mountedVersion, TransactionalReplaceFile(mountedBin, cleanTarget)
+}
+
+func readBundleShortVersion(appBundle string) string {
+	raw, err := os.ReadFile(filepath.Join(appBundle, "Contents", "Info.plist"))
+	if err != nil {
+		return ""
+	}
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	expectShort := false
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		el, ok := tok.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		switch el.Name.Local {
+		case "key":
+			var k string
+			if dec.DecodeElement(&k, &el) == nil {
+				expectShort = strings.TrimSpace(k) == "CFBundleShortVersionString"
+			}
+		case "string":
+			if expectShort {
+				var val string
+				if dec.DecodeElement(&val, &el) == nil {
+					return strings.TrimSpace(val)
+				}
+				expectShort = false
+			}
+		default:
+			expectShort = false
+		}
+	}
+	return ""
 }
 
 func attachDMGReadOnly(dmgPath string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-plist", dmgPath)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("挂载更新镜像失败：%v (%s)", err, strings.TrimSpace(stderr.String()))
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		cmd := exec.CommandContext(ctx, "/usr/bin/hdiutil", "attach", "-nobrowse", "-readonly", "-noautoopen", "-plist", dmgPath)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		cancel()
+		if err == nil {
+			mountPoint := parseHdiutilMountPoint(stdout.Bytes())
+			if mountPoint == "" || !dirExists(mountPoint) {
+				return "", errors.New("无法解析更新镜像的挂载目录")
+			}
+			return mountPoint, nil
+		}
+		errMsg := strings.TrimSpace(stderr.String())
+		lastErr = fmt.Errorf("挂载更新镜像失败：%v (%s)", err, errMsg)
+		if attempt < 2 && (strings.Contains(strings.ToLower(errMsg), "busy") || strings.Contains(strings.ToLower(errMsg), "temporarily unavailable")) {
+			time.Sleep(time.Duration(attempt+1) * 800 * time.Millisecond)
+			continue
+		}
+		break
 	}
-	mountPoint := parseHdiutilMountPoint(stdout.Bytes())
-	if mountPoint == "" || !dirExists(mountPoint) {
-		return "", errors.New("无法解析更新镜像的挂载目录")
-	}
-	return mountPoint, nil
+	return "", lastErr
 }
 
 func detachDMG(mountPoint string) {

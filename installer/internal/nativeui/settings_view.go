@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -159,6 +160,9 @@ func (sc *SettingsController) persistAPIKey(a *AppState, provID, key string, seq
 			sc.savedAPIKey = key
 		}
 		sc.autoSaveMu.Unlock()
+		if err == nil {
+			sc.reloadUnified(a)
+		}
 		if !isLatest {
 			return
 		}
@@ -168,7 +172,6 @@ func (sc *SettingsController) persistAPIKey(a *AppState, provID, key string, seq
 		} else {
 			sc.DetailFeedback.Set("")
 			sc.DetailFeedbackErr.Set(false)
-			sc.reloadUnified(a)
 		}
 	})
 }
@@ -228,6 +231,9 @@ func (sc *SettingsController) persistBaseURL(a *AppState, provID, baseURL string
 			sc.savedBaseURL = baseURL
 		}
 		sc.autoSaveMu.Unlock()
+		if err == nil {
+			sc.reloadUnified(a)
+		}
 		if !isLatest {
 			return
 		}
@@ -237,7 +243,6 @@ func (sc *SettingsController) persistBaseURL(a *AppState, provID, baseURL string
 		} else {
 			sc.DetailFeedback.Set("")
 			sc.DetailFeedbackErr.Set(false)
-			sc.reloadUnified(a)
 		}
 	})
 }
@@ -366,7 +371,7 @@ func (sc *SettingsController) persistComfyToken(a *AppState, tok string, seq uin
 	})
 }
 
-// FlushPending immediately persists any dirty debounced settings inputs before leaving a view or exiting.
+// FlushPending immediately persists any dirty debounced settings inputs asynchronously before leaving a view.
 func (sc *SettingsController) FlushPending(a *AppState) {
 	provID := a.SettingsProviderID.Peek()
 	if provID == "comfyui" {
@@ -381,6 +386,85 @@ func (sc *SettingsController) FlushPending(a *AppState) {
 	}
 }
 
+// FlushPendingSync synchronously persists any dirty debounced settings inputs before closing or shutting down,
+// without relying on the UI thread loop so writes finish before QuickJS persistence flush & shutdown.
+func (sc *SettingsController) FlushPendingSync(a *AppState, ctx context.Context) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	provID := a.SettingsProviderID.Peek()
+	if provID == "comfyui" {
+		urlDraft := sc.ComfyURLDraft.Peek()
+		tokDraft := sc.ComfyTokenDraft.Peek()
+		sc.autoSaveMu.Lock()
+		if sc.comfyURLTimer != nil {
+			sc.comfyURLTimer.Stop()
+			sc.comfyURLTimer = nil
+		}
+		if sc.comfyTokenTimer != nil {
+			sc.comfyTokenTimer.Stop()
+			sc.comfyTokenTimer = nil
+		}
+		sc.comfyURLSeq++
+		sc.comfyTokenSeq++
+		dirtyURL := strings.TrimSpace(urlDraft) != strings.TrimSpace(sc.savedComfyURL)
+		dirtyTok := strings.TrimSpace(tokDraft) != strings.TrimSpace(sc.savedComfyToken)
+		sc.autoSaveMu.Unlock()
+
+		if dirtyURL {
+			if err := a.RPCSync(ctx, "comfy.saveConfig", map[string]any{"baseUrl": urlDraft}, nil); err == nil {
+				sc.autoSaveMu.Lock()
+				sc.savedComfyURL = urlDraft
+				sc.autoSaveMu.Unlock()
+			}
+		}
+		if dirtyTok {
+			if err := a.RPCSync(ctx, "comfy.saveToken", map[string]any{"token": tokDraft}, nil); err == nil {
+				sc.autoSaveMu.Lock()
+				sc.savedComfyToken = tokDraft
+				sc.autoSaveMu.Unlock()
+			}
+		}
+		return
+	}
+	if provID == "" {
+		return
+	}
+
+	keyDraft := sc.APIKeyDraft.Peek()
+	baseDraft := sc.BaseURLDraft.Peek()
+	sc.autoSaveMu.Lock()
+	if sc.apiKeyTimer != nil {
+		sc.apiKeyTimer.Stop()
+		sc.apiKeyTimer = nil
+	}
+	if sc.baseURLTimer != nil {
+		sc.baseURLTimer.Stop()
+		sc.baseURLTimer = nil
+	}
+	sc.apiKeySeq++
+	sc.baseURLSeq++
+	dirtyKey := strings.TrimSpace(keyDraft) != strings.TrimSpace(sc.savedAPIKey)
+	dirtyBase := strings.TrimSpace(baseDraft) != strings.TrimSpace(sc.savedBaseURL)
+	sc.lastDetailProv = ""
+	sc.autoSaveMu.Unlock()
+
+	if dirtyKey {
+		if err := a.RPCSync(ctx, "settings.saveProviderApiKey", map[string]any{"providerId": provID, "value": keyDraft}, nil); err == nil {
+			sc.autoSaveMu.Lock()
+			sc.savedAPIKey = keyDraft
+			sc.autoSaveMu.Unlock()
+		}
+	}
+	if dirtyBase {
+		if err := a.RPCSync(ctx, "settings.saveLlmProviderBaseUrl", map[string]any{"providerId": provID, "baseUrl": baseDraft}, nil); err == nil {
+			sc.autoSaveMu.Lock()
+			sc.savedBaseURL = baseDraft
+			sc.autoSaveMu.Unlock()
+		}
+	}
+}
+
 func (sc *SettingsController) reloadUnified(a *AppState) {
 	var state UnifiedSettingsState
 	a.RPC("settings.getUnifiedState", nil, &state, func(err error) {
@@ -390,9 +474,11 @@ func (sc *SettingsController) reloadUnified(a *AppState) {
 				sc.Unified.Set(&cp)
 			}
 			sc.autoSaveMu.Lock()
-			comfyURLIdle := sc.comfyURLTimer == nil && strings.TrimSpace(sc.ComfyURLDraft.Peek()) == strings.TrimSpace(sc.savedComfyURL)
+			comfyURLDraft := sc.ComfyURLDraft.Peek()
+			comfyURLIdle := sc.comfyURLTimer == nil && strings.TrimSpace(comfyURLDraft) == strings.TrimSpace(sc.savedComfyURL)
+			comfyURLInitial := sc.comfyURLTimer == nil && comfyURLDraft == "" && strings.TrimSpace(sc.savedComfyURL) == ""
 			comfyTokenIdle := sc.comfyTokenTimer == nil && strings.TrimSpace(sc.ComfyTokenDraft.Peek()) == strings.TrimSpace(sc.savedComfyToken)
-			if snap := a.Snapshot.Peek(); snap != nil && (comfyURLIdle || sc.ComfyURLDraft.Peek() == "") {
+			if snap := a.Snapshot.Peek(); snap != nil && (comfyURLIdle || comfyURLInitial) {
 				sc.savedComfyURL = snap.Settings.ComfyConfig.BaseURL
 				sc.ComfyURLDraft.Set(snap.Settings.ComfyConfig.BaseURL)
 			}
@@ -832,7 +918,9 @@ func providerMatchesQuery(ent providerEntry, uni *UnifiedSettingsState, q string
 
 func renderProvidersListTab(a *AppState, sc *SettingsController) {
 	openDetail := func(ent providerEntry) {
+		sc.autoSaveMu.Lock()
 		sc.lastDetailProv = ""
+		sc.autoSaveMu.Unlock()
 		sc.DetailFeedback.Set("")
 		sc.DetailModelSearch.Set("")
 		sc.OtherModelsOpen.Set(false)
@@ -1056,7 +1144,10 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, provID str
 	ui.Effect(func() {
 		snap := a.Snapshot.Get()
 		uni := sc.Unified.Get()
-		if snap == nil || uni == nil || sc.lastDetailProv == provID {
+		sc.autoSaveMu.Lock()
+		alreadyLoaded := sc.lastDetailProv == provID
+		sc.autoSaveMu.Unlock()
+		if snap == nil || uni == nil || alreadyLoaded {
 			return
 		}
 		ent := findEntry(snap, uni)
@@ -1819,7 +1910,8 @@ func renderComfyDetailSubpage(a *AppState, sc *SettingsController) {
 										cp := pre
 										sc.ComfyPreflightID.Set(rec.ID)
 										sc.ComfyPreflightRes.Set(&cp)
-										sc.ComfyOverrides.Set(initPreflightOverrides(&cp))
+										// Leave overrides unset in auto-save mode so picking any option (including single-option lists) triggers OnChange.
+										sc.ComfyOverrides.Set(map[string]string{})
 									})
 								},
 							})

@@ -582,6 +582,9 @@ func EnsureInstallRecordIfDefault(selfExe, appVersion string) {
 	}
 	rec, err := ReadInstallRecord()
 	if err == nil && rec != nil && strings.TrimSpace(rec.InstallLocation) != "" {
+		if samePathFold(rec.InstallLocation, installDir) && strings.TrimSpace(rec.DisplayVersion) != strings.TrimSpace(appVersion) {
+			_ = WriteInstallRecord(installDir, appVersion)
+		}
 		return
 	}
 	_ = WriteInstallRecord(installDir, appVersion)

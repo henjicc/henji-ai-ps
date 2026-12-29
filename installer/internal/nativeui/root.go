@@ -1,5 +1,7 @@
 package nativeui
 
+import "context"
+
 // NewNativeCompanionView constructs persistent tab/settings/tools controllers once and returns
 // the top-level MyGo view closure to pass to win.SetView(...).
 func NewNativeCompanionView(a *AppState) func() {
@@ -8,6 +10,7 @@ func NewNativeCompanionView(a *AppState) func() {
 	toolsCtrl := NewToolsController()
 	settingsCtrl := NewSettingsController()
 	a.SetFlushSettingsHandler(func() { settingsCtrl.FlushPending(a) })
+	a.SetFlushSettingsSyncHandler(func(ctx context.Context) { settingsCtrl.FlushPendingSync(a, ctx) })
 
 	miniDock := func() {
 		RenderTaskMiniDock(a)

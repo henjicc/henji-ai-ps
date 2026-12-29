@@ -116,7 +116,9 @@ func main() {
 
 	shutdown := func() {
 		stopOnce.Do(func() {
-			appState.FlushSettings()
+			flushCtx, flushCancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+			appState.FlushSettingsSync(flushCtx)
+			flushCancel()
 			close(stopCh)
 			rtMu.Lock()
 			rt := jsRT

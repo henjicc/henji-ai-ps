@@ -380,7 +380,7 @@ async function main() {
     };
   }
 
-  for (const requiredPlatform of ["windows-x86_64"]) {
+  for (const requiredPlatform of ["windows-x86_64", "darwin-aarch64"]) {
     if (!manifestAssets[requiredPlatform]) {
       throw new Error(`release-assets 缺少 ${requiredPlatform} 对应资产。`);
     }

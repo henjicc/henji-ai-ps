@@ -110,9 +110,10 @@ type AppState struct {
 	collapseMu      sync.RWMutex
 	collapseHandler func(bool)
 
-	flushSettingsMu sync.RWMutex
-	onFlushSettings func()
-	rpcOverride     func(method string, args any, out any) error
+	flushSettingsMu     sync.RWMutex
+	onFlushSettings     func()
+	onFlushSettingsSync func(context.Context)
+	rpcOverride         func(method string, args any, out any) error
 
 	// Toasts
 	Toasts   *ui.Signal[[]ToastEntry]
@@ -434,6 +435,9 @@ func (a *AppState) RPC(method string, args any, out any, onDone func(err error))
 
 // RPCSync invokes a host RPC synchronously (only call from background goroutines).
 func (a *AppState) RPCSync(ctx context.Context, method string, args any, out any) error {
+	if a.rpcOverride != nil {
+		return a.rpcOverride(method, args, out)
+	}
 	if a.RT == nil {
 		return fmt.Errorf("runtime not ready")
 	}
@@ -620,13 +624,35 @@ func (a *AppState) SetFlushSettingsHandler(fn func()) {
 	a.flushSettingsMu.Unlock()
 }
 
-// FlushSettings immediately persists any pending debounced settings edits.
+// SetFlushSettingsSyncHandler registers a synchronous flush callback used before closing/shutdown.
+func (a *AppState) SetFlushSettingsSyncHandler(fn func(context.Context)) {
+	a.flushSettingsMu.Lock()
+	a.onFlushSettingsSync = fn
+	a.flushSettingsMu.Unlock()
+}
+
+// FlushSettings immediately persists any pending debounced settings edits asynchronously.
 func (a *AppState) FlushSettings() {
 	a.flushSettingsMu.RLock()
 	fn := a.onFlushSettings
 	a.flushSettingsMu.RUnlock()
 	if fn != nil {
 		fn()
+	}
+}
+
+// FlushSettingsSync synchronously persists any pending debounced settings edits before exiting.
+func (a *AppState) FlushSettingsSync(ctx context.Context) {
+	a.flushSettingsMu.RLock()
+	syncFn := a.onFlushSettingsSync
+	asyncFn := a.onFlushSettings
+	a.flushSettingsMu.RUnlock()
+	if syncFn != nil {
+		syncFn(ctx)
+		return
+	}
+	if asyncFn != nil {
+		asyncFn()
 	}
 }
 

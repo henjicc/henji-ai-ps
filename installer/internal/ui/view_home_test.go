@@ -187,3 +187,65 @@ func TestHomeRunningPhotoshopPromptsRestartAndRestartsGracefully(t *testing.T) {
 	}
 	assertNoUntracked(t, tester)
 }
+
+func TestHomeRestartTargetsActuallyRunningPhotoshopAndFailsFastOnQuitError(t *testing.T) {
+	app, tester, tmp := newHomeTester(t)
+	ps2026Dir := makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", "")
+	ps2024Dir := makeSyntheticPS(t, tmp, "Adobe Photoshop 2024", "")
+	running2024 := true
+	launchedName := ""
+
+	app.discoverPS = func() []psdetect.PSInstance {
+		i2026 := mustAddPS(t, ps2026Dir)
+		i2026.Name = "Adobe Photoshop 2026"
+		i2026.BridgeInstalledVersion = psbridge.PinnedManifest().Version
+		i2026.Running = false
+
+		i2024 := mustAddPS(t, ps2024Dir)
+		i2024.Name = "Adobe Photoshop 2024"
+		i2024.BridgeInstalledVersion = psbridge.PinnedManifest().Version
+		i2024.Running = running2024
+		return []psdetect.PSInstance{i2026, i2024}
+	}
+	app.requestQuitPS = func(inst psdetect.PSInstance) error {
+		running2024 = false
+		return nil
+	}
+	app.launchPSInstance = func(inst psdetect.PSInstance) error {
+		launchedName = inst.Name
+		return nil
+	}
+
+	app.RefreshPS()
+	app.PsPendingRestart.Set(true)
+	tester.Frame()
+	mustClick(t, tester, "重启 Photoshop")
+	for deadline := time.Now().Add(2 * time.Second); app.PsRestarting.Peek(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("Photoshop restart did not complete")
+		}
+		tester.Frame()
+	}
+	if launchedName != "Adobe Photoshop 2024" {
+		t.Fatalf("expected running Photoshop 2024 to be relaunched, got %q", launchedName)
+	}
+
+	// Verify fast-fail when graceful quit returns an error (e.g. macOS TCC denial).
+	running2024 = true
+	app.PsPendingRestart.Set(true)
+	app.requestQuitPS = func(psdetect.PSInstance) error {
+		return errors.New("not authorized to send Apple events")
+	}
+	tester.Frame()
+	t0 := time.Now()
+	mustClick(t, tester, "重启 Photoshop")
+	for deadline := time.Now().Add(2 * time.Second); app.PsRestarting.Peek(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("expected fast-fail when quit fails")
+		}
+		tester.Frame()
+	}
+	if time.Since(t0) > time.Second {
+		t.Fatalf("expected quit failure to abort immediately, took %v", time.Since(t0))
+	}
+}

@@ -589,7 +589,9 @@ func (a *App) gracefulQuitSinglePS(inst psdetect.PSInstance) error {
 			exeName = "Photoshop.exe"
 		}
 		// taskkill without /F sends WM_CLOSE so Photoshop prompts to save unsaved documents.
-		return exec.CommandContext(ctx, "taskkill.exe", "/IM", exeName).Run()
+		cmd := exec.CommandContext(ctx, "taskkill.exe", "/IM", exeName)
+		hideCmdWindow(cmd)
+		return cmd.Run()
 	default:
 		return nil
 	}
@@ -644,6 +646,11 @@ func (a *App) restartPhotoshop(c *mui.Context) {
 			}
 		}
 
+		if len(runningTargets) > 0 {
+			cp := runningTargets[0]
+			primaryInst = &cp
+		}
+
 		if len(runningTargets) == 0 {
 			var launchErr error
 			if primaryInst != nil {
@@ -662,8 +669,26 @@ func (a *App) restartPhotoshop(c *mui.Context) {
 			return
 		}
 
+		quitRequested := 0
+		var lastQuitErr error
 		for _, inst := range runningTargets {
-			_ = a.gracefulQuitSinglePS(inst)
+			if err := a.gracefulQuitSinglePS(inst); err != nil {
+				lastQuitErr = err
+			} else {
+				quitRequested++
+			}
+		}
+		if quitRequested == 0 && lastQuitErr != nil {
+			c.Post(func() {
+				a.PsRestarting.Set(false)
+				a.RefreshPS()
+				if runtime.GOOS == "darwin" {
+					c.Toast("无法自动关闭 Photoshop（可能缺少自动化控制权限），请手动退出并重新打开 Photoshop")
+				} else {
+					c.Toast("无法自动关闭 Photoshop，请手动退出并重新打开 Photoshop")
+				}
+			})
+			return
 		}
 
 		pollInterval := 400 * time.Millisecond

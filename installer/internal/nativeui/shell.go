@@ -686,11 +686,12 @@ func renderTitlebarWithState(a *AppState, drag *titlebarDragState, onCollapse fu
 		PsIconButton(a, IconCollapse, "收起为悬浮球", 22, false, onCollapse)
 		PsIconButton(a, IconX, a.T("btn_close"), 22, false, func() {
 			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+				a.FlushSettingsSync(ctx)
 				if a.RT != nil {
-					ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
 					_ = a.RT.FlushPersistence(ctx)
-					cancel()
 				}
+				cancel()
 				if a.Win != nil {
 					a.Win.Close()
 				}

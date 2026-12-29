@@ -309,6 +309,7 @@ func buildInfoPlist(cfg mygoConfig) []byte {
 		"CFBundleVersion":                      cfg.Version,
 		"LSHasLocalizedDisplayName":            true,
 		"LSMinimumSystemVersion":               cfg.MacOS.MinimumSystemVersion,
+		"NSAppleEventsUsageDescription":        "用于安装或更新插件后向 Photoshop 发送安全退出请求（保留未保存文档提醒）并重新启动。",
 		"NSHighResolutionCapable":              true,
 		"NSPrincipalClass":                     "NSApplication",
 		"NSSupportsAutomaticGraphicsSwitching": true,

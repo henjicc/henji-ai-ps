@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"context"
 	"sync"
 	"testing"
 	"time"
@@ -124,5 +125,34 @@ func TestSettingsAutoSavesWithoutSaveButtons(t *testing.T) {
 	}
 	if seen["comfy.saveToken"] != "tok-xyz" {
 		t.Fatalf("expected flushed ComfyUI token on close, got %+v", seen)
+	}
+}
+
+func TestSettingsFlushPendingSyncSavesBeforeShutdown(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	var mu sync.Mutex
+	savedKey := ""
+	a.rpcOverride = func(method string, args any, _ any) error {
+		if method == "settings.saveProviderApiKey" {
+			mu.Lock()
+			m, _ := args.(map[string]any)
+			savedKey, _ = m["value"].(string)
+			mu.Unlock()
+		}
+		return nil
+	}
+
+	sc := NewSettingsController()
+	a.SetFlushSettingsSyncHandler(func(ctx context.Context) { sc.FlushPendingSync(a, ctx) })
+	a.SettingsProviderID.Set("custom")
+	sc.APIKeyDraft.Set("sk-sync-before-close")
+	sc.scheduleSaveAPIKey(a, "custom", "sk-sync-before-close")
+
+	a.FlushSettingsSync(context.Background())
+
+	mu.Lock()
+	defer mu.Unlock()
+	if savedKey != "sk-sync-before-close" {
+		t.Fatalf("expected FlushSettingsSync to persist dirty API key immediately, got %q", savedKey)
 	}
 }

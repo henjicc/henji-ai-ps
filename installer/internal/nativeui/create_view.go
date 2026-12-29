@@ -2191,10 +2191,11 @@ func renderComfyPreflightCard(
 						opts = append(opts, SelectOption{Value: o, Label: o})
 					}
 					PsSelect(a, SelectOptions{
-						Value:      draft[key],
-						Options:    opts,
-						Searchable: true,
-						Disabled:   busy,
+						Value:       draft[key],
+						Placeholder: a.T("comfy_preflight_select_local_model"),
+						Options:     opts,
+						Searchable:  true,
+						Disabled:    busy,
 						OnChange: func(next string) {
 							cp := map[string]string{}
 							for k, v := range overridesSig.Peek() {

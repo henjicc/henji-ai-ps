@@ -314,6 +314,7 @@ type Follower struct {
 	dragging  atomic.Bool
 	stopCh    chan struct{}
 	stopOnce  sync.Once
+	stopped   atomic.Bool
 
 	preview       snapPreviewBar // main-thread only
 	hiddenForHost bool           // main-thread only
@@ -364,8 +365,11 @@ func (f *Follower) SetTarget(pid int) {
 		if dockNotify != nil {
 			dockNotify()
 		}
-		if api := loadDarwinAPIs(); api != nil && f.self != 0 {
+		if api := loadDarwinAPIs(); api != nil && f.self != 0 && !f.stopped.Load() {
 			dispatchMain(api, func() {
+				if f.stopped.Load() || f.self == 0 {
+					return
+				}
 				if f.hiddenForHost {
 					f.hiddenForHost = false
 					f.setWindowLevelMain(api, nsNormalWindowLevel)
@@ -884,11 +888,14 @@ func (f *Follower) Restore(st WindowState) {
 
 func (f *Follower) Present() {
 	api := loadDarwinAPIs()
-	if api == nil || f.self == 0 {
+	if api == nil || f.self == 0 || f.stopped.Load() {
 		return
 	}
 	hasTarget := f.pid.Load() > 0
 	dispatchMain(api, func() {
+		if f.stopped.Load() || f.self == 0 {
+			return
+		}
 		f.hiddenForHost = false
 		if hasTarget {
 			f.setWindowLevelMain(api, nsFloatingWindowLevel)
@@ -904,7 +911,7 @@ func (f *Follower) Present() {
 }
 
 func (f *Follower) FocusHost() {
-	if f.dragging.Load() {
+	if f.dragging.Load() || f.stopped.Load() {
 		return
 	}
 	api := loadDarwinAPIs()
@@ -915,7 +922,7 @@ func (f *Follower) FocusHost() {
 	selfPID := int32(os.Getpid())
 	frontPID := frontmostPID(api)
 	dispatchMain(api, func() {
-		if f.dragging.Load() {
+		if f.dragging.Load() || f.stopped.Load() {
 			return
 		}
 		// Relinquish NSPanel key-window input immediately so Photoshop single-key shortcuts work,
@@ -934,10 +941,13 @@ func (f *Follower) FocusHost() {
 
 func (f *Follower) ActivateForTextInput() bool {
 	api := loadDarwinAPIs()
-	if api == nil || f.self == 0 {
+	if api == nil || f.self == 0 || f.stopped.Load() {
 		return false
 	}
 	dispatchMain(api, func() {
+		if f.stopped.Load() || f.self == 0 {
+			return
+		}
 		if !objc.Send[bool](f.self, api.selIsKeyWindow) {
 			objc.Send[struct{}](f.self, api.selMakeKeyAndOrderFront, objc.ID(0))
 		}
@@ -951,6 +961,7 @@ func (f *Follower) RestoreHostFocus() {
 
 func (f *Follower) Stop() {
 	f.stopOnce.Do(func() {
+		f.stopped.Store(true)
 		close(f.stopCh)
 		if api := loadDarwinAPIs(); api != nil {
 			runOnMain(api, func() {
@@ -1033,7 +1044,7 @@ func (f *Follower) hideForHostMain(api *darwinAPIs) {
 }
 
 func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
-	if f.dragging.Load() {
+	if f.dragging.Load() || f.stopped.Load() {
 		return
 	}
 	targetPID := f.pid.Load()
@@ -1044,7 +1055,7 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 	if !snap.hasHost {
 		// Photoshop is minimized, hidden (Cmd+H), or on another Space: hide our companion too.
 		dispatchMain(api, func() {
-			if f.dragging.Load() || f.pid.Load() != targetPID {
+			if f.stopped.Load() || f.self == 0 || f.dragging.Load() || f.pid.Load() != targetPID {
 				return
 			}
 			f.hideForHostMain(api)
@@ -1066,7 +1077,7 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 	ws := f.resolveWorkspace(api, targetPID, hostRect)
 
 	dispatchMain(api, func() {
-		if f.dragging.Load() || f.pid.Load() != targetPID {
+		if f.stopped.Load() || f.self == 0 || f.dragging.Load() || f.pid.Load() != targetPID {
 			return
 		}
 		curFrame := objc.Send[cgRect](f.self, api.selFrame)
