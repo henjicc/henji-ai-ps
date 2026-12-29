@@ -68,18 +68,18 @@ Click a direct link below to download the latest stable installer without leavin
 | Platform | Requirements | Installer | Download |
 | --- | --- | --- | --- |
 | **Windows** | Windows 10 / 11 (64-bit x64) | `HenjiAI-PS-windows-x64-installer.exe` | [**GitHub Direct**](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-windows-x64-installer.exe) · [China Mirror Direct](https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/latest/HenjiAI-PS-windows-x64-installer.exe) |
-| **macOS** | Apple Silicon / macOS | — | Coming soon |
+| **macOS** | macOS 13+ (Apple Silicon) | `HenjiAI-PS-macos-arm64.dmg` | [**GitHub Direct**](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-macos-arm64.dmg) · [China Mirror Direct](https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/latest/HenjiAI-PS-macos-arm64.dmg) |
 
 ### Installation Notes
 
 - **Windows**: Download and run the `.exe` offline installer. It bundles the pure native GPU floating panel, native bridge plugin, and ComfyUI model manager—**no WebView2 or extra browser runtime needed**, ready out of the box with in-place auto-updates. See [CHANGELOG.md](./CHANGELOG.md) for the full release history.
-- **macOS**: Planned and coming soon.
+- **macOS**: Open the `.dmg`, drag `HenjiAI-PS.app` to Applications, and run the installer to deploy the bridge & floating panel in one click. Because this open-source build is ad-hoc signed without Apple notarization, if Gatekeeper blocks first launch, run `xattr -cr /Applications/HenjiAI-PS.app` in Terminal.
 
 ---
 
 ## 🚀 Quick Start
 
-1. **One-Click Install**: Run `HenjiAI-PS-windows-x64-installer.exe`, select your detected Photoshop installation(s) (or drag in a portable folder / shortcut), and optionally enable one-click local ComfyUI setup.
+1. **One-Click Install**: Run the Windows installer (or open `Henji AI - PS` from Applications on macOS), select your detected Photoshop installation(s) (or drag in a portable folder / shortcut), and optionally enable one-click local ComfyUI setup.
 2. **Open the Panel**: Restart Photoshop and click **File → Automate → Henji AI** to open the floating panel; click the collapse button in the top-right corner to fold it into a floating orb.
 3. **Choose Your Backend (Cloud, Local, or Both)**:
    - **Cloud Models**: Open **Settings (⚙️) → Providers** in the panel and enter your API keys.
@@ -91,7 +91,7 @@ Click a direct link below to download the latest stable installer without leavin
 
 | Component | Minimum | Recommended |
 | --- | --- | --- |
-| **OS** | Windows 10 / 11 (64-bit x64) | Windows 11 (64-bit x64) |
+| **OS** | Windows 10 / 11 (64-bit x64) or macOS 13+ (Apple Silicon) | Windows 11 (x64) / macOS 14+ (Apple Silicon) |
 | **Adobe Photoshop** | Photoshop 2021 (`22.0`) or later (official & portable) | Any stable Photoshop 2021–2026+ release |
 | **Extra Runtime** | None (native GPU UI, zero WebView2 dependency) | Up-to-date standard graphics driver |
 | **Local ComfyUI (Optional)** | ComfyUI V3 (`comfy_api.latest`), Python ≥ 3.10 | Paired with [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc) & Desktop Model Manager |
@@ -172,9 +172,9 @@ henji-ai-ps/
 ## ❓ FAQ
 
 <details>
-<summary><strong>Is macOS supported?</strong></summary>
+<summary><strong>Is macOS supported? What if Gatekeeper blocks the app on first launch?</strong></summary>
 
-Windows 10/11 (64-bit x64) is available today, and macOS support is coming soon. Star the repository or follow the [official website](https://henjicc.com/t/henji-ai-ps/?lang=en) for updates.
+Yes—macOS 13+ on Apple Silicon (M-series) is supported. Drag `HenjiAI-PS.app` from the `.dmg` into Applications; if macOS warns that the app is damaged or from an unidentified developer, run `xattr -cr /Applications/HenjiAI-PS.app` in Terminal.
 
 </details>
 
@@ -209,7 +209,7 @@ Restart Photoshop and choose **File → Automate → Henji AI** from the top men
 <details>
 <summary><strong>Where can I find logs when reporting a bug or crash?</strong></summary>
 
-The companion panel automatically writes `companion.log` and `crash.log` to `%APPDATA%\HenjiAI\companion\logs\`. Attaching relevant excerpts (with any personal paths or secrets removed) to a [GitHub Issue](https://github.com/henjicc/henji-ai-ps/issues/new/choose) helps diagnose issues quickly.
+The companion panel automatically writes `companion.log` and `crash.log` to `%APPDATA%\HenjiAI\companion\logs\` on Windows or `~/Library/Application Support/HenjiAI/companion/logs/` on macOS. Attaching relevant excerpts (with any personal paths or secrets removed) to a [GitHub Issue](https://github.com/henjicc/henji-ai-ps/issues/new/choose) helps diagnose issues quickly.
 
 </details>
 

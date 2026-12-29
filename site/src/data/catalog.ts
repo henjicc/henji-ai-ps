@@ -203,9 +203,9 @@ export const COMFY_NODES: readonly ComfyNodeItem[] = [
 export const FAQ_ITEMS: readonly FaqItem[] = [
   {
     qZh: "支持哪些版本的 Photoshop 和系统？",
-    aZh: "当前支持 Windows 10/11（64 位 x64）与 Adobe Photoshop 2021 (22.0) 及以上版本（含官方版与便携版）。采用原生独立悬浮窗与桥接插件，开箱即用，无需 UXP 与 Creative Cloud 登录，安装后在 Photoshop「文件 → 自动 → 痕迹 AI」打开。macOS 版本即将发布。",
+    aZh: "支持 Windows 10/11（64 位 x64）、macOS 13+（Apple Silicon M 系列）与 Adobe Photoshop 2021 (22.0) 及以上版本（含官方版与便携版）。采用原生独立悬浮窗与桥接插件，开箱即用，无需 UXP 与 Creative Cloud 登录，安装后在 Photoshop「文件 → 自动 → 痕迹 AI」打开。macOS 首次打开如遇安全拦截，在终端执行 xattr -cr /Applications/HenjiAI-PS.app 即可。",
     qEn: "Which Photoshop versions and operating systems are supported?",
-    aEn: "Currently supports Windows 10/11 (64-bit x64) and Adobe Photoshop 2021 (22.0) or later, including portable builds. Runs as a native floating panel paired with a bridge plugin—no UXP, extra runtime, or Creative Cloud sign-in required. Launch from File → Automate → Henji AI after installation. macOS support is coming soon.",
+    aEn: "Supports Windows 10/11 (64-bit x64), macOS 13+ (Apple Silicon), and Adobe Photoshop 2021 (22.0) or later, including portable builds. Runs as a native floating panel paired with a bridge plugin—no UXP, extra runtime, or Creative Cloud sign-in required. Launch from File → Automate → Henji AI after installation. If macOS Gatekeeper blocks first launch, run xattr -cr /Applications/HenjiAI-PS.app in Terminal.",
   },
   {
     qZh: "没有独立显卡、不装 ComfyUI 也能用吗？",

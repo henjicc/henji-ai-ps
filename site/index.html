@@ -6,7 +6,7 @@
     <title>痕迹 AI · Photoshop 版 — 云端大模型与 ComfyUI，原生融入 Photoshop</title>
     <meta
       name="description"
-      content="痕迹 AI（Photoshop 版）是开源免费的 Adobe Photoshop AI 插件，支持 Photoshop 2021 及以上（Windows x64），提供悬浮窗统一创作面板、扩图/消除/放大/图层拆分工具箱、流式提示词润色、本地 ComfyUI-Henjicc 双向联动与桌面安装与模型管家。"
+      content="痕迹 AI（Photoshop 版）是开源免费的 Adobe Photoshop AI 插件，支持 Photoshop 2021 及以上（Windows x64 / macOS Apple Silicon），提供悬浮窗统一创作面板、扩图/消除/放大/图层拆分工具箱、流式提示词润色、本地 ComfyUI-Henjicc 双向联动与桌面安装与模型管家。"
     />
     <link rel="canonical" href="https://henjicc.com/t/henji-ai-ps/" />
     <link rel="alternate" type="text/plain" href="/t/henji-ai-ps/llms.txt" title="LLMs.txt" />
@@ -18,7 +18,7 @@
     <meta property="og:title" content="痕迹 AI · Photoshop 版 — 云端大模型与 ComfyUI，原生融入 Photoshop" />
     <meta
       property="og:description"
-      content="开源免费的 Photoshop AI 插件，支持 Photoshop 2021+（Windows x64），集成悬浮窗创作面板、扩图/消除/放大/拆层工具箱、本地 ComfyUI-Henjicc 双向联动与桌面安装器。"
+      content="开源免费的 Photoshop AI 插件，支持 Photoshop 2021+（Windows x64 / macOS Apple Silicon），集成悬浮窗创作面板、扩图/消除/放大/拆层工具箱、本地 ComfyUI-Henjicc 双向联动与桌面安装器。"
     />
     <meta property="og:url" content="https://henjicc.com/t/henji-ai-ps/" />
     <meta name="twitter:card" content="summary" />
@@ -86,11 +86,11 @@
             "@id": "https://henjicc.com/t/henji-ai-ps/#software",
             "name": "痕迹 AI · Photoshop 版 (Henji AI for Photoshop)",
             "alternateName": ["痕迹AI", "痕迹 AI PS 插件", "Henji AI PS", "henji-ai-ps"],
-            "description": "开源免费的 Photoshop AI 图像生成与修图插件（Windows x64 原生悬浮窗版），免 UXP 与 Creative Cloud 登录支持 Photoshop 2021+，集成原生 GPU 悬浮窗创作面板、扩图/消除/放大/图层拆分工具箱、原生多核自动对齐与校色、多云端模型直连、流式提示词润色、ComfyUI 双向工作流联动及桌面安装与模型管家。",
+            "description": "开源免费的 Photoshop AI 图像生成与修图插件（Windows x64 / macOS Apple Silicon 原生悬浮窗版），免 UXP 与 Creative Cloud 登录支持 Photoshop 2021+，集成原生 GPU 悬浮窗创作面板、扩图/消除/放大/图层拆分工具箱、原生多核自动对齐与校色、多云端模型直连、流式提示词润色、ComfyUI 双向工作流联动及桌面安装与模型管家。",
             "applicationCategory": "DesignApplication",
             "applicationSubCategory": "Adobe Photoshop AI Plugin & ComfyUI Bridge",
-            "operatingSystem": "Windows 10, Windows 11 (x64)",
-            "softwareRequirements": "Adobe Photoshop 2021 (22.0) or later on Windows 10/11 (x64)",
+            "operatingSystem": "Windows 10, Windows 11 (x64), macOS 13+ (Apple Silicon)",
+            "softwareRequirements": "Adobe Photoshop 2021 (22.0) or later on Windows 10/11 (x64) or macOS 13+ (Apple Silicon)",
             "softwareVersion": "%HENJI_PS_VERSION%",
             "url": "https://henjicc.com/t/henji-ai-ps/",
             "downloadUrl": "https://henjicc.com/t/henji-ai-ps/#download",
@@ -109,7 +109,7 @@
               "多云端顶尖模型直连（自带 API Key 零抽成，支持多厂商渠道与带参考画面的流式 AI 提示词润色）",
               "专业修图工具箱：AI 扩图（裁剪外拉与自适应高清分条）、AI 消除画笔、智能超分放大、一键图层拆分与 SVG 矢量置入",
               "Henji Bridge v1：与 ComfyUI 本地工作流双向无缝联动，支持显存自适应 K 档分辨率与自动释放显存",
-              "Windows 离线安装包（x64）与桌面安装模型管家：一键部署悬浮窗面板与原生桥接插件，支持原地自动更新，内置 8 套主流量化加速工作流与魔搭优先断点续传",
+              "跨平台离线安装包（Windows x64 .exe / macOS Apple Silicon .dmg）与桌面安装模型管家：一键部署悬浮窗面板与原生桥接插件，支持原地自动更新，内置 8 套主流量化加速工作流与魔搭优先断点续传",
               "内置 Ed25519 签名更新检测，国内自有加速域名优先检查、CNB 直链与 GitHub 容错回退"
             ]
           },
@@ -149,7 +149,7 @@
                 "name": "支持哪些版本的 Photoshop 和操作系统？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "当前支持 Windows 10/11（64 位 x64）与 Adobe Photoshop 2021 (22.0) 及以上版本（含官方版与便携版）。采用原生独立悬浮窗与桥接插件架构，开箱即用，不依赖 WebView2、UXP 与 Creative Cloud 登录；安装后在 Photoshop「文件 → 自动 → 痕迹 AI」打开，桌面安装器支持一键部署插件与 ComfyUI 并原地自动更新。macOS 版本即将发布。"
+                  "text": "支持 Windows 10/11（64 位 x64）、macOS 13+（Apple Silicon M 系列）与 Adobe Photoshop 2021 (22.0) 及以上版本（含官方版与便携版）。采用原生独立悬浮窗与桥接插件架构，开箱即用，不依赖 WebView2、UXP 与 Creative Cloud 登录；安装后在 Photoshop「文件 → 自动 → 痕迹 AI」打开，桌面安装器支持一键部署插件与 ComfyUI 并原地自动更新。"
                 }
               },
               {

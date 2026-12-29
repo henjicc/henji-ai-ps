@@ -15,6 +15,7 @@ import {
   FALLBACK_PLUGIN_LINKS,
   FALLBACK_PLUGIN_VERSION,
   REPO_LINKS,
+  detectVisitorPlatform,
   fetchLatestComfyRelease,
   fetchLatestPluginRelease,
   fetchStarCount,
@@ -56,8 +57,9 @@ function applyDocumentLocale(locale: SiteLocale) {
 }
 
 export function App() {
-  // 首帧必须与预渲染结果一致，真实语言在挂载后再同步。
+  // 首帧必须与预渲染结果一致，真实语言和系统在挂载后再同步。
   const [locale, setLocale] = useState<SiteLocale>("zh");
+  const [visitorOs, setVisitorOs] = useState<"win" | "mac">("win");
   const [pluginLatest, setPluginLatest] = useState<LatestPluginReleaseInfo | null>(null);
   const [comfyLatest, setComfyLatest] = useState<LatestComfyReleaseInfo | null>(null);
   const [stars, setStars] = useState<number | null>(null);
@@ -82,6 +84,7 @@ export function App() {
     const initialLocale = resolveInitialLocale();
     setLocale(initialLocale);
     applyDocumentLocale(initialLocale);
+    setVisitorOs(detectVisitorPlatform());
 
     const hash = window.location.hash.slice(1).toLowerCase();
     if (hash === "faq") setModal("faq");
@@ -152,21 +155,33 @@ export function App() {
   const pluginLinks = pluginLatest?.links ?? FALLBACK_PLUGIN_LINKS;
   const comfyZipLinks = comfyLatest?.zip ?? FALLBACK_COMFY_LINK;
   const winSize = formatBytes(pluginLinks.windowsX64.sizeBytes);
+  const macSize = formatBytes(pluginLinks.macosArm64.sizeBytes);
 
-  const downloads = (
-    <>
-      <a className="btn btn-solid" href={pluginLinks.windowsX64.primaryUrl} target="_blank" rel="noreferrer">
-        <WindowsIcon size={17} />
-        <span><i>{t("下载 ", "Download for ")}</i>Windows<i>{t(" 版", "")}</i></span>
-        {winSize && <small>{winSize}</small>}
-      </a>
-      <button type="button" className="btn btn-soon" disabled aria-disabled="true">
-        <AppleIcon size={17} />
-        <span>macOS</span>
-        <small>{t("即将发布", "Coming soon")}</small>
-      </button>
-    </>
-  );
+  const downloads = [
+    <a
+      key="win"
+      className={visitorOs === "win" ? "btn btn-solid" : "btn"}
+      href={pluginLinks.windowsX64.primaryUrl}
+      target="_blank"
+      rel="noreferrer"
+    >
+      <WindowsIcon size={17} />
+      <span><i>{t("下载 ", "Download for ")}</i>Windows<i>{t(" 版", "")}</i></span>
+      {winSize && <small>{winSize}</small>}
+    </a>,
+    <a
+      key="mac"
+      className={visitorOs === "mac" ? "btn btn-solid" : "btn"}
+      href={pluginLinks.macosArm64.primaryUrl}
+      target="_blank"
+      rel="noreferrer"
+    >
+      <AppleIcon size={17} />
+      <span><i>{t("下载 ", "Download for ")}</i>macOS<i>{t(" 版", "")}</i></span>
+      {macSize && <small>{macSize}</small>}
+    </a>,
+  ];
+  if (visitorOs === "mac") downloads.reverse();
 
   const heroTool = HERO_TOOLS.find((item) => item.id === turn.tool) ?? HERO_TOOLS[0];
   const { brand } = heroModel(turn);
@@ -288,7 +303,7 @@ export function App() {
           </svg>
           <h2>{t("下载", "Download")}</h2>
           <p>
-            {t("免费开源 · Windows 10/11 (x64) · Photoshop 2021 及以上", "Free and open source · Windows 10/11 (x64) · Photoshop 2021 or later")}
+            {t("免费开源 · Windows 10/11 (x64) / macOS 13+ (Apple Silicon) · Photoshop 2021 及以上", "Free and open source · Windows 10/11 (x64) / macOS 13+ (Apple Silicon) · Photoshop 2021 or later")}
             <span>v{pluginVersion}{pluginPubDate ? ` · ${pluginPubDate}` : ""}</span>
           </p>
           <div className="row">{downloads}</div>
@@ -298,8 +313,18 @@ export function App() {
           </div>
           <footer>
             <div>
-              <a className="wide-only" href={pluginLinks.windowsX64.githubUrl} target="_blank" rel="noreferrer">{t("GitHub 直链 (x64)", "GitHub Direct (x64)")}</a>
+              <a
+                className="wide-only"
+                href={visitorOs === "mac" ? pluginLinks.macosArm64.githubUrl : pluginLinks.windowsX64.githubUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                {visitorOs === "mac" ? t("GitHub 直链 (macOS)", "GitHub Direct (macOS)") : t("GitHub 直链 (Windows)", "GitHub Direct (Windows)")}
+              </a>
               <a className="wide-only" href={comfyZipLinks.primaryUrl} target="_blank" rel="noreferrer">{t("ComfyUI 节点", "ComfyUI nodes")}</a>
+              <button className="wide-only" type="button" onClick={() => handleCopy("mac-xattr", "xattr -cr /Applications/HenjiAI-PS.app")}>
+                {copiedKey === "mac-xattr" ? t("已复制", "Copied") : t("macOS 无法打开？复制解除限制命令", "macOS blocked? Copy unlock command")}
+              </button>
               <button type="button" onClick={() => setModal("verify")}>{t("更新日志与 SHA-256", "Release notes & SHA-256")}</button>
               <button type="button" onClick={() => setModal("faq")}>{t("常见问题", "FAQ")}</button>
               <a href={pluginLatest?.releaseUrl ?? REPO_LINKS.psReleases} target="_blank" rel="noreferrer">GitHub Releases</a>
@@ -404,6 +429,11 @@ export function App() {
                           "win-x64",
                           pickText(locale, "Windows 离线安装包 (x64 · .exe)", "Windows Installer (x64 · .exe)"),
                           pluginLinks.windowsX64.sha256,
+                        ],
+                        [
+                          "mac-arm64",
+                          pickText(locale, "macOS 安装映像 (Apple Silicon · .dmg)", "macOS Disk Image (Apple Silicon · .dmg)"),
+                          pluginLinks.macosArm64.sha256,
                         ],
                       ] as const
                     ).map(([key, label, hash]) => (

@@ -81,9 +81,6 @@ h2 { font-size: clamp(27px, 3.3vw, 48px); font-weight: 700; line-height: 1.2; le
 .btn:hover { background: var(--surface-2); }
 .btn-solid { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn-solid:hover { background: var(--accent-hover); }
-.btn-soon { color: var(--mute); border-color: var(--line); background: var(--surface); cursor: default; opacity: 1; }
-.btn-soon:hover { background: var(--surface); }
-.btn-soon small { padding: 2px 7px; border-radius: 4px; background: #ffffff10; color: var(--mute); font-size: 12px; font-weight: 500; opacity: 1; }
 .pane { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--stage); }
 .pane, .fit, .inst, .compare { margin-top: 38px; }
 .fit .pane { margin-top: 0; }
@@ -287,9 +284,6 @@ h1 em { display: inline-block; font-style: normal; color: var(--accent-text); an
 .end .btn:hover { background: #35465d; }
 .end .btn-solid { background: #fff; border-color: #fff; color: #0f172a; }
 .end .btn-solid:hover { background: #e2e9f3; }
-.end .btn-soon { border-color: #ffffff38; background: #2a384b; color: #dbe2ecc4; }
-.end .btn-soon:hover { background: #2a384b; }
-.end .btn-soon small { background: #ffffff1a; color: #dbe2ecd9; }
 .thanks { display: flex; flex-wrap: wrap; gap: 8px 26px; margin-top: 20px; font-size: 15px; }
 .thanks a { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
 .thanks a:first-child svg { color: var(--star); }
@@ -363,10 +357,8 @@ footer :is(a, button):hover { color: #fff; }
   .brands { margin-top: 12px; }
   .hero-get .btn, .hero-get .btn-solid, .end .btn { flex: 1; height: 56px; padding: 0 10px; font-size: 16px; }
   .hero-get .btn-solid { flex: 1.25; }
-  .hero-get .btn-soon, .end .btn-soon { gap: 6px; font-size: 14.5px; }
-  .btn-soon small { padding: 2px 6px; font-size: 11px; }
   .end .row { width: 100%; }
-  .btn:not(.btn-soon) small, .btn:not(.btn-solid) i, html[lang="en"] .btn i { display: none; }
+  .btn small, .btn:not(.btn-solid) i, html[lang="en"] .btn i { display: none; }
 
   .bench { grid-template-columns: minmax(0, 1fr); }
   .bench-list { display: grid; grid-template-columns: repeat(5, 1fr); gap: 2px; padding: 6px; border-right: 0; border-bottom: 1px solid var(--line); }

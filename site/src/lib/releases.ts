@@ -9,6 +9,7 @@ export interface AssetLinks {
 
 export interface PluginDownloadLinks {
   readonly windowsX64: AssetLinks;
+  readonly macosArm64: AssetLinks;
 }
 
 export interface LatestPluginReleaseInfo {
@@ -71,7 +72,25 @@ export const FALLBACK_PLUGIN_LINKS: PluginDownloadLinks = {
     githubUrl: `${GH_PS_LATEST}HenjiAI-PS-windows-x64-installer.exe`,
     filename: "HenjiAI-PS-windows-x64-installer.exe",
   },
+  macosArm64: {
+    primaryUrl: `${GH_PS_LATEST}HenjiAI-PS-macos-arm64.dmg`,
+    cnbUrl: null,
+    githubUrl: `${GH_PS_LATEST}HenjiAI-PS-macos-arm64.dmg`,
+    filename: "HenjiAI-PS-macos-arm64.dmg",
+  },
 };
+
+export function detectVisitorPlatform(): "win" | "mac" {
+  if (typeof navigator === "undefined") return "win";
+  const uaDataPlatform = (
+    navigator as Navigator & { userAgentData?: { platform?: string } }
+  ).userAgentData?.platform;
+  const raw = `${uaDataPlatform ?? ""} ${navigator.platform ?? ""} ${navigator.userAgent ?? ""}`.toLowerCase();
+  if (raw.includes("mac") && !raw.includes("iphone") && !raw.includes("ipad")) {
+    return "mac";
+  }
+  return "win";
+}
 
 export const FALLBACK_COMFY_LINK: AssetLinks = {
   primaryUrl: `${GH_COMFY_LATEST}ComfyUI-Henjicc.zip`,
@@ -192,6 +211,12 @@ function parsePluginLatest(raw: unknown): LatestPluginReleaseInfo | null {
         CNB_PS_PREFIX,
         ghPrefixes,
       ),
+      macosArm64: parseAssetLinks(
+        rec.links.macosArm64,
+        FALLBACK_PLUGIN_LINKS.macosArm64,
+        CNB_PS_PREFIX,
+        ghPrefixes,
+      ),
     },
   };
 }
@@ -249,6 +274,12 @@ function parsePluginUpdateManifest(raw: unknown): LatestPluginReleaseInfo | null
       windowsX64: parseManifestAsset(
         entry.assets["windows-x86_64"] ?? entry.assets["windows-universal"],
         FALLBACK_PLUGIN_LINKS.windowsX64,
+        CNB_PS_PREFIX,
+        ghPrefixes,
+      ),
+      macosArm64: parseManifestAsset(
+        entry.assets["darwin-aarch64"],
+        FALLBACK_PLUGIN_LINKS.macosArm64,
         CNB_PS_PREFIX,
         ghPrefixes,
       ),

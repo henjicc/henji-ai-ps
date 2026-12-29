@@ -10,7 +10,7 @@ template_version: 34
 
 ## 目标与边界
 
-- “痕迹AI”是面向 Adobe Photoshop 的 AI 图像生成与修图工具，单主面板内提供创作、工具与任务三个 Tab；自 `0.3.0` 起以 **Windows x64 外部悬浮窗版** 作为主力发行形态（支持 Photoshop ≥ 22.0 / 2021+，通过独立公开 MPL-2.0 仓库 `henji-ps-bridge` 的轻量 C++ 桥接插件 `HenjiBridge.8li` 经本机命名管道通信，不依赖 UXP 与 Creative Cloud 登录）。外部悬浮窗采用 **MyGo 原生 GPU UI（零 WebView2）+ 进程内 QuickJS-NG 无头 TS 运行时**，完整复用现有 TypeScript 核心业务逻辑与 `@henjicc/ai-sdk`；历史 UXP 源码及 React 界面（`src/webview/`）保留在仓库内冻结参考。
+- “痕迹AI”是面向 Adobe Photoshop 的 AI 图像生成与修图工具，单主面板内提供创作、工具与任务三个 Tab；自 `0.3.0` 起以 **Windows x64 与 macOS Apple Silicon 外部悬浮窗版** 作为主力发行形态（支持 Photoshop ≥ 22.0 / 2021+，通过独立公开 MPL-2.0 仓库 `henji-ps-bridge` 的轻量 C++ 桥接插件 `HenjiBridge.8li` / `HenjiBridge.plugin` 经本机命名管道 / Unix Socket 通信，不依赖 UXP 与 Creative Cloud 登录）。外部悬浮窗采用 **MyGo 原生 GPU UI（零 WebView2）+ 进程内 QuickJS-NG 无头 TS 运行时**，完整复用现有 TypeScript 核心业务逻辑与 `@henjicc/ai-sdk`；历史 UXP 源码及 React 界面（`src/webview/`）保留在仓库内冻结参考。
 - 工程已从原生实现迁移到仓库根。迁移基线保持原有 UX 与行为；后续仅按用户需求变更，不自行增加界面说明或兼容承诺。
 - UXP 面板清单与权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 27.0.0（UXP WebView `allowLocalRendering`）、manifestVersion 5、apiVersion 2；外部悬浮窗版入口在 [src/companion](../../src/companion/) 与 [installer/cmd/companion](../../installer/cmd/companion/)，桥版本与 SHA-256 清单固定在 [bridge_manifest.json](../../installer/internal/psbridge/bridge_manifest.json)。
 - 使用 Bolt UXP、Vite、React、TypeScript strict、Zustand、Vitest 与 Go（MyGo）。面板界面运行在 WebView（[src/webview](../../src/webview/)）中，经类型化消息桥（[src/webview-bridge](../../src/webview-bridge/)）与宿主运行时通信。
@@ -34,7 +34,7 @@ template_version: 34
 | 应用内与安装器更新检测 | [src/infrastructure/updater](../../src/infrastructure/updater/)、[installer/internal/updater](../../installer/internal/updater/)（主源 `https://henjicc.com/t/henji-ai-ps/update.json` + CNB / GitHub 备用，Ed25519 验签） |
 | 产品静态官网（含 ComfyUI 专题） | [site](../../site/)、[vite.site.config.ts](../../vite.site.config.ts)、[tsconfig.site.json](../../tsconfig.site.json)（线上路径 `https://henjicc.com/t/henji-ai-ps/`，构建期静态预渲染） |
 | ComfyUI 双仓联动与桥接契约 | [comfyui-co-dev.md](comfyui-co-dev.md)、[src/infrastructure/comfyui](../../src/infrastructure/comfyui/) |
-| 桌面安装与模型管家（MyGo） | [installer](../../installer/)（独立 Go 模块，当前主力分发 Windows 64 位 `windows/amd64` 离线安装包，`//go:embed` 打包悬浮窗程序 `henji-companion.exe`、桥接插件 `HenjiBridge.8li`、8 套精选工作流 API+UI 模板与 `comfyui-control` Skill，内置自更新与节点签名拉取） |
+| 桌面安装与模型管家（MyGo） | [installer](../../installer/)（独立 Go 模块，主力分发 Windows 64 位 `windows/amd64` 离线安装包与 macOS Apple Silicon `darwin/arm64` `.dmg` 安装映像，`//go:embed` 打包悬浮窗程序、桥接插件、8 套精选工作流 API+UI 模板与 `comfyui-control` Skill，内置自更新与节点签名拉取） |
 | 私人内容门禁与开源合规     | [private-content.md](private-content.md)、[.githooks/pre-commit](../../.githooks/pre-commit)         |
 | 本机联调路径（不进 Git）   | `.local-data/dev-env.md`（由 `.gitignore` 忽略并受钩子保护，仅本机 AI 读取）                          |
 | 外部悬浮窗版（目标 Photoshop 2021 起） | [src/companion](../../src/companion/)、[vite.headless.config.ts](../../vite.headless.config.ts)、[installer/cmd/companion](../../installer/cmd/companion/)、[installer/internal/nativeui](../../installer/internal/nativeui/)、[installer/internal/jsruntime](../../installer/internal/jsruntime/)、[installer/internal/companion](../../installer/internal/companion/)、[installer/internal/psbridge](../../installer/internal/psbridge/)、[交接.md](../task/外部悬浮窗版/交接.md) |

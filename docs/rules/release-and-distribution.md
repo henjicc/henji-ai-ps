@@ -36,14 +36,14 @@
 | `pnpm build` / build | 一次性可调试构建 | 不压缩，inline sourcemap |
 | `pnpm ccx` / package、`pnpm zip` / zip | 发布打包 | terser 压缩，无 sourcemap |
 | `MODE=package pnpm companion:build` | 悬浮窗无头 TS 宿主构建 | 输出 `installer/build/companion-headless/host-bundle.js` 与 `installer/cmd/companion/payload/host-bundle.js.gz`，无 sourcemap |
-| `pnpm qjs:build` | QuickJS-NG 原生 DLL 构建 | 使用 MSVC（`/O2 /GL /LTCG /MT`）输出零 CRT 依赖的 `installer/build/qjs/henji_qjs.dll` 与 `installer/cmd/companion/payload/henji_qjs.dll.gz` |
-| `installer` Release 构建 | Windows x64 悬浮窗离线安装器 | 在 `windows-latest` 构建无头 TS 宿主与 `henji_qjs.dll`，按 `bridge_manifest.json` 下载并校验 `HenjiBridge.8li`，以 `-tags "mygo_nowebview,embed_companion_ui"` 编译零 WebView2 依赖的 `henji-companion.exe`，再以 `-tags "mygo_nowebview,embed_companion,embed_bridge" -ldflags="-s -w -H=windowsgui"` 嵌入悬浮窗、桥接载荷与多尺寸 PE 图标 |
+| `pnpm qjs:build` | QuickJS-NG 原生动态库构建 | Windows 用 MSVC（`/O2 /GL /LTCG /MT`）输出零 CRT 依赖的 `henji_qjs.dll` + `.gz`；macOS 用 Apple `clang` 输出 Universal（`arm64` + `x86_64`）`libhenji_qjs.dylib` + `.gz` |
+| `installer` Release 构建 | Windows x64 + macOS arm64 双端离线安装包 | 分别在 `windows-latest` 与 `macos-15` 构建无头 TS 宿主与 QuickJS-NG 动态库，按 `bridge_manifest.json` 下载并强校验 `HenjiBridge.8li` / `HenjiBridge.plugin.zip`，编译零 WebView2 的悬浮窗与安装器（macOS 经 `pack-macos` + `dmgbuild` 生成含 Retina 背景与拖拽布局的 `.dmg` 并校验） |
 
 - 不手改 `dist`，不把调试产物当作发布包；打包检查按 [`testing.md`](testing.md) 协调共享 `dist` 目录，结束后恢复可调试产物。
 - 混淆、UXP Hybrid C++ 均不在实施范围；独立桥接插件（`henji-ps-bridge`）在单独公开 MPL-2.0 仓库本机编译发布，不将 Adobe SDK 引入主仓或公开 CI，发版流水线仅按 `bridge_manifest.json` 下载并强校验 SHA-256 后嵌入安装器；压缩不作为秘密保护机制，密钥仍遵守 [`security.md`](security.md)。
-- 产物文件名一律纯 ASCII（自 `0.3.0` 起主力分发 Windows x64 单包：1 项版本资产 + 2 项稳定版固定别名 + `SHA256SUMS.txt`，共 4 个 Release 资产）：
-  - 带版本号归档包：`HenjiAI-PS_<ver>_windows-x64-installer.exe`
-  - 稳定版无版本号固定别名包：`HenjiAI-PS-windows-x64-installer.exe`、兼容旧直链别名 `HenjiAI-PS-windows-installer.exe`
+- 产物文件名一律纯 ASCII（主力分发 Windows x64 与 macOS Apple Silicon 双端包：2 项版本资产 + 3 项稳定版固定别名 + `SHA256SUMS.txt`，共 6 个 Release 资产）：
+  - 带版本号归档包：`HenjiAI-PS_<ver>_windows-x64-installer.exe`、`HenjiAI-PS_<ver>_macos-arm64.dmg`
+  - 稳定版无版本号固定别名包：`HenjiAI-PS-windows-x64-installer.exe`、兼容旧直链别名 `HenjiAI-PS-windows-installer.exe`、`HenjiAI-PS-macos-arm64.dmg`
   - 完整性校验清单：`SHA256SUMS.txt`
 
 ## 更新检测、国内分发与对外门面

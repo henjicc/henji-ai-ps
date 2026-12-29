@@ -68,18 +68,18 @@
 | 平台 | 适用环境 | 安装包 | 下载地址 |
 | --- | --- | --- | --- |
 | **Windows** | Windows 10 / 11（64 位 x64） | `HenjiAI-PS-windows-x64-installer.exe` | [**国内加速直链**](https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/latest/HenjiAI-PS-windows-x64-installer.exe) · [GitHub 直链](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-windows-x64-installer.exe) |
-| **macOS** | Apple Silicon / macOS | — | 即将发布 |
+| **macOS** | macOS 13+（Apple Silicon M 系列） | `HenjiAI-PS-macos-arm64.dmg` | [**国内加速直链**](https://cnb.cool/henjicc/henji-ai-ps/-/releases/download/latest/HenjiAI-PS-macos-arm64.dmg) · [GitHub 直链](https://github.com/henjicc/henji-ai-ps/releases/latest/download/HenjiAI-PS-macos-arm64.dmg) |
 
 ### 安装说明
 
 - **Windows**：下载并运行 `.exe` 离线安装包即可。安装包内嵌纯原生 GPU 悬浮窗面板、原生桥接插件与 ComfyUI 模型管家，**无需安装 WebView2 或其他浏览器运行库**，开箱即用并支持原地自动更新。完整变更记录见 [CHANGELOG.md](./CHANGELOG.md)。
-- **macOS**：当前正在规划适配中，敬请期待。
+- **macOS**：打开 `.dmg` 并将 `HenjiAI-PS.app` 拖入「应用程序（Applications）」后打开安装器一键部署。因开源包暂未购买 Apple 开发者公证，首次打开若提示“无法验证开发者/已损坏”，在终端运行 `xattr -cr /Applications/HenjiAI-PS.app` 即可解除隔离并正常使用。
 
 ---
 
 ## 🚀 快速上手
 
-1. **一键安装**：运行 `HenjiAI-PS-windows-x64-installer.exe`，勾选检测到的 Photoshop 实例（也支持拖入便携版目录或桌面快捷方式），按需勾选本机 ComfyUI 一键部署。
+1. **一键安装**：运行 Windows 安装器（或打开 macOS 应用程序中的 `痕迹 AI - PS 版`），勾选检测到的 Photoshop 实例（也支持拖入便携版目录或快捷方式），按需勾选本机 ComfyUI 一键部署。
 2. **打开面板**：重启 Photoshop，点击顶部菜单 **文件 → 自动 → 痕迹 AI** 即可打开悬浮窗；点击窗口右上角收起图标可折叠为悬浮球。
 3. **配置创作渠道（二选一或同时启用）**：
    - **云端模型**：点击面板右上角 **设置 (⚙️) → 服务商**，填入对应服务商的 API Key。
@@ -91,7 +91,7 @@
 
 | 项目 | 最低要求 | 推荐配置 |
 | --- | --- | --- |
-| **操作系统** | Windows 10 / 11（64 位 x64） | Windows 11（64 位 x64） |
+| **操作系统** | Windows 10 / 11（64 位 x64）或 macOS 13+（Apple Silicon） | Windows 11（x64）/ macOS 14+（Apple Silicon） |
 | **Adobe Photoshop** | Photoshop 2021（`22.0`）及以上（含官方版与便携版） | Photoshop 2021–2026+ 任意稳定版 |
 | **额外运行依赖** | 无（原生 GPU 渲染，无需 WebView2） | 自动保持显卡驱动为常规稳定版 |
 | **本地 ComfyUI（可选）** | ComfyUI V3（`comfy_api.latest`）、Python ≥ 3.10 | 搭配 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc) 与桌面模型管家 |
@@ -174,9 +174,9 @@ henji-ai-ps/
 ## ❓ 常见问题
 
 <details>
-<summary><strong>支持 macOS 吗？</strong></summary>
+<summary><strong>支持 macOS 吗？首次打开被拦截怎么办？</strong></summary>
 
-当前正式发布 Windows 10/11（64 位 x64）版本，macOS 版本即将发布，欢迎点击右上角 Star 或关注 [官网](https://henjicc.com/t/henji-ai-ps/) 获取后续发布动态。
+支持 macOS 13 及以上版本的 Apple Silicon（M 系列）芯片设备。打开 `.dmg` 拖入「应用程序」后，如遇系统提示“无法验证开发者”或“已损坏”，在终端执行 `xattr -cr /Applications/HenjiAI-PS.app` 即可解除隔离并打开。
 
 </details>
 
@@ -211,7 +211,7 @@ henji-ai-ps/
 <details>
 <summary><strong>遇到闪退或异常时如何查看日志并反馈？</strong></summary>
 
-悬浮窗会自动在 `%APPDATA%\HenjiAI\companion\logs\` 目录记录 `companion.log`（运行日志）与 `crash.log`（异常崩溃日志）。提交 [GitHub Issue](https://github.com/henjicc/henji-ai-ps/issues/new/choose) 时可附上相关报错片段（注意隐去个人路径与敏感信息），以便快速定位。
+悬浮窗会自动记录 `companion.log`（运行日志）与 `crash.log`（异常崩溃日志）：Windows 位于 `%APPDATA%\HenjiAI\companion\logs\`，macOS 位于 `~/Library/Application Support/HenjiAI/companion/logs/`。提交 [GitHub Issue](https://github.com/henjicc/henji-ai-ps/issues/new/choose) 时可附上相关报错片段（注意隐去个人路径与敏感信息），以便快速定位。
 
 </details>
 
