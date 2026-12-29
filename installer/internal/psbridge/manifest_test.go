@@ -3,6 +3,7 @@ package psbridge
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -18,6 +19,10 @@ func TestPinnedManifestAndVersionComparison(t *testing.T) {
 	asset, ok := m.AssetFor("windows", "amd64")
 	if !ok || asset.Filename != "HenjiBridge.8li" || len(asset.SHA256) != 64 {
 		t.Fatalf("invalid windows-amd64 asset: %+v", asset)
+	}
+	macAsset, ok := m.AssetFor("darwin", "arm64")
+	if !ok || macAsset.Filename != "HenjiBridge.plugin.zip" || len(macAsset.SHA256) != 64 {
+		t.Fatalf("invalid darwin-universal asset: %+v", macAsset)
 	}
 
 	cases := []struct {
@@ -55,11 +60,15 @@ func TestVerifyRealBridgeBuildIfConfigured(t *testing.T) {
 	if build == "" {
 		t.Skip("HENJI_PS_BRIDGE_BUILD is not set")
 	}
-	data, err := os.ReadFile(filepath.Join(build, "HenjiBridge.8li"))
+	targetFile := filepath.Join(build, DefaultBridgeAssetName(runtime.GOOS))
+	if _, err := os.Stat(targetFile); os.IsNotExist(err) && runtime.GOOS == "darwin" {
+		t.Skip("HenjiBridge.plugin.zip not packed in HENJI_PS_BRIDGE_BUILD")
+	}
+	data, err := os.ReadFile(targetFile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyBridgeBytes("windows", "amd64", data); err != nil {
+	if err := VerifyBridgeBytes(runtime.GOOS, runtime.GOARCH, data); err != nil {
 		t.Fatal(err)
 	}
 }

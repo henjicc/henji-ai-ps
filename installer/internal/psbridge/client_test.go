@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -157,7 +158,13 @@ func TestRealPluginInFakeHost(t *testing.T) {
 	if build == "" {
 		t.Skip("HENJI_PS_BRIDGE_BUILD is not set")
 	}
-	cmd := exec.Command(filepath.Join(build, "fake_host.exe"), filepath.Join(build, "HenjiBridge.8li"), "4000")
+	hostBin := filepath.Join(build, "fake_host.exe")
+	pluginBin := filepath.Join(build, "HenjiBridge.8li")
+	if runtime.GOOS == "darwin" {
+		hostBin = filepath.Join(build, "fake_host")
+		pluginBin = filepath.Join(build, "HenjiBridge.plugin", "Contents", "MacOS", "HenjiBridge")
+	}
+	cmd := exec.Command(hostBin, pluginBin, "4000")
 	var out strings.Builder
 	cmd.Stdout = &out
 	if err := cmd.Start(); err != nil {
