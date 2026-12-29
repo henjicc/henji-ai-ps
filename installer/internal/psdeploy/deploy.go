@@ -23,6 +23,7 @@ type PayloadSource struct {
 	BridgeBytes           []byte
 	BridgeFilePath        string
 	SkipBridgeVerify      bool
+	MacUseEnglishPiPL     bool
 	CompanionBytes        []byte
 	CompanionExePath      string
 	CompanionVersion      string
@@ -41,9 +42,10 @@ type OpAction struct {
 type OpPlan struct {
 	ZipPath          string     `json:"zipPath,omitempty"`
 	DistDir          string     `json:"distDir,omitempty"`
-	BridgePath       string     `json:"bridgePath,omitempty"`
-	SkipBridgeVerify bool       `json:"skipBridgeVerify,omitempty"`
-	Actions          []OpAction `json:"actions"`
+	BridgePath        string     `json:"bridgePath,omitempty"`
+	SkipBridgeVerify  bool       `json:"skipBridgeVerify,omitempty"`
+	MacUseEnglishPiPL bool       `json:"macUseEnglishPipl,omitempty"`
+	Actions           []OpAction `json:"actions"`
 }
 
 // OpResult captures per-action execution outcomes.
@@ -248,6 +250,7 @@ func ExecutePlan(plan OpPlan) ([]OpResult, error) {
 		payload.BridgeFilePath = plan.BridgePath
 	}
 	payload.SkipBridgeVerify = plan.SkipBridgeVerify
+	payload.MacUseEnglishPiPL = plan.MacUseEnglishPiPL
 
 	results := make([]OpResult, 0, len(plan.Actions))
 	failedInstallDirs := make(map[string]bool)

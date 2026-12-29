@@ -32,6 +32,7 @@ type psSelectionSummary struct {
 	PendingCount    int
 	SelectedInstall int
 	SelectedUpdate  int
+	SelectedRunning int
 	NeedsAdmin      bool
 }
 
@@ -212,17 +213,44 @@ func (a *App) renderPSModule(c *mui.Context) {
 			a.renderPSPreflight(c)
 
 			mui.Show(func() bool {
-				return (a.PsRestartNotice.Get() != "" || a.PsInstallDone.Get()) && len(a.PsInstances.Get()) > 0
+				return (a.PsRestartNotice.Get() != "" || a.PsInstallDone.Get() || a.PsPendingRestart.Get()) && len(a.PsInstances.Get()) > 0
 			}, func() {
-				mui.Row().Style(StNoticeSubtle, s.BorderColor(s.RGBA(67, 185, 107, 0.35)), s.Align(s.Center), stBannerAnim).Children(func() {
-					mui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
-						renderDot(ColSuccess)
+				mui.Row().Style(s.Dynamic(func() s.Attr {
+					borderCol := s.RGBA(67, 185, 107, 0.35)
+					if a.PsPendingRestart.Get() {
+						borderCol = s.RGBA(245, 166, 35, 0.42)
+					}
+					return s.Of(StNoticeSubtle, s.BorderColor(borderCol), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), stBannerAnim)
+				})).Children(func() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.Width(0)).Children(func() {
+						mui.Dynamic(func() {
+							if a.PsPendingRestart.Get() {
+								renderDot(ColWarning)
+							} else {
+								renderDot(ColSuccess)
+							}
+						})
 						mui.Text(func() string {
 							if msg := a.PsRestartNotice.Get(); msg != "" {
 								return msg
 							}
-							return BuildRestartNotice(true, false, false, false)
-						}).Style(s.FontSize(11), s.TextColor(ColTextMuted))
+							return BuildRestartNotice(true, a.PsPendingRestart.Get(), false, false)
+						}).Style(s.FontSize(11), s.TextColor(func() s.Color {
+							if a.PsPendingRestart.Get() {
+								return ColWarningText
+							}
+							return ColTextMuted
+						}))
+					})
+					mui.Show(a.PsPendingRestart, func() {
+						mui.Button(func() string {
+							if a.PsRestarting.Get() {
+								return "正在重启…"
+							}
+							return "重启 Photoshop"
+						}).Style(StBtnCardPrimary).
+							Disabled(a.PsRestarting).
+							OnClick(func() { a.restartPhotoshop(c) })
 					})
 				})
 			})
@@ -551,6 +579,9 @@ func (a *App) selectedPSStats() psSelectionSummary {
 				sum.NeedsAdmin = true
 			}
 		}
+		if inst.Running {
+			sum.SelectedRunning++
+		}
 		if a.isPSPluginOutdated(inst) {
 			sum.SelectedUpdate++
 		} else {
@@ -789,6 +820,21 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 	}
 
 	go func() {
+		// Re-check live Photoshop processes right before deployment in case the user launched PS after opening the manager.
+		discoverLive := a.discoverPS
+		if discoverLive == nil {
+			discoverLive = psdetect.DiscoverAll
+		}
+		liveRunningBefore := preAnyRunning
+		if !liveRunningBefore {
+			for _, live := range discoverLive() {
+				if affectedDirs[normalizePSPathKey(live.InstallDir)] && live.Running {
+					liveRunningBefore = true
+					break
+				}
+			}
+		}
+
 		var err error
 		if len(plan.Actions) > 0 {
 			_, err = execFn(plan, payload, requireAdmin)
@@ -826,12 +872,17 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 				return
 			}
 			a.RefreshPS()
-			anyRunning := preAnyRunning
+			anyRunning := liveRunningBefore
 			for _, inst := range a.PsInstances.Peek() {
 				if affectedDirs[normalizePSPathKey(inst.InstallDir)] && inst.Running {
 					anyRunning = true
 					break
 				}
+			}
+			if didPSPluginChange && anyRunning {
+				a.PsPendingRestart.Set(true)
+			} else if !anyRunning {
+				a.PsPendingRestart.Set(false)
 			}
 			notice := BuildRestartNotice(true, anyRunning, false, false)
 			if hasCompanion && !hasUXP {

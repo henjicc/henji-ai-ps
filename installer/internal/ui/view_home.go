@@ -1,12 +1,14 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	mui "github.com/egoist/mygo/ui"
@@ -74,6 +76,9 @@ func (p homePlan) summary() string {
 	}
 	if p.PS.NeedsAdmin {
 		text += "；需要管理员权限"
+	}
+	if p.PS.SelectedRunning > 0 {
+		text += "；安装后需重启 Photoshop"
 	}
 	return text
 }
@@ -168,7 +173,12 @@ func (a *App) renderHomeNoPS(c *mui.Context) {
 func (a *App) renderHomePSRow(inst psdetect.PSInstance) {
 	row := func() {
 		mui.Text(inst.Name).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
-		mui.Text(inst.Version).Style(s.FontSize(13), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
+		mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+			mui.Text(inst.Version).Style(s.FontSize(13), s.TextColor(ColTextMuted), s.NoWrap(true))
+			if inst.Running {
+				mui.Text("运行中").Style(s.FontSize(12), s.TextColor(ColWarningText), s.NoWrap(true))
+			}
+		})
 		statusText, isUpdate, isOK := a.psInstalledStatusText(inst)
 		switch {
 		case isUpdate:
@@ -294,6 +304,7 @@ type homeRowState int
 const (
 	homeRowDone homeRowState = iota
 	homeRowTodo
+	homeRowWarn
 	homeRowOff
 )
 
@@ -303,6 +314,8 @@ func renderHomeRow(state homeRowState, title string, caption string, action func
 		switch state {
 		case homeRowTodo:
 			icon, fg, bg = svgArrowRight, ColLink, s.RGBA(20, 115, 230, 0.22)
+		case homeRowWarn:
+			icon, fg, bg = svgRefresh, ColWarning, s.RGBA(245, 166, 35, 0.18)
 		case homeRowOff:
 			icon, fg, bg = svgPlus, ColTextMuted, s.RGBA(255, 255, 255, 0.07)
 		}
@@ -320,7 +333,12 @@ func renderHomeRow(state homeRowState, title string, caption string, action func
 }
 
 func (a *App) renderHomeSummary(c *mui.Context) {
-	renderHomeTitle("安装完成", "在 Photoshop 菜单「文件 → 自动 → 痕迹 AI」中打开")
+	renderHomeTitle("安装完成", func() string {
+		if a.PsPendingRestart.Get() {
+			return "检测到 Photoshop 正在运行，重启后在菜单「文件 → 自动 → 痕迹 AI」中打开"
+		}
+		return "在 Photoshop 菜单「文件 → 自动 → 痕迹 AI」中打开"
+	})
 	mui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
 		mui.Dynamic(func() {
 			var names []string
@@ -331,11 +349,14 @@ func (a *App) renderHomeSummary(c *mui.Context) {
 					restart = restart || inst.Running
 				}
 			}
+			needRestart := restart && (a.PsPendingRestart.Get() || a.PsInstallDone.Get())
 			caption := strings.Join(names, "、")
-			if restart && a.PsInstallDone.Get() {
-				caption += "，重启 Photoshop 后生效"
+			rowState := homeRowDone
+			if needRestart {
+				caption += " 正在运行，重启 Photoshop 后生效"
+				rowState = homeRowWarn
 			}
-			renderHomeRow(homeRowDone, "Photoshop 插件", caption, nil)
+			renderHomeRow(rowState, "Photoshop 插件", caption, nil)
 		})
 		mui.Dynamic(func() {
 			if a.HomeUseAPI.Get() {
@@ -394,6 +415,16 @@ func (a *App) renderHomeFooter(c *mui.Context) {
 		big := s.Of(StBtnPrimary, s.Height(38), s.Padding(0, 24), s.Radius(11), s.FontSize(14), s.FontWeight(s.Semibold))
 		mui.Dynamic(func() {
 			if a.homeShowsSummary() {
+				if a.PsPendingRestart.Get() {
+					btnLabel := "重启 Photoshop"
+					if a.PsRestarting.Get() {
+						btnLabel = "正在重启…"
+					}
+					mui.PrimaryButton(btnLabel).Style(big).
+						Disabled(a.PsRestarting.Get()).
+						OnClick(func() { a.restartPhotoshop(c) })
+					return
+				}
 				mui.PrimaryButton("打开 Photoshop").Style(big).OnClick(func() { a.openPhotoshop(c) })
 				return
 			}
@@ -509,22 +540,185 @@ func (a *App) openPhotoshop(c *mui.Context) {
 		if !isPSPluginInstalled(inst) || inst.ExePath == "" {
 			continue
 		}
-		if runtime.GOOS == "darwin" {
-			if appBundle := enclosingMacAppBundle(inst.ExePath); appBundle != "" {
-				if err := exec.Command("/usr/bin/open", appBundle).Start(); err == nil {
-					return
+		if err := a.launchSinglePS(inst); err != nil {
+			c.Toast("无法打开 Photoshop：" + err.Error())
+		}
+		return
+	}
+}
+
+func (a *App) launchSinglePS(inst psdetect.PSInstance) error {
+	if a.launchPSInstance != nil {
+		return a.launchPSInstance(inst)
+	}
+	if runtime.GOOS == "darwin" {
+		if appBundle := enclosingMacAppBundle(inst.ExePath); appBundle != "" {
+			if err := exec.Command("/usr/bin/open", appBundle).Start(); err == nil {
+				return nil
+			}
+		}
+	}
+	cmd := exec.Command(inst.ExePath)
+	cmd.Dir = filepath.Dir(inst.ExePath)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	_ = cmd.Process.Release()
+	return nil
+}
+
+func (a *App) gracefulQuitSinglePS(inst psdetect.PSInstance) error {
+	if a.requestQuitPS != nil {
+		return a.requestQuitPS(inst)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	switch runtime.GOOS {
+	case "darwin":
+		appBundle := enclosingMacAppBundle(inst.ExePath)
+		if appBundle == "" {
+			appBundle = inst.Name
+		}
+		escaped := strings.ReplaceAll(strings.ReplaceAll(appBundle, `\`, `\\`), `"`, `\"`)
+		// Polite AppleEvent quit: if Photoshop has unsaved documents, Photoshop prompts the user to save.
+		script := fmt.Sprintf(`tell application "%s" to quit`, escaped)
+		return exec.CommandContext(ctx, "/usr/bin/osascript", "-e", script).Run()
+	case "windows":
+		exeName := filepath.Base(inst.ExePath)
+		if exeName == "" {
+			exeName = "Photoshop.exe"
+		}
+		// taskkill without /F sends WM_CLOSE so Photoshop prompts to save unsaved documents.
+		return exec.CommandContext(ctx, "taskkill.exe", "/IM", exeName).Run()
+	default:
+		return nil
+	}
+}
+
+// restartPhotoshop politely asks running installed Photoshop instances to quit (preserving native
+// unsaved-document save dialogs), waits for them to exit, and relaunches Photoshop cleanly.
+func (a *App) restartPhotoshop(c *mui.Context) {
+	if a.PsRestarting.Peek() {
+		return
+	}
+	a.PsRestarting.Set(true)
+
+	go func() {
+		discoverFn := a.discoverPS
+		isMock := discoverFn != nil
+		if discoverFn == nil {
+			discoverFn = psdetect.DiscoverAll
+		}
+
+		var runningTargets []psdetect.PSInstance
+		var primaryInst *psdetect.PSInstance
+		targetDirs := make(map[string]bool)
+		for _, inst := range discoverFn() {
+			if !isPSPluginInstalled(inst) || inst.ExePath == "" {
+				continue
+			}
+			if primaryInst == nil {
+				cp := inst
+				primaryInst = &cp
+			}
+			if inst.Running {
+				runningTargets = append(runningTargets, inst)
+				if key := normalizePSPathKey(inst.InstallDir); key != "" {
+					targetDirs[key] = true
 				}
 			}
 		}
-		cmd := exec.Command(inst.ExePath)
-		cmd.Dir = filepath.Dir(inst.ExePath)
-		if err := cmd.Start(); err != nil {
-			c.Toast("无法打开 Photoshop：" + err.Error())
+		if primaryInst == nil {
+			for _, inst := range a.PsInstances.Peek() {
+				if isPSPluginInstalled(inst) && inst.ExePath != "" {
+					cp := inst
+					primaryInst = &cp
+					if inst.Running {
+						runningTargets = append(runningTargets, inst)
+						if key := normalizePSPathKey(inst.InstallDir); key != "" {
+							targetDirs[key] = true
+						}
+					}
+					break
+				}
+			}
+		}
+
+		if len(runningTargets) == 0 {
+			var launchErr error
+			if primaryInst != nil {
+				launchErr = a.launchSinglePS(*primaryInst)
+			}
+			c.Post(func() {
+				a.PsPendingRestart.Set(false)
+				a.PsRestarting.Set(false)
+				a.RefreshPS()
+				if launchErr != nil {
+					c.Toast("无法打开 Photoshop：" + launchErr.Error())
+				} else {
+					c.Toast("已打开 Photoshop")
+				}
+			})
 			return
 		}
-		_ = cmd.Process.Release()
-		return
-	}
+
+		for _, inst := range runningTargets {
+			_ = a.gracefulQuitSinglePS(inst)
+		}
+
+		pollInterval := 400 * time.Millisecond
+		maxWait := 60 * time.Second
+		settleWait := 450 * time.Millisecond
+		if isMock {
+			pollInterval = 10 * time.Millisecond
+			maxWait = 1500 * time.Millisecond
+			settleWait = 10 * time.Millisecond
+		}
+
+		deadline := time.Now().Add(maxWait)
+		exited := false
+		for time.Now().Before(deadline) {
+			stillRunning := false
+			for _, live := range discoverFn() {
+				if targetDirs[normalizePSPathKey(live.InstallDir)] && live.Running {
+					stillRunning = true
+					break
+				}
+			}
+			if !stillRunning {
+				exited = true
+				break
+			}
+			time.Sleep(pollInterval)
+		}
+
+		if !exited {
+			c.Post(func() {
+				a.PsRestarting.Set(false)
+				a.RefreshPS()
+				c.Toast("Photoshop 尚未退出，请先在 Photoshop 中保存或关闭文档后重试")
+			})
+			return
+		}
+
+		time.Sleep(settleWait)
+		var launchErr error
+		if primaryInst != nil {
+			launchErr = a.launchSinglePS(*primaryInst)
+		}
+
+		c.Post(func() {
+			a.PsPendingRestart.Set(false)
+			a.PsRestarting.Set(false)
+			a.PsRestartNotice.Set("Photoshop 已重启，可在菜单「文件 → 自动 → 痕迹 AI」中打开")
+			a.RefreshPS()
+			if launchErr != nil {
+				c.Toast("重启后打开 Photoshop 失败：" + launchErr.Error())
+			} else {
+				c.Toast("Photoshop 已重启")
+			}
+		})
+	}()
 }
 
 func enclosingMacAppBundle(exePath string) string {

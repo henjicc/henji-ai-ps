@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,6 +26,10 @@ func IsElevated() bool {
 // authentication via AppleScript `do shell script ... with administrator privileges`
 // and invokes a headless elevated copy of the current executable (`--apply-ps-ops <plan.json>`).
 func ExecutePlanWithElevation(plan OpPlan, payload PayloadSource, requireAdmin bool) ([]OpResult, error) {
+	if !plan.MacUseEnglishPiPL && !payload.MacUseEnglishPiPL {
+		plan.MacUseEnglishPiPL = shouldUseMacEnglishPiPL()
+		payload.MacUseEnglishPiPL = plan.MacUseEnglishPiPL
+	}
 	if !requireAdmin || IsElevated() {
 		if len(payload.ZipBytes) > 0 && plan.DistDir == "" && plan.ZipPath == "" {
 			tmpZip, err := writeTempZip(payload.ZipBytes)
@@ -151,6 +156,38 @@ func escapeAppleScriptString(s string) string {
 
 func writeTempZip(data []byte) (string, error) {
 	return writeTempFile("henji-plugin-*.zip", data)
+}
+
+// shouldUseMacEnglishPiPL inspects the invoking user's ~/.CFUserTextEncoding before elevation
+// (since root's /var/root/.CFUserTextEncoding is always 0:0 MacRoman). Carbon PiPL resources
+// are decoded by Photoshop using CFStringGetSystemEncoding(); Simplified Chinese macOS uses
+// 0x19 (25, kCFStringEncodingMacChineseSimp), while other locales should use ASCII "Henji AI".
+func shouldUseMacEnglishPiPL() bool {
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return false
+	}
+	return parseCFUserTextEncodingNeedsEnglish(filepath.Join(home, ".CFUserTextEncoding"))
+}
+
+func parseCFUserTextEncodingNeedsEnglish(filePath string) bool {
+	raw, err := os.ReadFile(filePath)
+	if err != nil {
+		return false
+	}
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return false
+	}
+	if idx := strings.IndexByte(s, ':'); idx >= 0 {
+		s = strings.TrimSpace(s[:idx])
+	}
+	enc, err := strconv.ParseInt(s, 0, 64)
+	if err != nil {
+		return false
+	}
+	// 0x19 (25) == kCFStringEncodingMacChineseSimp (Simplified Chinese Mac OS / EUC-CN).
+	return enc != 0x19
 }
 
 func writeTempFile(pattern string, data []byte) (string, error) {

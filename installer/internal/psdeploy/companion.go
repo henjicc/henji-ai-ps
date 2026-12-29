@@ -95,9 +95,9 @@ func InstallBridge(pluginsDir string, payload PayloadSource) error {
 				if err := psbridge.VerifyBridgeBytes(runtime.GOOS, runtime.GOARCH, zipped); err != nil {
 					return fmt.Errorf("桥接插件完整性校验失败：%w", err)
 				}
-				return installMacBridgeFromZip(pluginsDir, zipped)
+				return installMacBridgeFromZip(pluginsDir, zipped, payload.MacUseEnglishPiPL)
 			}
-			return installMacBridgeFromDir(pluginsDir, payload.BridgeFilePath)
+			return installMacBridgeFromDir(pluginsDir, payload.BridgeFilePath, payload.MacUseEnglishPiPL)
 		}
 	}
 
@@ -125,7 +125,7 @@ func InstallBridge(pluginsDir string, payload PayloadSource) error {
 	}
 
 	if isMacPluginZipArchive(raw) {
-		return installMacBridgeFromZip(pluginsDir, raw)
+		return installMacBridgeFromZip(pluginsDir, raw, payload.MacUseEnglishPiPL)
 	}
 
 	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
@@ -184,14 +184,14 @@ func isMacPluginZipArchive(raw []byte) bool {
 	return false
 }
 
-func installMacBridgeFromZip(pluginsDir string, zipBytes []byte) error {
-	return stageAndSwapMacBridgeBundle(pluginsDir, func(stagingDir string) error {
+func installMacBridgeFromZip(pluginsDir string, zipBytes []byte, useEnglishPiPL bool) error {
+	return stageAndSwapMacBridgeBundle(pluginsDir, useEnglishPiPL, func(stagingDir string) error {
 		return extractMacPluginZip(zipBytes, stagingDir)
 	})
 }
 
-func installMacBridgeFromDir(pluginsDir, srcBundleDir string) error {
-	return stageAndSwapMacBridgeBundle(pluginsDir, func(stagingDir string) error {
+func installMacBridgeFromDir(pluginsDir, srcBundleDir string, useEnglishPiPL bool) error {
+	return stageAndSwapMacBridgeBundle(pluginsDir, useEnglishPiPL, func(stagingDir string) error {
 		if err := copyDirContents(srcBundleDir, stagingDir); err != nil {
 			return fmt.Errorf("复制桥接插件包失败：%w", err)
 		}
@@ -199,7 +199,7 @@ func installMacBridgeFromDir(pluginsDir, srcBundleDir string) error {
 	})
 }
 
-func stageAndSwapMacBridgeBundle(pluginsDir string, populate func(stagingDir string) error) error {
+func stageAndSwapMacBridgeBundle(pluginsDir string, useEnglishPiPL bool, populate func(stagingDir string) error) error {
 	if err := os.MkdirAll(pluginsDir, 0o755); err != nil {
 		return fmt.Errorf("无法创建 Plug-ins 目录：%w", err)
 	}
@@ -220,7 +220,18 @@ func stageAndSwapMacBridgeBundle(pluginsDir string, populate func(stagingDir str
 	if err := validateStagedMacBridgeBundle(stagingDir); err != nil {
 		return err
 	}
-	ensureDarwinAdHocSignedIfNeeded(stagingDir, true)
+	forceResign := false
+	if useEnglishPiPL {
+		enPiPL := filepath.Join(stagingDir, "Contents", "Resources", "HenjiBridge.en-pipl")
+		mainRsrc := filepath.Join(stagingDir, "Contents", "Resources", "HenjiBridge.rsrc")
+		if rawEn, rerr := os.ReadFile(enPiPL); rerr == nil && len(rawEn) > 0 {
+			if werr := os.WriteFile(mainRsrc, rawEn, 0o644); werr == nil {
+				_ = os.Remove(enPiPL)
+				forceResign = true
+			}
+		}
+	}
+	ensureDarwinAdHocSigned(stagingDir, true, forceResign)
 
 	targetDir := filepath.Join(pluginsDir, psdetect.MacBridgeBundleName)
 	backupDir := filepath.Join(pluginsDir, fmt.Sprintf(".%s.old-%d", psdetect.MacBridgeBundleName, time.Now().UnixNano()))
@@ -405,6 +416,10 @@ func hasMachOMagicFile(path string) bool {
 // ensureDarwinAdHocSignedIfNeeded clears quarantine attributes and ensures real Mach-O binaries
 // or bundles carry at least an ad-hoc code signature so Apple Silicon arm64 never SIGKILLs them.
 func ensureDarwinAdHocSignedIfNeeded(target string, isBundle bool) {
+	ensureDarwinAdHocSigned(target, isBundle, false)
+}
+
+func ensureDarwinAdHocSigned(target string, isBundle bool, force bool) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
@@ -425,7 +440,7 @@ func ensureDarwinAdHocSignedIfNeeded(target string, isBundle bool) {
 			return
 		}
 		_ = exec.Command("/usr/bin/xattr", "-dr", "com.apple.quarantine", target).Run()
-		if exec.Command("/usr/bin/codesign", "--verify", "--deep", "--strict", target).Run() != nil {
+		if force || exec.Command("/usr/bin/codesign", "--verify", "--deep", "--strict", target).Run() != nil {
 			_ = exec.Command("/usr/bin/codesign", "--force", "--deep", "--sign", "-", target).Run()
 		}
 		return
@@ -434,7 +449,7 @@ func ensureDarwinAdHocSignedIfNeeded(target string, isBundle bool) {
 		return
 	}
 	_ = exec.Command("/usr/bin/xattr", "-d", "com.apple.quarantine", target).Run()
-	if exec.Command("/usr/bin/codesign", "--verify", "--strict", target).Run() != nil {
+	if force || exec.Command("/usr/bin/codesign", "--verify", "--strict", target).Run() != nil {
 		_ = exec.Command("/usr/bin/codesign", "--force", "--sign", "-", target).Run()
 	}
 }

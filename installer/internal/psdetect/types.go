@@ -1,6 +1,7 @@
 package psdetect
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -131,6 +132,12 @@ func ReadInstalledBridgeVersion(pluginsDir string) string {
 	}
 	macBundle := filepath.Join(pluginsDir, MacBridgeBundleName)
 	if st, err := os.Stat(macBundle); err == nil && st.IsDir() {
+		// Flag early macOS 0.5.0 build whose .rsrc encoded ZStringName as raw UTF-8 instead of MacChineseSimp.
+		if rsrcRaw, rerr := os.ReadFile(filepath.Join(macBundle, "Contents", "Resources", "HenjiBridge.rsrc")); rerr == nil {
+			if bytes.Contains(rsrcRaw, []byte("Menu/Name=\xe7\x97\x95\xe8\xbf\xb9")) {
+				return "0.4.9"
+			}
+		}
 		if plist, perr := readMacAppPlist(macBundle); perr == nil {
 			if full, ok := parsePluginVersionString(plist.ShortVersionString); ok {
 				return full

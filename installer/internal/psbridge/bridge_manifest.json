@@ -4,7 +4,7 @@
   "protocol": 1,
   "version": "0.5.0",
   "minVersion": "0.2.0",
-  "commit": "e9c2255c0a20319ba6750977bb784af2ae3b7904",
+  "commit": "3711afd7d01eac78d8f3ad1b043625315733bf2f",
   "assets": {
     "windows-amd64": {
       "filename": "HenjiBridge.8li",
@@ -12,7 +12,7 @@
     },
     "darwin-universal": {
       "filename": "HenjiBridge.plugin.zip",
-      "sha256": "ad240937af3016f5613a4885cf313c01ae779348fb2a9069396d4127778a89f4"
+      "sha256": "8c0b8469e58f9dee7cca4ef18d80939ce1164168ae1cf017ef43e5c94ef69c35"
     }
   }
 }

@@ -90,12 +90,14 @@ type App struct {
 	PsUnsupported   *mui.Signal[[]psdetect.PSInstance]
 	PsPreflight     *mui.Signal[psdetect.PreflightEnv]
 	CleanCcx        *mui.Signal[bool]
-	PsBusy          *mui.Signal[bool]
-	PsStatusMessage *mui.Signal[string]
-	PsInstallDone   *mui.Signal[bool]
-	PsRestartNotice *mui.Signal[string]
-	UninstallOpen   *mui.Signal[bool]
-	UninstallTarget *mui.Signal[psdetect.PSInstance]
+	PsBusy           *mui.Signal[bool]
+	PsStatusMessage  *mui.Signal[string]
+	PsInstallDone    *mui.Signal[bool]
+	PsRestartNotice  *mui.Signal[string]
+	PsPendingRestart *mui.Signal[bool]
+	PsRestarting     *mui.Signal[bool]
+	UninstallOpen    *mui.Signal[bool]
+	UninstallTarget  *mui.Signal[psdetect.PSInstance]
 
 	// Module B: ComfyUI Connection & Extension
 	ComfyInstance      *mui.Signal[*comfydetect.ComfyInstance]
@@ -163,7 +165,9 @@ type App struct {
 	removeCompanion           func() error
 	installedCompanionVersion func() string
 	migrateFromUXP            func() (companion.MigrationSummary, error)
-	openFolder        func(dir string) error
+	requestQuitPS             func(inst psdetect.PSInstance) error
+	launchPSInstance          func(inst psdetect.PSInstance) error
+	openFolder                func(dir string) error
 	openURL           func(url string)
 	discoverComfy     func(string) []comfydetect.ComfyInstance
 	probeComfy        func(ctx context.Context, inputPath string) comfydetect.ProbeResult
@@ -242,6 +246,8 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		PsStatusMessage:        mui.NewSignal(""),
 		PsInstallDone:          mui.NewSignal(false),
 		PsRestartNotice:        mui.NewSignal(""),
+		PsPendingRestart:       mui.NewSignal(false),
+		PsRestarting:           mui.NewSignal(false),
 		UninstallOpen:          mui.NewSignal(false),
 		UninstallTarget:        mui.NewSignal(psdetect.PSInstance{}),
 		ComfyInstance:          mui.NewSignalFunc[*comfydetect.ComfyInstance](nil, nil),
@@ -545,6 +551,18 @@ func (a *App) RefreshPS() {
 	a.PsInstances.Set(supported)
 	a.PsUnsupported.Set(unsupported)
 	a.PsPreflight.Set(env)
+	if a.PsPendingRestart != nil && a.PsPendingRestart.Peek() {
+		anyInstalledRunning := false
+		for _, inst := range supported {
+			if isPSPluginInstalled(inst) && inst.Running {
+				anyInstalledRunning = true
+				break
+			}
+		}
+		if !anyInstalledRunning {
+			a.PsPendingRestart.Set(false)
+		}
+	}
 }
 
 func (a *App) AutoDetectComfy() {

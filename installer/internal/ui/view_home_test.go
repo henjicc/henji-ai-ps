@@ -126,3 +126,64 @@ func TestHomePlanProtectsGitNodeAndKeepsModelsOptional(t *testing.T) {
 	}
 	assertNoUntracked(t, tester)
 }
+
+func TestHomeRunningPhotoshopPromptsRestartAndRestartsGracefully(t *testing.T) {
+	app, tester, tmp := newHomeTester(t)
+	psDir := makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", "")
+	psRunning := true
+	installed := false
+	quitCalls := 0
+	launchCalls := 0
+
+	app.discoverPS = func() []psdetect.PSInstance {
+		inst := mustAddPS(t, psDir)
+		inst.Running = psRunning
+		if installed {
+			inst.BridgeInstalledVersion = psbridge.PinnedManifest().Version
+		}
+		return []psdetect.PSInstance{inst}
+	}
+	app.executePSPlan = func(psdeploy.OpPlan, psdeploy.PayloadSource, bool) ([]psdeploy.OpResult, error) {
+		installed = true
+		return nil, nil
+	}
+	app.requestQuitPS = func(psdetect.PSInstance) error {
+		quitCalls++
+		psRunning = false
+		return nil
+	}
+	app.launchPSInstance = func(psdetect.PSInstance) error {
+		launchCalls++
+		psRunning = true
+		return nil
+	}
+
+	app.RefreshPS()
+	tester.Frame()
+	if !tester.HasText("运行中") {
+		t.Fatal("expected start page row to flag running Photoshop before install")
+	}
+
+	mustClick(t, tester, "安装")
+	waitHomeIdle(t, app, tester)
+	if !app.PsPendingRestart.Peek() || !installButton(t, tester, "重启 Photoshop") {
+		t.Fatal("expected summary to require restart and switch primary button to 重启 Photoshop")
+	}
+
+	mustClick(t, tester, "重启 Photoshop")
+	for deadline := time.Now().Add(2 * time.Second); app.PsRestarting.Peek(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("Photoshop restart did not complete")
+		}
+		tester.Frame()
+	}
+	tester.Advance(100 * time.Millisecond)
+
+	if quitCalls != 1 || launchCalls != 1 {
+		t.Fatalf("expected 1 graceful quit and 1 relaunch, got quit=%d launch=%d", quitCalls, launchCalls)
+	}
+	if app.PsPendingRestart.Peek() || !installButton(t, tester, "打开 Photoshop") {
+		t.Fatal("expected PsPendingRestart cleared and button restored after successful restart")
+	}
+	assertNoUntracked(t, tester)
+}
