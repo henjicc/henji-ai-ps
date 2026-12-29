@@ -116,6 +116,7 @@ func main() {
 
 	shutdown := func() {
 		stopOnce.Do(func() {
+			appState.FlushSettings()
 			close(stopCh)
 			rtMu.Lock()
 			rt := jsRT

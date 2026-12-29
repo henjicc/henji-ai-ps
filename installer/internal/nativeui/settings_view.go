@@ -5,10 +5,14 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
+
+const settingsAutoSaveDebounce = 350 * time.Millisecond
 
 // SettingsController holds persistent UI state for Settings (General / Defaults / Providers / ComfyUI).
 type SettingsController struct {
@@ -44,7 +48,21 @@ type SettingsController struct {
 
 	lastLoadedNonce int
 	lastDetailProv  string
+
+	autoSaveMu      sync.Mutex
+	debounceDelay   time.Duration
 	savedAPIKey     string
+	savedBaseURL    string
+	savedComfyURL   string
+	savedComfyToken string
+	apiKeySeq       uint64
+	baseURLSeq      uint64
+	comfyURLSeq     uint64
+	comfyTokenSeq   uint64
+	apiKeyTimer     *time.Timer
+	baseURLTimer    *time.Timer
+	comfyURLTimer   *time.Timer
+	comfyTokenTimer *time.Timer
 }
 
 // NewSettingsController creates a SettingsController.
@@ -75,6 +93,291 @@ func NewSettingsController() *SettingsController {
 		CopyingDiag:       ui.NewSignal(false),
 		UpdateFeedback:    ui.NewSignal(""),
 		UpdateFeedbackErr: ui.NewSignal(false),
+		debounceDelay:     settingsAutoSaveDebounce,
+	}
+}
+
+func (sc *SettingsController) autoSaveDelay() time.Duration {
+	if sc.debounceDelay > 0 {
+		return sc.debounceDelay
+	}
+	return settingsAutoSaveDebounce
+}
+
+func (sc *SettingsController) scheduleSaveAPIKey(a *AppState, provID, val string) {
+	if provID == "" {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	if sc.apiKeyTimer != nil {
+		sc.apiKeyTimer.Stop()
+	}
+	sc.apiKeySeq++
+	seq := sc.apiKeySeq
+	delay := sc.autoSaveDelay()
+	sc.apiKeyTimer = time.AfterFunc(delay, func() {
+		a.PostUI(func() {
+			sc.persistAPIKey(a, provID, val, seq)
+		})
+	})
+	sc.autoSaveMu.Unlock()
+}
+
+func (sc *SettingsController) flushAPIKey(a *AppState, provID string) {
+	if provID == "" {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	if sc.apiKeyTimer != nil {
+		sc.apiKeyTimer.Stop()
+		sc.apiKeyTimer = nil
+	}
+	sc.apiKeySeq++
+	seq := sc.apiKeySeq
+	sc.autoSaveMu.Unlock()
+	sc.persistAPIKey(a, provID, sc.APIKeyDraft.Peek(), seq)
+}
+
+func (sc *SettingsController) persistAPIKey(a *AppState, provID, key string, seq uint64) {
+	trimmed := strings.TrimSpace(key)
+	sc.autoSaveMu.Lock()
+	if seq != sc.apiKeySeq {
+		sc.autoSaveMu.Unlock()
+		return
+	}
+	sc.apiKeyTimer = nil
+	if trimmed == strings.TrimSpace(sc.savedAPIKey) {
+		sc.autoSaveMu.Unlock()
+		return
+	}
+	sc.autoSaveMu.Unlock()
+
+	a.RPC("settings.saveProviderApiKey", map[string]any{"providerId": provID, "value": key}, nil, func(err error) {
+		sc.autoSaveMu.Lock()
+		isLatest := seq == sc.apiKeySeq && (sc.lastDetailProv == "" || sc.lastDetailProv == provID)
+		if err == nil && isLatest {
+			sc.savedAPIKey = key
+		}
+		sc.autoSaveMu.Unlock()
+		if !isLatest {
+			return
+		}
+		if err != nil {
+			sc.DetailFeedback.Set(a.T("error_save_failed"))
+			sc.DetailFeedbackErr.Set(true)
+		} else {
+			sc.DetailFeedback.Set("")
+			sc.DetailFeedbackErr.Set(false)
+			sc.reloadUnified(a)
+		}
+	})
+}
+
+func (sc *SettingsController) scheduleSaveBaseURL(a *AppState, provID, val string) {
+	if provID == "" {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	if sc.baseURLTimer != nil {
+		sc.baseURLTimer.Stop()
+	}
+	sc.baseURLSeq++
+	seq := sc.baseURLSeq
+	delay := sc.autoSaveDelay()
+	sc.baseURLTimer = time.AfterFunc(delay, func() {
+		a.PostUI(func() {
+			sc.persistBaseURL(a, provID, val, seq)
+		})
+	})
+	sc.autoSaveMu.Unlock()
+}
+
+func (sc *SettingsController) flushBaseURL(a *AppState, provID string) {
+	if provID == "" {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	if sc.baseURLTimer != nil {
+		sc.baseURLTimer.Stop()
+		sc.baseURLTimer = nil
+	}
+	sc.baseURLSeq++
+	seq := sc.baseURLSeq
+	sc.autoSaveMu.Unlock()
+	sc.persistBaseURL(a, provID, sc.BaseURLDraft.Peek(), seq)
+}
+
+func (sc *SettingsController) persistBaseURL(a *AppState, provID, baseURL string, seq uint64) {
+	trimmed := strings.TrimSpace(baseURL)
+	sc.autoSaveMu.Lock()
+	if seq != sc.baseURLSeq {
+		sc.autoSaveMu.Unlock()
+		return
+	}
+	sc.baseURLTimer = nil
+	if trimmed == strings.TrimSpace(sc.savedBaseURL) {
+		sc.autoSaveMu.Unlock()
+		return
+	}
+	sc.autoSaveMu.Unlock()
+
+	a.RPC("settings.saveLlmProviderBaseUrl", map[string]any{"providerId": provID, "baseUrl": baseURL}, nil, func(err error) {
+		sc.autoSaveMu.Lock()
+		isLatest := seq == sc.baseURLSeq && (sc.lastDetailProv == "" || sc.lastDetailProv == provID)
+		if err == nil && isLatest {
+			sc.savedBaseURL = baseURL
+		}
+		sc.autoSaveMu.Unlock()
+		if !isLatest {
+			return
+		}
+		if err != nil {
+			sc.DetailFeedback.Set(a.T("error_save_failed"))
+			sc.DetailFeedbackErr.Set(true)
+		} else {
+			sc.DetailFeedback.Set("")
+			sc.DetailFeedbackErr.Set(false)
+			sc.reloadUnified(a)
+		}
+	})
+}
+
+func (sc *SettingsController) scheduleSaveComfyURL(a *AppState, val string) {
+	sc.autoSaveMu.Lock()
+	if sc.comfyURLTimer != nil {
+		sc.comfyURLTimer.Stop()
+	}
+	sc.comfyURLSeq++
+	seq := sc.comfyURLSeq
+	delay := sc.autoSaveDelay()
+	sc.comfyURLTimer = time.AfterFunc(delay, func() {
+		a.PostUI(func() {
+			sc.persistComfyURL(a, val, seq)
+		})
+	})
+	sc.autoSaveMu.Unlock()
+}
+
+func (sc *SettingsController) flushComfyURL(a *AppState) {
+	sc.autoSaveMu.Lock()
+	if sc.comfyURLTimer != nil {
+		sc.comfyURLTimer.Stop()
+		sc.comfyURLTimer = nil
+	}
+	sc.comfyURLSeq++
+	seq := sc.comfyURLSeq
+	sc.autoSaveMu.Unlock()
+	sc.persistComfyURL(a, sc.ComfyURLDraft.Peek(), seq)
+}
+
+func (sc *SettingsController) persistComfyURL(a *AppState, url string, seq uint64) {
+	trimmed := strings.TrimSpace(url)
+	sc.autoSaveMu.Lock()
+	if seq != sc.comfyURLSeq {
+		sc.autoSaveMu.Unlock()
+		return
+	}
+	sc.comfyURLTimer = nil
+	if trimmed == strings.TrimSpace(sc.savedComfyURL) {
+		sc.autoSaveMu.Unlock()
+		return
+	}
+	sc.autoSaveMu.Unlock()
+
+	a.RPC("comfy.saveConfig", map[string]any{"baseUrl": url}, nil, func(err error) {
+		sc.autoSaveMu.Lock()
+		isLatest := seq == sc.comfyURLSeq
+		if err == nil && isLatest {
+			sc.savedComfyURL = url
+		}
+		sc.autoSaveMu.Unlock()
+		if !isLatest {
+			return
+		}
+		if err != nil {
+			sc.ComfyFeedback.Set(err.Error())
+			sc.ComfyFeedbackErr.Set(true)
+		} else {
+			sc.ComfyFeedback.Set("")
+			sc.ComfyFeedbackErr.Set(false)
+		}
+	})
+}
+
+func (sc *SettingsController) scheduleSaveComfyToken(a *AppState, val string) {
+	sc.autoSaveMu.Lock()
+	if sc.comfyTokenTimer != nil {
+		sc.comfyTokenTimer.Stop()
+	}
+	sc.comfyTokenSeq++
+	seq := sc.comfyTokenSeq
+	delay := sc.autoSaveDelay()
+	sc.comfyTokenTimer = time.AfterFunc(delay, func() {
+		a.PostUI(func() {
+			sc.persistComfyToken(a, val, seq)
+		})
+	})
+	sc.autoSaveMu.Unlock()
+}
+
+func (sc *SettingsController) flushComfyToken(a *AppState) {
+	sc.autoSaveMu.Lock()
+	if sc.comfyTokenTimer != nil {
+		sc.comfyTokenTimer.Stop()
+		sc.comfyTokenTimer = nil
+	}
+	sc.comfyTokenSeq++
+	seq := sc.comfyTokenSeq
+	sc.autoSaveMu.Unlock()
+	sc.persistComfyToken(a, sc.ComfyTokenDraft.Peek(), seq)
+}
+
+func (sc *SettingsController) persistComfyToken(a *AppState, tok string, seq uint64) {
+	trimmed := strings.TrimSpace(tok)
+	sc.autoSaveMu.Lock()
+	if seq != sc.comfyTokenSeq {
+		sc.autoSaveMu.Unlock()
+		return
+	}
+	sc.comfyTokenTimer = nil
+	if trimmed == strings.TrimSpace(sc.savedComfyToken) {
+		sc.autoSaveMu.Unlock()
+		return
+	}
+	sc.autoSaveMu.Unlock()
+
+	a.RPC("comfy.saveToken", map[string]any{"token": tok}, nil, func(err error) {
+		sc.autoSaveMu.Lock()
+		isLatest := seq == sc.comfyTokenSeq
+		if err == nil && isLatest {
+			sc.savedComfyToken = tok
+		}
+		sc.autoSaveMu.Unlock()
+		if !isLatest {
+			return
+		}
+		if err != nil {
+			sc.ComfyFeedback.Set(a.T("error_save_failed"))
+			sc.ComfyFeedbackErr.Set(true)
+		} else {
+			sc.ComfyFeedback.Set("")
+			sc.ComfyFeedbackErr.Set(false)
+		}
+	})
+}
+
+// FlushPending immediately persists any dirty debounced settings inputs before leaving a view or exiting.
+func (sc *SettingsController) FlushPending(a *AppState) {
+	provID := a.SettingsProviderID.Peek()
+	if provID == "comfyui" {
+		sc.flushComfyURL(a)
+		sc.flushComfyToken(a)
+	} else if provID != "" {
+		sc.flushAPIKey(a, provID)
+		sc.flushBaseURL(a, provID)
+		sc.autoSaveMu.Lock()
+		sc.lastDetailProv = ""
+		sc.autoSaveMu.Unlock()
 	}
 }
 
@@ -86,12 +389,18 @@ func (sc *SettingsController) reloadUnified(a *AppState) {
 			if prev := sc.Unified.Peek(); prev == nil || !reflect.DeepEqual(*prev, cp) {
 				sc.Unified.Set(&cp)
 			}
-			if snap := a.Snapshot.Peek(); snap != nil && sc.ComfyURLDraft.Peek() == "" {
+			sc.autoSaveMu.Lock()
+			comfyURLIdle := sc.comfyURLTimer == nil && strings.TrimSpace(sc.ComfyURLDraft.Peek()) == strings.TrimSpace(sc.savedComfyURL)
+			comfyTokenIdle := sc.comfyTokenTimer == nil && strings.TrimSpace(sc.ComfyTokenDraft.Peek()) == strings.TrimSpace(sc.savedComfyToken)
+			if snap := a.Snapshot.Peek(); snap != nil && (comfyURLIdle || sc.ComfyURLDraft.Peek() == "") {
+				sc.savedComfyURL = snap.Settings.ComfyConfig.BaseURL
 				sc.ComfyURLDraft.Set(snap.Settings.ComfyConfig.BaseURL)
 			}
-			if sc.ComfyTokenDraft.Peek() != cp.ComfyToken {
+			if comfyTokenIdle && sc.ComfyTokenDraft.Peek() != cp.ComfyToken {
+				sc.savedComfyToken = cp.ComfyToken
 				sc.ComfyTokenDraft.Set(cp.ComfyToken)
 			}
+			sc.autoSaveMu.Unlock()
 		}
 	})
 }
@@ -117,6 +426,9 @@ func RenderSettingsView(a *AppState, sc *SettingsController) {
 		}
 		if sc.Unified.Peek() == nil || sc.lastLoadedNonce != navNonce {
 			sc.lastLoadedNonce = navNonce
+			sc.autoSaveMu.Lock()
+			sc.savedComfyURL = snap.Settings.ComfyConfig.BaseURL
+			sc.autoSaveMu.Unlock()
 			sc.ComfyURLDraft.Set(snap.Settings.ComfyConfig.BaseURL)
 			sc.reloadUnified(a)
 		}
@@ -751,32 +1063,20 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, provID str
 		if ent == nil {
 			return
 		}
+		sc.autoSaveMu.Lock()
 		sc.lastDetailProv = provID
 		sc.savedAPIKey = uni.ProviderKeys[provID]
-		sc.APIKeyDraft.Set(sc.savedAPIKey)
+		baseURL := ""
 		if ent.llmProv != nil {
-			sc.BaseURLDraft.Set(ent.llmProv.BaseURL)
-		} else {
-			sc.BaseURLDraft.Set("")
+			baseURL = ent.llmProv.BaseURL
 		}
+		sc.savedBaseURL = baseURL
+		sc.autoSaveMu.Unlock()
+		sc.APIKeyDraft.Set(uni.ProviderKeys[provID])
+		sc.BaseURLDraft.Set(baseURL)
+		sc.DetailFeedback.Set("")
+		sc.DetailFeedbackErr.Set(false)
 	})
-
-	saveKey := func(onlyIfDirty bool) {
-		key := sc.APIKeyDraft.Peek()
-		if onlyIfDirty && strings.TrimSpace(key) == strings.TrimSpace(sc.savedAPIKey) {
-			return
-		}
-		a.RPC("settings.saveProviderApiKey", map[string]any{"providerId": provID, "value": key}, nil, func(err error) {
-			if err != nil {
-				sc.DetailFeedback.Set(a.T("error_save_failed"))
-				sc.DetailFeedbackErr.Set(true)
-			} else {
-				sc.savedAPIKey = key
-				sc.DetailFeedback.Set("")
-				sc.reloadUnified(a)
-			}
-		})
-	}
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Detail Header Bar (.ps-detail-bar)
@@ -795,10 +1095,7 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, provID str
 				s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
 			).Children(func() {
 				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-					PsIconButton(a, IconChevronLeft, a.T("settings_back"), 24, false, func() {
-						saveKey(true)
-						a.CloseProviderDetail()
-					})
+					PsIconButton(a, IconChevronLeft, a.T("settings_back"), 24, false, a.CloseProviderDetail)
 					if svg := a.Icons.ProviderIcon(provID, p.Dark); svg != nil {
 						ui.Image(svg).Style(s.Width(15), s.Height(15), s.Shrink(0))
 					}
@@ -834,7 +1131,7 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, provID str
 				s.BorderColor(func() s.Color { return a.Palette().Divider }),
 				s.Shrink(0),
 			).Children(func() {
-				// API Key label + inline external link + input + save button
+				// API Key label + inline external link + auto-saving full-width input
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Dynamic(func() {
 						p := a.Palette()
@@ -849,22 +1146,17 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, provID str
 							}
 						})
 					})
-					ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-						ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-							PsTextField(a, TextFieldOptions{
-								Value:         sc.APIKeyDraft,
-								PlaceholderFn: func() string { return a.T("placeholder_api_key") },
-								Password:      true,
-								OnSubmit:      func(string) { saveKey(false) },
-							})
-						})
-						ui.Dynamic(func() {
-							PsButton(a, ButtonOptions{Label: a.T("btn_save"), Small: true, Variant: BtnPrimary, OnClick: func() { saveKey(false) }})
-						})
+					PsTextField(a, TextFieldOptions{
+						Value:         sc.APIKeyDraft,
+						PlaceholderFn: func() string { return a.T("placeholder_api_key") },
+						Password:      true,
+						OnChange:      func(v string) { sc.scheduleSaveAPIKey(a, provID, v) },
+						OnBlur:        func(string) { sc.flushAPIKey(a, provID) },
+						OnSubmit:      func(string) { sc.flushAPIKey(a, provID) },
 					})
 				})
 
-				// Optional / required Base URL (shown for LLM mode when applicable)
+				// Optional / required Base URL (auto-saving full-width input when applicable)
 				ui.Show(func() bool {
 					ent := findEntry(a.Snapshot.Get(), sc.Unified.Get())
 					if ent == nil || ent.llmProv == nil {
@@ -883,20 +1175,12 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, provID str
 						ui.Text(func() string { return a.T("prompt_opt_label_base_url") }).Style(
 							s.FontSize(12), s.TextColor(func() s.Color { return a.Palette().TextMuted }),
 						)
-						ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
-							ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
-								PsTextField(a, TextFieldOptions{Value: sc.BaseURLDraft, Placeholder: ph})
-							})
-							ui.Dynamic(func() {
-								PsButton(a, ButtonOptions{
-									Label: a.T("btn_save"), Small: true, Variant: BtnSecondary,
-									OnClick: func() {
-										a.RPC("settings.saveLlmProviderBaseUrl", map[string]any{
-											"providerId": provID, "baseUrl": sc.BaseURLDraft.Peek(),
-										}, nil, func(error) { sc.reloadUnified(a) })
-									},
-								})
-							})
+						PsTextField(a, TextFieldOptions{
+							Value:       sc.BaseURLDraft,
+							Placeholder: ph,
+							OnChange:    func(v string) { sc.scheduleSaveBaseURL(a, provID, v) },
+							OnBlur:      func(string) { sc.flushBaseURL(a, provID) },
+							OnSubmit:    func(string) { sc.flushBaseURL(a, provID) },
 						})
 					})
 				})
@@ -1332,19 +1616,22 @@ func renderComfyDetailSubpage(a *AppState, sc *SettingsController) {
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Text(func() string { return a.T("comfy_server_url") }).Style(s.FontSize(12), s.TextColor(func() s.Color { return a.Palette().TextMuted }))
 					PsTextField(a, TextFieldOptions{
-						Value: sc.ComfyURLDraft, Placeholder: "http://127.0.0.1:8188",
-						OnSubmit: func(u string) {
-							a.RPC("comfy.saveConfig", map[string]any{"baseUrl": u}, nil, nil)
-						},
+						Value:       sc.ComfyURLDraft,
+						Placeholder: "http://127.0.0.1:8188",
+						OnChange:    func(u string) { sc.scheduleSaveComfyURL(a, u) },
+						OnBlur:      func(string) { sc.flushComfyURL(a) },
+						OnSubmit:    func(string) { sc.flushComfyURL(a) },
 					})
 				})
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Text(func() string { return a.T("comfy_token") }).Style(s.FontSize(12), s.TextColor(func() s.Color { return a.Palette().TextMuted }))
 					PsTextField(a, TextFieldOptions{
-						Value: sc.ComfyTokenDraft, PlaceholderFn: func() string { return a.T("comfy_placeholder_token") }, Password: true,
-						OnSubmit: func(tok string) {
-							a.RPC("comfy.saveToken", map[string]any{"token": tok}, nil, nil)
-						},
+						Value:         sc.ComfyTokenDraft,
+						PlaceholderFn: func() string { return a.T("comfy_placeholder_token") },
+						Password:      true,
+						OnChange:      func(tok string) { sc.scheduleSaveComfyToken(a, tok) },
+						OnBlur:        func(string) { sc.flushComfyToken(a) },
+						OnSubmit:      func(string) { sc.flushComfyToken(a) },
 					})
 				})
 
@@ -1542,9 +1829,12 @@ func renderComfyDetailSubpage(a *AppState, sc *SettingsController) {
 						})
 
 						if pre := sc.ComfyPreflightRes.Get(); pre != nil && sc.ComfyPreflightID.Get() == rec.ID {
-							renderComfyPreflightCard(a, pre, sc.ComfyOverrides, busy, a.T("comfy_preflight_apply_save"), func(ov map[string]string) {
-								a.RPC("comfy.saveModelOverrides", map[string]any{"workflowId": rec.ID, "overrides": ov}, nil, func(error) {
-									sc.ComfyPreflightRes.Set(nil)
+							renderComfyPreflightCard(a, pre, sc.ComfyOverrides, busy, "", func(ov map[string]string) {
+								a.RPC("comfy.saveModelOverrides", map[string]any{"workflowId": rec.ID, "overrides": ov}, nil, func(err error) {
+									if err != nil {
+										a.PushToast("error", a.T("error_save_failed"))
+										return
+									}
 									a.PushToast("success", a.T("comfy_preflight_ok"))
 								})
 							}, func() { sc.ComfyPreflightRes.Set(nil) })
@@ -1789,23 +2079,29 @@ func renderGeneralTabBody(a *AppState, sc *SettingsController, snap *HostSnapsho
 						})
 					}
 				})
+				addRatioPreset := func() {
+					v := strings.TrimSpace(sc.NewRatioDraft.Peek())
+					if v == "" {
+						return
+					}
+					sc.NewRatioDraft.Set("")
+					next := append(append([]string(nil), st.RatioPresets...), v)
+					a.RPC("settings.saveRatioPresets", map[string]any{"presets": next}, nil, nil)
+				}
 				ui.Row().Style(s.Width(s.Fill), s.Gap(6), s.Align(s.Center)).Children(func() {
 					ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
 						PsTextField(a, TextFieldOptions{
-							Value: sc.NewRatioDraft, Placeholder: a.T("placeholder_new_ratio"), Compact: true,
+							Value:       sc.NewRatioDraft,
+							Placeholder: a.T("placeholder_new_ratio"),
+							Compact:     true,
+							OnSubmit:    func(string) { addRatioPreset() },
 						})
 					})
 					PsButton(a, ButtonOptions{
-						Label: a.T("btn_add"), Small: true, Variant: BtnPrimary,
-						OnClick: func() {
-							v := strings.TrimSpace(sc.NewRatioDraft.Peek())
-							if v == "" {
-								return
-							}
-							sc.NewRatioDraft.Set("")
-							next := append(append([]string(nil), st.RatioPresets...), v)
-							a.RPC("settings.saveRatioPresets", map[string]any{"presets": next}, nil, nil)
-						},
+						Label:   a.T("btn_add"),
+						Small:   true,
+						Variant: BtnPrimary,
+						OnClick: addRatioPreset,
 					})
 					PsButton(a, ButtonOptions{
 						Label: a.T("btn_reset"), Small: true, Variant: BtnSecondary,

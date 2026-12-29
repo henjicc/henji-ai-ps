@@ -2202,6 +2202,9 @@ func renderComfyPreflightCard(
 							}
 							cp[key] = next
 							overridesSig.Set(cp)
+							if submitLabel == "" && onApply != nil {
+								onApply(cp)
+							}
 						},
 					})
 				} else {
@@ -2210,7 +2213,7 @@ func renderComfyPreflightCard(
 			})
 		}
 
-		if canApply && onApply != nil {
+		if canApply && onApply != nil && submitLabel != "" {
 			ui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
 				PsButton(a, ButtonOptions{
 					Label:    submitLabel,

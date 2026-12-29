@@ -110,6 +110,10 @@ type AppState struct {
 	collapseMu      sync.RWMutex
 	collapseHandler func(bool)
 
+	flushSettingsMu sync.RWMutex
+	onFlushSettings func()
+	rpcOverride     func(method string, args any, out any) error
+
 	// Toasts
 	Toasts   *ui.Signal[[]ToastEntry]
 	toastSeq atomic.Uint64
@@ -398,6 +402,13 @@ func fallbackText(key string) string {
 // RPC invokes any typed host RPC asynchronously on a worker goroutine and delivers results
 // back onto the UI thread cleanly.
 func (a *AppState) RPC(method string, args any, out any, onDone func(err error)) {
+	if a.rpcOverride != nil {
+		err := a.rpcOverride(method, args, out)
+		if onDone != nil {
+			a.PostUI(func() { onDone(err) })
+		}
+		return
+	}
 	if a.RT == nil {
 		if onDone != nil {
 			a.PostUI(func() { onDone(fmt.Errorf("runtime not ready")) })
@@ -602,14 +613,33 @@ func (a *AppState) SelectSettingsTab(next SettingsTab) {
 	}
 }
 
+// SetFlushSettingsHandler registers a callback to flush pending auto-save settings drafts.
+func (a *AppState) SetFlushSettingsHandler(fn func()) {
+	a.flushSettingsMu.Lock()
+	a.onFlushSettings = fn
+	a.flushSettingsMu.Unlock()
+}
+
+// FlushSettings immediately persists any pending debounced settings edits.
+func (a *AppState) FlushSettings() {
+	a.flushSettingsMu.RLock()
+	fn := a.onFlushSettings
+	a.flushSettingsMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // OpenProviderDetail pushes into a provider or ComfyUI detail subpage (sliding leftward).
 func (a *AppState) OpenProviderDetail(provID string) {
+	a.FlushSettings()
 	a.SettingsDetailSlideDir.Set(1)
 	a.SettingsProviderID.Set(provID)
 }
 
 // CloseProviderDetail pops back from a provider or ComfyUI detail subpage (sliding rightward).
 func (a *AppState) CloseProviderDetail() {
+	a.FlushSettings()
 	a.SettingsDetailSlideDir.Set(-1)
 	a.SettingsProviderID.Set("")
 }
@@ -653,6 +683,7 @@ func (a *AppState) OpenSettings(tab SettingsTab, filter ProviderFilter, tourFlow
 
 // CloseSettings closes Settings (sliding rightward) and advances onboarding tour step 1 -> 2 when applicable.
 func (a *AppState) CloseSettings() {
+	a.FlushSettings()
 	a.SurfaceSlideDir.Set(-1)
 	a.ShowSettings.Set(false)
 	a.SettingsProviderID.Set("")

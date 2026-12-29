@@ -439,6 +439,7 @@ type TextFieldOptions struct {
 	Width         float32 // 0 => Fill
 	OnSubmit      func(string)
 	OnChange      func(string)
+	OnBlur        func(string)
 }
 
 // PsTextField renders a single-line Photoshop input with proper Windows IME & focus handling.
@@ -511,6 +512,9 @@ func PsTextField(a *AppState, opts TextFieldOptions) *ui.TextInputElement {
 		inp.OnFocus(func(on bool) {
 			focused.Set(on)
 			a.OnTextInputFocusChange(on)
+			if !on && opts.OnBlur != nil {
+				opts.OnBlur(opts.Value.Peek())
+			}
 		})
 		inp.OnPointer(func(ev ui.PointerEvent) {
 			if ev.Kind == ui.PointerPress {

@@ -7,6 +7,7 @@ func NewNativeCompanionView(a *AppState) func() {
 	tasksCtrl := NewTasksController()
 	toolsCtrl := NewToolsController()
 	settingsCtrl := NewSettingsController()
+	a.SetFlushSettingsHandler(func() { settingsCtrl.FlushPending(a) })
 
 	miniDock := func() {
 		RenderTaskMiniDock(a)
