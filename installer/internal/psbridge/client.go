@@ -256,6 +256,13 @@ func (c *Client) ReleaseActivationShield(fgTid uint32) error {
 	})
 }
 
+// QueryWorkspace asks the macOS bridge plugin to report Photoshop's live inner Cocoa OWL
+// workspace bounds (avoiding Options Bar, Toolbar, and Layers dock) via a henjiWorkspace event.
+// Safe no-op on Windows and older bridges.
+func (c *Client) QueryWorkspace() error {
+	return c.SendControl(map[string]any{"cmd": "queryWorkspace"})
+}
+
 // Eval runs a script on Photoshop's main thread, waiting out modal dialogs until ctx ends.
 // Cancelling ctx stops the wait, not a script that already started.
 func (c *Client) Eval(ctx context.Context, script string) (string, error) {

@@ -261,6 +261,11 @@ func (f *Follower) SetActivationHooks(onBeforeActivate func(), onThirdPartyForeg
 	f.mu.Unlock()
 }
 
+// SetWorkspaceHint and SetWorkspaceRequester are no-ops on Windows where Win32
+// EnumChildWindows directly reads Photoshop's OWL.Dock rectangles.
+func (*Follower) SetWorkspaceHint(Rect, Rect)  {}
+func (*Follower) SetWorkspaceRequester(func()) {}
+
 // DockEdge returns the currently active dock edge (EdgeNone when floating freely).
 func (f *Follower) DockEdge() Edge {
 	return Edge(f.lastEdge.Load())

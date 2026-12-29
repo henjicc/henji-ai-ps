@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -2111,12 +2112,15 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 					func() { _ = cRef.ArmActivationShield() },
 					func(fgTid uint32) { _ = cRef.ReleaseActivationShield(fgTid) },
 				)
+				follower.SetWorkspaceRequester(func() { _ = cRef.QueryWorkspace() })
 			} else {
 				follower.SetActivationHooks(nil, nil)
+				follower.SetWorkspaceRequester(nil)
 			}
 		}
 		displaced := s.watchHost(host, onOpen)
 		if follower != nil {
+			follower.SetWorkspaceRequester(nil)
 			follower.SetActivationHooks(nil, nil)
 			follower.SetTarget(0)
 		}
@@ -2248,6 +2252,32 @@ func parseBridgeEvent(raw string) (string, map[string]any) {
 	return trimmed, nil
 }
 
+func parseWorkspaceRectField(m map[string]any, key string) (follow.Rect, bool) {
+	arr, ok := m[key].([]any)
+	if !ok || len(arr) != 4 {
+		return follow.Rect{}, false
+	}
+	var vals [4]int32
+	for i := 0; i < 4; i++ {
+		f, ok := arr[i].(float64)
+		if !ok {
+			return follow.Rect{}, false
+		}
+		vals[i] = int32(math.Round(f))
+	}
+	r := follow.Rect{Left: vals[0], Top: vals[1], Right: vals[2], Bottom: vals[3]}
+	return r, !r.Empty()
+}
+
+func parseWorkspaceDescriptor(desc map[string]any) (follow.Rect, follow.Rect, bool) {
+	if desc == nil {
+		return follow.Rect{}, follow.Rect{}, false
+	}
+	h, ok1 := parseWorkspaceRectField(desc, "host")
+	ws, ok2 := parseWorkspaceRectField(desc, "workspace")
+	return h, ws, ok1 && ok2
+}
+
 type refreshJob struct {
 	eventName  string
 	descriptor map[string]any
@@ -2347,6 +2377,17 @@ func (s *HostService) watchHost(host *psbridge.Host, onOpen func()) bool {
 			}
 			if name == "henjiReplaced" {
 				displaced = true
+				continue
+			}
+			if name == "henjiWorkspace" {
+				if hostRect, wsRect, ok := parseWorkspaceDescriptor(desc); ok {
+					s.psMu.Lock()
+					f := s.follower
+					s.psMu.Unlock()
+					if f != nil {
+						f.SetWorkspaceHint(hostRect, wsRect)
+					}
+				}
 				continue
 			}
 			if name == "crop" && desc != nil {

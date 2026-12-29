@@ -23,7 +23,9 @@ func (*Follower) NotifyMoveSizeEnd()                   {}
 func (*Follower) SelfThreadID() uint32                 { return 0 }
 func (*Follower) SelfHWND() uintptr                    { return 0 }
 func (*Follower) SetActivationHooks(func(), func(uint32)) {}
-func (*Follower) Restore(WindowState)                {}
+func (*Follower) SetWorkspaceHint(Rect, Rect)             {}
+func (*Follower) SetWorkspaceRequester(func())            {}
+func (*Follower) Restore(WindowState)                     {}
 func (*Follower) Present()                           {}
 func (*Follower) FocusHost()                         {}
 func (*Follower) ActivateForTextInput() bool         { return false }
