@@ -314,3 +314,59 @@ func TestTitlebarHidesPSVersionWhenConnectedAndMiniDockDoesNotBounceOnTicks(t *t
 		t.Fatalf("mini-dock bounced on NowTick: rect changed from %+v to %+v", rBefore, rAfter)
 	}
 }
+
+func TestTitlebarDragDoesNotBlurOnPressAndRestoresFocusOnRelease(t *testing.T) {
+	app := NewAppState(nil, nil, nil)
+	app.BridgeStatus.Set(companion.BridgeStatus{Connected: true})
+	drag := &titlebarDragState{}
+
+	tt := ui.NewTester(func() {
+		renderTitlebarWithState(app, drag, func() {})
+	}, 360, 120)
+	tt.Frame()
+
+	brandRect, ok := tt.Find("痕迹 AI")
+	if !ok {
+		t.Fatalf("expected titlebar brand text; texts=%v", tt.Texts())
+	}
+	start := ui.Point{X: brandRect.X + brandRect.W/2, Y: brandRect.Y + brandRect.H/2}
+
+	// Mark a text input active so we can observe whether RestorePhotoshopFocus() fires.
+	app.OnTextInputFocusChange(true)
+
+	// 1. PointerPress on titlebar MUST activate drag and MUST NOT call RestorePhotoshopFocus()
+	//    (on macOS NSPanel, resignKeyWindow on press emits SurfaceBlur -> PointerCancel).
+	tt.Press(start, 0)
+	tt.Frame()
+	if !drag.active {
+		t.Fatal("expected titlebar drag to be active after PointerPress")
+	}
+	app.focusMu.Lock()
+	activeAfterPress := app.activeTextInputs
+	app.focusMu.Unlock()
+	if activeAfterPress != 1 {
+		t.Fatalf("RestorePhotoshopFocus fired prematurely on PointerPress (activeTextInputs=%d, want 1)", activeAfterPress)
+	}
+
+	// 2. Reactive BridgeStatus rebuild mid-drag must preserve drag.active.
+	app.BridgeStatus.Set(companion.BridgeStatus{Connected: true, DockEdge: "right"})
+	tt.Frame()
+	tt.MoveTo(ui.Point{X: start.X + 48, Y: start.Y + 24})
+	tt.Frame()
+	if !drag.active {
+		t.Fatal("expected titlebar drag to remain active across BridgeStatus rebuild and PointerMove")
+	}
+
+	// 3. PointerRelease ends drag and cleanly restores Photoshop focus.
+	tt.Release(ui.Point{X: start.X + 48, Y: start.Y + 24})
+	tt.Frame()
+	if drag.active {
+		t.Fatal("expected titlebar drag to end after PointerRelease")
+	}
+	app.focusMu.Lock()
+	activeAfterRelease := app.activeTextInputs
+	app.focusMu.Unlock()
+	if activeAfterRelease != 0 {
+		t.Fatalf("expected RestorePhotoshopFocus to run on PointerRelease (activeTextInputs=%d, want 0)", activeAfterRelease)
+	}
+}

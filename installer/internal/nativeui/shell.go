@@ -8,8 +8,6 @@ import (
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
-
-	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 )
 
 // ShellViews supplies the tab, overlay, onboarding, and lightbox renderers mounted inside Shell.
@@ -361,6 +359,9 @@ func renderFloatingBallLayer(a *AppState, opacityFn func() float32, onExpand fun
 			if a.Host != nil {
 				a.Host.EndBallDrag()
 			}
+			if wasMoved && ev.Kind == ui.PointerRelease {
+				a.RestorePhotoshopFocus()
+			}
 			if !wasMoved && ev.Kind == ui.PointerRelease && onExpand != nil {
 				onExpand()
 			}
@@ -382,12 +383,13 @@ func renderFullPanelLayer(a *AppState, opacityFn func() float32, views ShellView
 	).PassThrough(func() bool { return a.Collapsed.Get() })
 
 	panel.Children(func() {
-		// 1. Companion Titlebar + Bridge warning banner (reactive to BridgeStatus, Theme, Catalog)
+		// 1. Companion Titlebar (mounted once so drag pointer capture survives BridgeStatus/Theme updates)
+		renderTitlebar(a, onCollapse)
+
+		// Bridge warning banner (reactive to BridgeStatus & Theme)
 		ui.Dynamic(func() {
 			p := a.Palette()
 			st := a.BridgeStatus.Get()
-			renderTitlebar(a, st, onCollapse)
-
 			if st.Error != "" {
 				ui.Row().Style(
 					s.Width(s.Fill),
@@ -548,21 +550,21 @@ func renderFullPanelLayer(a *AppState, opacityFn func() float32, views ShellView
 	})
 }
 
-func renderTitlebar(a *AppState, st companion.BridgeStatus, onCollapse func()) {
-	p := a.Palette()
+type titlebarDragState struct {
+	active    bool
+	startX    float32
+	startY    float32
+	winStartX int
+	winStartY int
+}
 
-	statusTxt := ""
-	statusCol := p.TextMuted
-	if !st.Connected {
-		if st.BridgeOutdated {
-			statusTxt = "桥版本过旧"
-			statusCol = p.Warning
-		} else if st.Displaced {
-			statusTxt = "连接已接管"
-			statusCol = p.Warning
-		} else {
-			statusTxt = "未连接 Photoshop"
-		}
+func renderTitlebar(a *AppState, onCollapse func()) {
+	renderTitlebarWithState(a, &titlebarDragState{}, onCollapse)
+}
+
+func renderTitlebarWithState(a *AppState, drag *titlebarDragState, onCollapse func()) {
+	if drag == nil {
+		drag = &titlebarDragState{}
 	}
 
 	bar := ui.Row().Key("companion-titlebar").Style(
@@ -571,19 +573,15 @@ func renderTitlebar(a *AppState, st companion.BridgeStatus, onCollapse func()) {
 		s.Padding(0, 6, 0, 10),
 		s.Align(s.Center),
 		s.Gap(6),
-		s.Background(p.HeaderBg),
+		s.Background(func() s.Color { return a.Palette().HeaderBg }),
 		s.BorderWidth(0, 0, 1, 0),
-		s.BorderColor(p.Divider),
+		s.BorderColor(func() s.Color { return a.Palette().Divider }),
 		s.Shrink(0),
 	)
 
 	// Draggable left region using direct window drag without activating/stealing PS focus.
 	bar.Children(func() {
-		var dragActive bool
-		var dragStartX, dragStartY float32
-		var winStartX, winStartY int
-
-		dragArea := ui.Row().Style(
+		dragArea := ui.Row().Key("companion-titlebar-drag").Style(
 			s.Grow(1),
 			s.MinWidth(0),
 			s.Height(30),
@@ -591,43 +589,51 @@ func renderTitlebar(a *AppState, st companion.BridgeStatus, onCollapse func()) {
 			s.Gap(6),
 		)
 		dragArea.OnPointer(func(ev ui.PointerEvent) {
-			if a.Win == nil {
-				return
-			}
 			switch ev.Kind {
 			case ui.PointerPress:
 				if ev.Button != 0 {
 					return
 				}
-				dragActive = true
-				dragStartX, dragStartY = ev.Window.X, ev.Window.Y
-				winStartX, winStartY = a.Win.Position()
-				a.RestorePhotoshopFocus()
+				drag.active = true
+				drag.startX, drag.startY = ev.Window.X, ev.Window.Y
+				if a.Win != nil {
+					drag.winStartX, drag.winStartY = a.Win.Position()
+				}
+				// Do NOT call RestorePhotoshopFocus() on PointerPress: on macOS NSPanel,
+				// resignKeyWindow immediately emits SurfaceBlur which makes MyGo cancel
+				// the active pointer press before the first drag move arrives.
+				// Focus is returned cleanly on PointerRelease once dragging finishes.
 				if a.Host != nil {
 					a.Host.BeginBallDrag()
 				}
 			case ui.PointerMove:
-				if !dragActive {
+				if !drag.active {
 					return
 				}
 				if a.Host != nil {
 					a.Host.UpdateBallDrag()
 					return
 				}
-				dx := int(math.Round(float64(ev.Window.X - dragStartX)))
-				dy := int(math.Round(float64(ev.Window.Y - dragStartY)))
-				if dx != 0 || dy != 0 {
-					winStartX += dx
-					winStartY += dy
-					a.Win.SetPosition(winStartX, winStartY)
-				}
-			case ui.PointerRelease, ui.PointerCancel:
-				if !dragActive {
+				if a.Win == nil {
 					return
 				}
-				dragActive = false
+				dx := int(math.Round(float64(ev.Window.X - drag.startX)))
+				dy := int(math.Round(float64(ev.Window.Y - drag.startY)))
+				if dx != 0 || dy != 0 {
+					drag.winStartX += dx
+					drag.winStartY += dy
+					a.Win.SetPosition(drag.winStartX, drag.winStartY)
+				}
+			case ui.PointerRelease, ui.PointerCancel:
+				if !drag.active {
+					return
+				}
+				drag.active = false
 				if a.Host != nil {
 					a.Host.EndBallDrag()
+				}
+				if ev.Kind == ui.PointerRelease {
+					a.RestorePhotoshopFocus()
 				}
 			}
 		})
@@ -635,23 +641,48 @@ func renderTitlebar(a *AppState, st companion.BridgeStatus, onCollapse func()) {
 			if a.Icons.BrandMark != nil {
 				ui.Image(a.Icons.BrandMark).Fit(ui.Contain).Style(s.Width(13), s.Height(13), s.Shrink(0))
 			}
-			ui.Text("痕迹 AI").Style(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(p.Text), s.Shrink(0))
-			if statusTxt != "" {
-				ui.Text(statusTxt).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(statusCol))
-			} else {
-				ui.Box().Style(s.Grow(1))
-			}
+			ui.Text("痕迹 AI").Style(
+				s.FontSize(12),
+				s.FontWeight(s.Semibold),
+				s.TextColor(func() s.Color { return a.Palette().Text }),
+				s.Shrink(0),
+			)
+			ui.Dynamic(func() {
+				p := a.Palette()
+				st := a.BridgeStatus.Get()
+				statusTxt := ""
+				statusCol := p.TextMuted
+				if !st.Connected {
+					if st.BridgeOutdated {
+						statusTxt = "桥版本过旧"
+						statusCol = p.Warning
+					} else if st.Displaced {
+						statusTxt = "连接已接管"
+						statusCol = p.Warning
+					} else {
+						statusTxt = "未连接 Photoshop"
+					}
+				}
+				if statusTxt != "" {
+					ui.Text(statusTxt).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(statusCol))
+				} else {
+					ui.Box().Style(s.Grow(1))
+				}
+			})
 		})
 
 		// Right titlebar controls: Dock toggle, Collapse to Floating Ball, Close
-		if st.Connected {
-			docked := st.DockEdge != ""
-			PsIconButton(a, IconDock, "吸附/脱离 Photoshop", 22, docked, func() {
-				if a.Host != nil {
-					a.Host.ToggleDock()
-				}
-			})
-		}
+		ui.Dynamic(func() {
+			st := a.BridgeStatus.Get()
+			if st.Connected {
+				docked := st.DockEdge != ""
+				PsIconButton(a, IconDock, "吸附/脱离 Photoshop", 22, docked, func() {
+					if a.Host != nil {
+						a.Host.ToggleDock()
+					}
+				})
+			}
+		})
 		PsIconButton(a, IconCollapse, "收起为悬浮球", 22, false, onCollapse)
 		PsIconButton(a, IconX, a.T("btn_close"), 22, false, func() {
 			go func() {

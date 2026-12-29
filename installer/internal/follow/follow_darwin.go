@@ -59,6 +59,7 @@ type darwinAPIs struct {
 	cfNumberGetValue      func(num uintptr, numType int, out unsafe.Pointer) bool
 	cfRelease             func(cf uintptr)
 	dispatchAsyncF        func(queue uintptr, ctx uintptr, work uintptr)
+	pthreadMainNP         func() int32
 	dispatchMainQueueAddr uintptr
 
 	kOwnerPID uintptr
@@ -114,6 +115,7 @@ func loadDarwinAPIs() *darwinAPIs {
 		purego.RegisterLibFunc(&macAPI.cfRelease, cf, "CFRelease")
 
 		purego.RegisterLibFunc(&macAPI.dispatchAsyncF, sys, "dispatch_async_f")
+		purego.RegisterLibFunc(&macAPI.pthreadMainNP, sys, "pthread_main_np")
 		mainQ, errQ := purego.Dlsym(sys, "_dispatch_main_q")
 		if errQ != nil || mainQ == 0 {
 			return
@@ -192,6 +194,20 @@ func dispatchMain(api *darwinAPIs, fn func()) {
 	api.dispatchAsyncF(api.dispatchMainQueueAddr, tok, mainQCB)
 }
 
+// runOnMain executes fn synchronously if already on the macOS main thread (e.g. inside
+// MyGo OnPointer callbacks), eliminating dispatch latency and drag anchor races; otherwise
+// it dispatches asynchronously onto the main queue.
+func runOnMain(api *darwinAPIs, fn func()) {
+	if api == nil || fn == nil {
+		return
+	}
+	if api.pthreadMainNP != nil && api.pthreadMainNP() != 0 {
+		fn()
+		return
+	}
+	dispatchMain(api, fn)
+}
+
 // Follower polls Photoshop's on-screen window rect via CGWindowListCopyWindowInfo
 // and adjusts our NSPanel/NSWindow on the main queue without requiring Accessibility permission.
 type Follower struct {
@@ -206,6 +222,7 @@ type Follower struct {
 	att               offset
 	lastHostRect      Rect
 	lastSelfRect      Rect
+	dragAnchored      bool
 	dragStartMouse    cgPoint
 	dragStartOrigin   cgPoint
 	onStateChange     func(WindowState)
@@ -361,13 +378,17 @@ func (f *Follower) BeginBallDrag() {
 	if api == nil || f.self == 0 || api.clsNSEvent == 0 {
 		return
 	}
+	f.mu.Lock()
+	f.dragAnchored = false
+	f.mu.Unlock()
 	f.dragging.Store(true)
-	dispatchMain(api, func() {
+	runOnMain(api, func() {
 		mouse := objc.Send[cgPoint](objc.ID(api.clsNSEvent), api.selMouseLocation)
 		frame := objc.Send[cgRect](f.self, api.selFrame)
 		f.mu.Lock()
 		f.dragStartMouse = mouse
 		f.dragStartOrigin = frame.Origin
+		f.dragAnchored = true
 		f.mu.Unlock()
 	})
 }
@@ -381,15 +402,19 @@ func (f *Follower) UpdateBallDrag() {
 	if api == nil || f.self == 0 || api.clsNSEvent == 0 {
 		return
 	}
-	dispatchMain(api, func() {
+	runOnMain(api, func() {
 		if !f.dragging.Load() {
 			return
 		}
-		mouse := objc.Send[cgPoint](objc.ID(api.clsNSEvent), api.selMouseLocation)
 		f.mu.Lock()
+		anchored := f.dragAnchored
 		startMouse := f.dragStartMouse
 		startOrigin := f.dragStartOrigin
 		f.mu.Unlock()
+		if !anchored {
+			return
+		}
+		mouse := objc.Send[cgPoint](objc.ID(api.clsNSEvent), api.selMouseLocation)
 		nx := startOrigin.X + (mouse.X - startMouse.X)
 		ny := startOrigin.Y + (mouse.Y - startMouse.Y)
 		objc.Send[struct{}](f.self, api.selSetFrameOrigin, cgPoint{X: nx, Y: ny})
@@ -399,11 +424,12 @@ func (f *Follower) UpdateBallDrag() {
 // EndBallDrag finishes dragging, clamps the window onto visible monitors, evaluates
 // magnetic docking against Photoshop when expanded, and persists WindowState.
 func (f *Follower) EndBallDrag() {
-	if !f.dragging.Swap(false) {
+	if !f.dragging.Load() {
 		return
 	}
 	api := loadDarwinAPIs()
 	if api == nil || f.self == 0 {
+		f.dragging.Store(false)
 		return
 	}
 	targetPID := f.pid.Load()
@@ -415,7 +441,12 @@ func (f *Follower) EndBallDrag() {
 	allMons, primaryMon := queryAllMonitorsQuartz(api)
 	isCollapsed := f.collapsed.Load()
 
-	dispatchMain(api, func() {
+	runOnMain(api, func() {
+		if !f.dragging.Load() {
+			return
+		}
+		defer f.dragging.Store(false)
+
 		curFrame := objc.Send[cgRect](f.self, api.selFrame)
 		selfQuartz := appKitToQuartzRect(curFrame, primaryH)
 		winW, winH := selfQuartz.Width(), selfQuartz.Height()
@@ -437,6 +468,7 @@ func (f *Follower) EndBallDrag() {
 		}
 
 		f.mu.Lock()
+		f.dragAnchored = false
 		f.lastSelfRect = selfQuartz
 		if hasHost {
 			f.lastHostRect = hostRect
@@ -468,7 +500,47 @@ func (f *Follower) EndBallDrag() {
 	})
 }
 
-func (f *Follower) NotifyMoveSizeEnd()                     {}
+func (f *Follower) NotifyMoveSizeEnd() {
+	api := loadDarwinAPIs()
+	if api == nil || f.self == 0 || f.collapsed.Load() {
+		return
+	}
+	targetPID := f.pid.Load()
+	hostRect, _, hasHost := Rect{}, int64(0), false
+	if targetPID > 0 {
+		hostRect, _, hasHost = queryMainWindowQuartz(api, targetPID)
+	}
+	primaryH := primaryDisplayHeight(api)
+	runOnMain(api, func() {
+		curFrame := objc.Send[cgRect](f.self, api.selFrame)
+		selfQuartz := appKitToQuartzRect(curFrame, primaryH)
+		f.mu.Lock()
+		f.lastSelfRect = selfQuartz
+		var dockNotify func()
+		if hasHost {
+			f.lastHostRect = hostRect
+			dockNotify = f.setAttachmentLocked(attach(selfQuartz, hostRect))
+		}
+		stateCB := f.onStateChange
+		att := f.att
+		f.mu.Unlock()
+		if dockNotify != nil {
+			dockNotify()
+		}
+		if stateCB != nil {
+			go stateCB(WindowState{
+				Width:       int(selfQuartz.Width()),
+				Height:      int(selfQuartz.Height()),
+				X:           selfQuartz.Left,
+				Y:           selfQuartz.Top,
+				HasPos:      true,
+				DockEdge:    att.edge,
+				DockInside:  att.inside,
+				DockOffsetY: att.dy,
+			})
+		}
+	})
+}
 func (f *Follower) SelfThreadID() uint32                   { return 0 }
 func (f *Follower) SelfHWND() uintptr                      { return uintptr(f.self) }
 func (f *Follower) SetActivationHooks(func(), func(uint32)) {}
@@ -532,6 +604,9 @@ func (f *Follower) Present() {
 }
 
 func (f *Follower) FocusHost() {
+	if f.dragging.Load() {
+		return
+	}
 	api := loadDarwinAPIs()
 	if api == nil {
 		return
@@ -540,6 +615,9 @@ func (f *Follower) FocusHost() {
 	selfPID := int32(os.Getpid())
 	frontPID := frontmostPID(api)
 	dispatchMain(api, func() {
+		if f.dragging.Load() {
+			return
+		}
 		// Relinquish NSPanel key-window input immediately so Photoshop single-key shortcuts work,
 		// without deactivating Photoshop if Photoshop is already the active frontmost app.
 		if f.self != 0 && objc.Send[bool](f.self, api.selIsKeyWindow) {
