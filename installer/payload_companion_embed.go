@@ -4,9 +4,9 @@ package main
 
 import _ "embed"
 
-//go:embed payload/henji-companion.exe
-var releaseCompanionExe []byte
+//go:embed payload/henji-companion.exe.gz
+var releaseCompanionExeGzip []byte
 
 func embeddedCompanionBinary() []byte {
-	return releaseCompanionExe
+	return gunzipEmbeddedCompanion(releaseCompanionExeGzip)
 }
