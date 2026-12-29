@@ -65,7 +65,9 @@ func TestAssembleAppBundleAndPlist(t *testing.T) {
 		Version:    "0.1.6",
 		Copyright:  "© 2026 痕继痕迹 (henjicc)",
 	}
-	cfg.MacOS.DisplayName = appinstall.AppDisplayName
+	cfg.MacOS.DisplayName = "痕迹 AI"
+	cfg.MacOS.EnglishDisplayName = "Henji AI"
+	cfg.MacOS.TraditionalDisplayName = "痕跡 AI"
 	cfg.MacOS.BundleName = appinstall.AppBundleName
 	cfg.MacOS.ExecutableName = appinstall.MacExeName
 	cfg.MacOS.MinimumSystemVersion = "13.0"
@@ -87,6 +89,7 @@ func TestAssembleAppBundleAndPlist(t *testing.T) {
 	for _, want := range []string{
 		"<string>com.henjicc.henji-ai-ps.installer</string>",
 		"<string>HenjiAI-PS</string>",
+		"<key>LSHasLocalizedDisplayName</key>",
 		"<string>0.1.6</string>",
 		"<string>AppIcon.icns</string>",
 		"<string>13.0</string>",
@@ -97,14 +100,27 @@ func TestAssembleAppBundleAndPlist(t *testing.T) {
 		}
 	}
 
-	for _, rel := range []string{
-		"Contents/MacOS/HenjiAI-PS",
-		"Contents/PkgInfo",
-		"Contents/Resources/AppIcon.icns",
-		"Contents/Resources/zh-Hans.lproj/InfoPlist.strings",
+	for _, tc := range []struct {
+		rel  string
+		want string
+	}{
+		{"Contents/MacOS/HenjiAI-PS", ""},
+		{"Contents/PkgInfo", ""},
+		{"Contents/Resources/AppIcon.icns", ""},
+		{"Contents/Resources/zh-Hans.lproj/InfoPlist.strings", "痕迹 AI"},
+		{"Contents/Resources/zh-Hant.lproj/InfoPlist.strings", "痕跡 AI"},
+		{"Contents/Resources/en.lproj/InfoPlist.strings", "Henji AI"},
 	} {
-		if !fileExists(filepath.Join(outApp, rel)) {
-			t.Errorf("expected bundle file missing: %s", rel)
+		p := filepath.Join(outApp, tc.rel)
+		if !fileExists(p) {
+			t.Errorf("expected bundle file missing: %s", tc.rel)
+			continue
+		}
+		if tc.want != "" {
+			raw, err := os.ReadFile(p)
+			if err != nil || !strings.Contains(string(raw), tc.want) {
+				t.Errorf("%s missing %q (err=%v, got=%q)", tc.rel, tc.want, err, string(raw))
+			}
 		}
 	}
 }

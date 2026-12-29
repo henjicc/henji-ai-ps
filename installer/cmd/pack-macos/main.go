@@ -40,10 +40,12 @@ type mygoConfig struct {
 	Copyright  string `json:"copyright"`
 	Publisher  string `json:"publisher"`
 	MacOS      struct {
-		DisplayName          string `json:"displayName"`
-		BundleName           string `json:"bundleName"`
-		ExecutableName       string `json:"executableName"`
-		MinimumSystemVersion string `json:"minimumSystemVersion"`
+		DisplayName            string `json:"displayName"`
+		EnglishDisplayName     string `json:"englishDisplayName"`
+		TraditionalDisplayName string `json:"traditionalDisplayName"`
+		BundleName             string `json:"bundleName"`
+		ExecutableName         string `json:"executableName"`
+		MinimumSystemVersion   string `json:"minimumSystemVersion"`
 	} `json:"macos"`
 }
 
@@ -71,7 +73,7 @@ func main() {
 	versionOverride := flag.String("version", "", "optional version override (defaults to mygo.json version)")
 	outApp := flag.String("out-app", "", "optional output path for HenjiAI-PS.app")
 	outDMG := flag.String("out-dmg", "", "optional output path for compressed .dmg")
-	volName := flag.String("volname", appinstall.AppDisplayName, "DMG volume title")
+	volName := flag.String("volname", "", "DMG volume title (defaults to macOS displayName)")
 	dmgSettings := flag.String("dmg-settings", "", "optional path to dmgbuild settings.py (auto-detected if omitted)")
 	dmgBackground := flag.String("dmg-bg", "", "optional path to DMG background PNG (auto-detected if omitted)")
 	dmgbuildBin := flag.String("dmgbuild", "", "optional path to dmgbuild executable (auto-detected if omitted)")
@@ -144,12 +146,16 @@ func main() {
 			fmt.Fprintln(os.Stderr, "pack-macos: creating .dmg requires macOS")
 			os.Exit(1)
 		}
+		resolvedVolName := strings.TrimSpace(*volName)
+		if resolvedVolName == "" {
+			resolvedVolName = cfg.MacOS.DisplayName
+		}
 		var err error
 		usedDmgbuild, err = buildDMG(dmgOptions{
 			appPath:         targetApp,
 			bundleName:      cfg.MacOS.BundleName,
 			outDMG:          *outDMG,
-			volName:         *volName,
+			volName:         resolvedVolName,
 			signIdentity:    identity,
 			skipSign:        *skipSign,
 			dmgSettingsPath: strings.TrimSpace(*dmgSettings),
@@ -210,7 +216,13 @@ func loadConfig(path, versionOverride string) (mygoConfig, error) {
 		cfg.Name = appinstall.AppDisplayName
 	}
 	if strings.TrimSpace(cfg.MacOS.DisplayName) == "" {
-		cfg.MacOS.DisplayName = appinstall.AppDisplayName
+		cfg.MacOS.DisplayName = "痕迹 AI"
+	}
+	if strings.TrimSpace(cfg.MacOS.EnglishDisplayName) == "" {
+		cfg.MacOS.EnglishDisplayName = "Henji AI"
+	}
+	if strings.TrimSpace(cfg.MacOS.TraditionalDisplayName) == "" {
+		cfg.MacOS.TraditionalDisplayName = "痕跡 AI"
 	}
 	if strings.TrimSpace(cfg.MacOS.BundleName) == "" {
 		cfg.MacOS.BundleName = appinstall.AppBundleName
@@ -276,18 +288,26 @@ func buildICNS() ([]byte, error) {
 }
 
 func buildInfoPlist(cfg mygoConfig) []byte {
+	// Apple LaunchServices only uses .lproj/InfoPlist.strings localized display names in Finder,
+	// Dock, Launchpad, and DMG windows when LSHasLocalizedDisplayName is true AND the base
+	// CFBundleDisplayName matches the on-disk bundle stem (without ".app").
+	bundleStem := strings.TrimSuffix(strings.TrimSpace(cfg.MacOS.BundleName), ".app")
+	if bundleStem == "" {
+		bundleStem = cfg.MacOS.ExecutableName
+	}
 	dict := map[string]any{
-		"CFBundleDevelopmentRegion":            "zh-Hans",
-		"CFBundleDisplayName":                  cfg.MacOS.DisplayName,
+		"CFBundleDevelopmentRegion":            "en",
+		"CFBundleDisplayName":                  bundleStem,
 		"CFBundleExecutable":                   cfg.MacOS.ExecutableName,
 		"CFBundleIconFile":                     bundleIconFile,
 		"CFBundleIdentifier":                   cfg.Identifier,
 		"CFBundleInfoDictionaryVersion":        "6.0",
-		"CFBundleLocalizations":                []any{"zh-Hans", "en"},
-		"CFBundleName":                         cfg.MacOS.DisplayName,
+		"CFBundleLocalizations":                []any{"zh-Hans", "zh-Hant", "en"},
+		"CFBundleName":                         bundleStem,
 		"CFBundlePackageType":                  "APPL",
 		"CFBundleShortVersionString":           cfg.Version,
 		"CFBundleVersion":                      cfg.Version,
+		"LSHasLocalizedDisplayName":            true,
 		"LSMinimumSystemVersion":               cfg.MacOS.MinimumSystemVersion,
 		"NSHighResolutionCapable":              true,
 		"NSPrincipalClass":                     "NSApplication",
@@ -300,10 +320,8 @@ func buildInfoPlist(cfg mygoConfig) []byte {
 }
 
 func buildInfoPlistStrings(displayName string) []byte {
-	return marshalXMLPlist(map[string]any{
-		"CFBundleDisplayName": displayName,
-		"CFBundleName":        displayName,
-	})
+	esc := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(displayName)
+	return []byte(fmt.Sprintf("\"CFBundleDisplayName\" = \"%s\";\n\"CFBundleName\" = \"%s\";\n", esc, esc))
 }
 
 func marshalXMLPlist(root map[string]any) []byte {
@@ -362,8 +380,15 @@ func assembleAppBundle(cfg mygoConfig, binaryPath, outApp string, icns []byte) e
 	contents := filepath.Join(outApp, "Contents")
 	macosDir := filepath.Join(contents, "MacOS")
 	resDir := filepath.Join(contents, "Resources")
-	zhDir := filepath.Join(resDir, "zh-Hans.lproj")
-	for _, dir := range []string{macosDir, resDir, zhDir} {
+	localizations := []struct {
+		dir  string
+		name string
+	}{
+		{"zh-Hans.lproj", cfg.MacOS.DisplayName},
+		{"zh-Hant.lproj", cfg.MacOS.TraditionalDisplayName},
+		{"en.lproj", cfg.MacOS.EnglishDisplayName},
+	}
+	for _, dir := range []string{macosDir, resDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
@@ -377,8 +402,17 @@ func assembleAppBundle(cfg mygoConfig, binaryPath, outApp string, icns []byte) e
 			return fmt.Errorf("write icns: %w", err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(zhDir, "InfoPlist.strings"), buildInfoPlistStrings(cfg.MacOS.DisplayName), 0o644); err != nil {
-		return fmt.Errorf("write zh-Hans InfoPlist.strings: %w", err)
+	for _, loc := range localizations {
+		if strings.TrimSpace(loc.name) == "" {
+			continue
+		}
+		locDir := filepath.Join(resDir, loc.dir)
+		if err := os.MkdirAll(locDir, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(locDir, "InfoPlist.strings"), buildInfoPlistStrings(loc.name), 0o644); err != nil {
+			return fmt.Errorf("write %s InfoPlist.strings: %w", loc.dir, err)
+		}
 	}
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), buildInfoPlist(cfg), 0o644); err != nil {
 		return fmt.Errorf("write Info.plist: %w", err)
