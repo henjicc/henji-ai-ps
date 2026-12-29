@@ -19,7 +19,6 @@ import {
   fetchLatestComfyRelease,
   fetchLatestPluginRelease,
   fetchStarCount,
-  formatBytes,
   type LatestComfyReleaseInfo,
   type LatestPluginReleaseInfo,
 } from "./lib/releases";
@@ -154,8 +153,6 @@ export function App() {
   const pluginPubDate = formatShortDate(pluginLatest?.pubDate);
   const pluginLinks = pluginLatest?.links ?? FALLBACK_PLUGIN_LINKS;
   const comfyZipLinks = comfyLatest?.zip ?? FALLBACK_COMFY_LINK;
-  const winSize = formatBytes(pluginLinks.windowsX64.sizeBytes);
-  const macSize = formatBytes(pluginLinks.macosArm64.sizeBytes);
 
   const downloads = [
     <a
@@ -167,7 +164,6 @@ export function App() {
     >
       <WindowsIcon size={17} />
       <span><i>{t("下载 ", "Download for ")}</i>Windows<i>{t(" 版", "")}</i></span>
-      {winSize && <small>{winSize}</small>}
     </a>,
     <a
       key="mac"
@@ -178,7 +174,6 @@ export function App() {
     >
       <AppleIcon size={17} />
       <span><i>{t("下载 ", "Download for ")}</i>macOS<i>{t(" 版", "")}</i></span>
-      {macSize && <small>{macSize}</small>}
     </a>,
   ];
   if (visitorOs === "mac") downloads.reverse();
@@ -206,10 +201,9 @@ export function App() {
         <a className="bar-link" href="#installer">{t("安装", "Install")}</a>
         <a className={mounted && !heroGetShown && !endShown ? "bar-get is-on" : "bar-get"} href="#download">{t("下载", "Download")}</a>
         <a className="bar-link bar-end" href={REPO_LINKS.authorHome} target="_blank" rel="noreferrer">{t("痕继痕迹", "henjicc.com")}</a>
-        <a className="star" href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer">
+        <a className="bar-gh" href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer">
           <GitHubIcon size={16} />
           <span>GitHub</span>
-          <em><StarIcon size={13} />{stars === null ? "Star" : stars.toLocaleString("en-US")}</em>
         </a>
         <button type="button" onClick={toggleLocale} aria-label={t("Switch to English", "切换到中文")}>
           {locale === "zh" ? "EN" : "中文"}
@@ -233,7 +227,31 @@ export function App() {
             </p>
             <ModelMarquee label={t("可用模型", "Available models")} />
           </div>
-          <div className="row hero-get" ref={heroGetRef}>{downloads}</div>
+          <div className="row hero-get" ref={heroGetRef}>
+            {downloads}
+            <div className="hero-social">
+              <a className="hero-link" href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer">
+                <span className="hero-link-icon"><GitHubIcon size={25} /></span>
+                <span className="hero-link-copy">
+                  <b>
+                    <span>GitHub</span>
+                    <em className="is-star">
+                      <StarIcon size={15} />
+                      {stars === null ? "Star" : stars.toLocaleString("en-US")}
+                    </em>
+                  </b>
+                  <small>{t("去 GitHub 点个 Star 支持一下", "Star on GitHub to support us")}</small>
+                </span>
+              </a>
+              <a className="hero-link" href={REPO_LINKS.bilibili} target="_blank" rel="noreferrer">
+                <span className="hero-link-icon is-bili"><BilibiliIcon size={24} /></span>
+                <span className="hero-link-copy">
+                  <b><span>{t("哔哩哔哩", "Bilibili")}</span></b>
+                  <small>{t("求关注！求关注！", "Follow on Bilibili!")}</small>
+                </span>
+              </a>
+            </div>
+          </div>
           <HeroStage locale={locale} turn={turn} onTool={showTool} />
         </header>
 

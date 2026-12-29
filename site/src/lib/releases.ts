@@ -4,7 +4,6 @@ export interface AssetLinks {
   githubUrl: string;
   filename?: string | null;
   sha256?: string | null;
-  sizeBytes?: number | null;
 }
 
 export interface PluginDownloadLinks {
@@ -117,12 +116,6 @@ function safeSha256(value: unknown): string | null {
   return SHA256_RE.test(trimmed) ? trimmed : null;
 }
 
-function safePositiveBytes(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? Math.round(value)
-    : null;
-}
-
 function parseAssetLinks(
   raw: unknown,
   fallback: AssetLinks,
@@ -136,7 +129,6 @@ function parseAssetLinks(
     githubUrl?: unknown;
     filename?: unknown;
     sha256?: unknown;
-    sizeBytes?: unknown;
   };
   const cnbUrl = safePrefix(rec.cnbUrl, [cnbPrefix]);
   const githubUrl = safePrefix(rec.githubUrl, ghPrefixes) ?? fallback.githubUrl;
@@ -148,7 +140,6 @@ function parseAssetLinks(
     githubUrl,
     filename: typeof rec.filename === "string" && rec.filename.trim() ? rec.filename.trim() : fallback.filename ?? null,
     sha256: safeSha256(rec.sha256),
-    sizeBytes: safePositiveBytes(rec.sizeBytes),
   };
 }
 
@@ -161,7 +152,6 @@ function parseManifestAsset(
   if (!raw || typeof raw !== "object") return fallback;
   const rec = raw as {
     filename?: unknown;
-    sizeBytes?: unknown;
     sha256?: unknown;
     urls?: unknown;
   };
@@ -179,7 +169,6 @@ function parseManifestAsset(
     githubUrl: resolvedGithub,
     filename: typeof rec.filename === "string" && rec.filename.trim() ? rec.filename.trim() : fallback.filename ?? null,
     sha256: safeSha256(rec.sha256),
-    sizeBytes: safePositiveBytes(rec.sizeBytes),
   };
 }
 
@@ -442,12 +431,4 @@ export async function fetchStarCount(signal?: AbortSignal): Promise<number | nul
   } catch {
     return null;
   }
-}
-
-export function formatBytes(bytes: number | null | undefined): string | null {
-  if (!bytes || bytes <= 0) return null;
-  if (bytes >= 1024 * 1024) {
-    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  }
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
