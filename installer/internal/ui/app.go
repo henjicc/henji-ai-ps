@@ -1058,19 +1058,25 @@ func (a *App) renderTopBar(c *mui.Context) {
 	mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
 		// macOS traffic lights sit in Left, Windows caption buttons in Right.
 		b := bar.Get()
+		padLeft := max(b.Left+8, 18)
+		if runtime.GOOS == "darwin" {
+			padLeft = max(b.Left+12, 20)
+		}
 		return s.Of(
 			s.Width(s.Fill), s.Height(max(b.Height, TopBarHeight)),
-			s.Padding(0, b.Right+10, 0, max(b.Left+8, 18)),
+			s.Padding(0, b.Right+10, 0, padLeft),
 			s.Align(s.Center), s.Gap(4),
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(ColDivider),
 		)
 	})).Children(func() {
-		mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Padding(0, 14, 0, 0), s.NoShrink(true)).Children(func() {
-			if svgBrandMark != nil {
-				mui.Icon(svgBrandMark).Style(s.Width(15), s.Height(17), s.TextColor(ColBrand))
-			}
-			mui.Text("痕迹 AI").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
-		})
+		if runtime.GOOS != "darwin" {
+			mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Padding(0, 14, 0, 0), s.NoShrink(true)).Children(func() {
+				if svgBrandMark != nil {
+					mui.Icon(svgBrandMark).Style(s.Width(15), s.Height(17), s.TextColor(ColBrand))
+				}
+				mui.Text("痕迹 AI").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
+			})
+		}
 		for _, tab := range [][2]string{{"home", "开始"}, {"ps", "Photoshop"}, {"comfy", "ComfyUI"}, {"models", "工作流与模型"}} {
 			mui.ButtonBase().Label(tab[1]).
 				Style(s.Dynamic(func() s.Attr {

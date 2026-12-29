@@ -191,7 +191,7 @@ func (a *SetupApp) View() {
 				s.Gap(10),
 			)
 		})).Children(func() {
-			if svgBrandTile != nil {
+			if runtime.GOOS != "darwin" && svgBrandTile != nil {
 				mui.Image(svgBrandTile).Style(s.Width(24), s.Height(24))
 			}
 			mui.Text(a.headingText()).Style(StTitle, s.NoWrap(true))
@@ -437,7 +437,7 @@ func (u *UninstallApp) View() {
 				s.Gap(10),
 			)
 		})).Children(func() {
-			if svgBrandTile != nil {
+			if runtime.GOOS != "darwin" && svgBrandTile != nil {
 				mui.Image(svgBrandTile).Style(s.Width(22), s.Height(22))
 			}
 			mui.Text(UninstallWindowTitle).Style(StTitle, s.NoWrap(true))

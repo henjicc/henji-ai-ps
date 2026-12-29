@@ -136,3 +136,14 @@ func TestOtoolDependencyValidationAndArchMapping(t *testing.T) {
 		t.Fatal("expected non-system Homebrew dylib to fail validation")
 	}
 }
+
+func TestResolveExistingFileFindsDmgSettingsAndBackground(t *testing.T) {
+	settings := resolveExistingFile("", "../../scripts/dmg-settings.py", "../../../scripts/dmg-settings.py")
+	if settings == "" {
+		t.Fatal("expected scripts/dmg-settings.py to resolve from cmd/pack-macos")
+	}
+	bg := resolveExistingFile("", "../../../public/icons/dmg-background.png")
+	if bg == "" {
+		t.Fatal("expected public/icons/dmg-background.png to resolve from cmd/pack-macos")
+	}
+}

@@ -16,6 +16,7 @@ export const LATEST_TAG = "latest";
 export const STABLE_ALIAS_FILENAMES = Object.freeze({
   "windows-x86_64": "HenjiAI-PS-windows-x64-installer.exe",
   "windows-universal": "HenjiAI-PS-windows-installer.exe",
+  "darwin-aarch64": "HenjiAI-PS-macos-arm64.dmg",
 });
 
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -283,16 +284,20 @@ export function buildSiteLatestScript(
   };
 
   const x64Link = pickLink("windows-x86_64");
+  const links = {
+    windowsX64: x64Link,
+    windowsUniversal: stable.assets?.["windows-universal"]
+      ? pickLink("windows-universal")
+      : x64Link,
+  };
+  if (stable.assets?.["darwin-aarch64"]) {
+    links.macosArm64 = pickLink("darwin-aarch64");
+  }
   const payload = {
     version,
     pubDate: stable.pubDate || null,
     releaseUrl: stable.releaseUrl || null,
-    links: {
-      windowsX64: x64Link,
-      windowsUniversal: stable.assets?.["windows-universal"]
-        ? pickLink("windows-universal")
-        : x64Link,
-    },
+    links,
   };
   const json = JSON.stringify(payload).replace(/</g, "\\u003c");
   return `window.__henjiAiPsLatestRelease&&window.__henjiAiPsLatestRelease(${json});\n`;

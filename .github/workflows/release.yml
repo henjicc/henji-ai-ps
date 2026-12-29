@@ -138,13 +138,101 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  build-macos:
+    if: ${{ inputs.publish_from_run_id == '' }}
+    needs: [verify-version]
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: "1.27.3"
+          cache-dependency-path: installer/go.sum
+
+      - name: Install pnpm dependencies and dmgbuild
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile
+          python3 -m venv "$RUNNER_TEMP/dmgbuild-venv"
+          "$RUNNER_TEMP/dmgbuild-venv/bin/pip" install dmgbuild==1.6.5 ds-store==1.3.1 mac-alias==2.2.2
+          echo "DMGBUILD_BIN=$RUNNER_TEMP/dmgbuild-venv/bin/dmgbuild" >> "$GITHUB_ENV"
+
+      - name: Build headless Companion host bundle
+        run: MODE=package pnpm companion:build
+
+      - name: Build QuickJS-NG universal macOS dylib
+        run: pnpm qjs:build
+
+      - name: Download verified HenjiBridge and build macOS arm64 DMG
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          mkdir -p release-assets installer/payload installer/build
+
+          eval "$(node -e '
+            const m = require("./installer/internal/psbridge/bridge_manifest.json");
+            const a = m.assets && m.assets["darwin-universal"];
+            if (!m.repository || !m.version || !a || !a.filename || !a.sha256) {
+              throw new Error("installer/internal/psbridge/bridge_manifest.json 缺少 darwin-universal 必填字段");
+            }
+            console.log(`bridge_repo=${JSON.stringify(m.repository.replace(/\/+$/, ""))}`);
+            console.log(`bridge_version=${JSON.stringify(m.version)}`);
+            console.log(`bridge_file=${JSON.stringify(a.filename)}`);
+            console.log(`bridge_sha256=${JSON.stringify(a.sha256)}`);
+          ')"
+
+          bridge_url="${bridge_repo}/releases/download/v${bridge_version}/${bridge_file}"
+          echo "Downloading ${bridge_url}..."
+          curl -fsSL --retry 3 --max-time 60 -o "installer/payload/${bridge_file}" "$bridge_url"
+          printf '%s  %s\n' "$bridge_sha256" "installer/payload/${bridge_file}" | shasum -a 256 -c -
+
+          cd installer
+          test -f cmd/companion/payload/host-bundle.js.gz
+          test -f cmd/companion/payload/libhenji_qjs.dylib.gz
+
+          ldflags="-s -w -X github.com/henjicc/henji-ai-ps/installer/internal/ui.AppVersion=${version}"
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags "mygo_nowebview,embed_companion_ui" -ldflags="-s -w" -o payload/henji-companion ./cmd/companion
+          codesign --force --sign - payload/henji-companion
+
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags "mygo_nowebview,embed_companion,embed_bridge" -ldflags="$ldflags" -o build/HenjiAI-PS .
+          rm -f payload/henji-companion "payload/${bridge_file}"
+
+          # 纯代码 dmgbuild 生成 .DS_Store + Retina 背景图 + Applications 拖拽布局，无需 Finder AppleScript。
+          go run ./cmd/pack-macos \
+            -arch arm64 \
+            -version "${version}" \
+            -binary build/HenjiAI-PS \
+            -dmg-settings ../scripts/dmg-settings.py \
+            -dmg-bg ../public/icons/dmg-background.png \
+            -out-dmg "../release-assets/HenjiAI-PS_${version}_macos-arm64.dmg" \
+            -require-dmgbuild \
+            -verify
+
+          ls -lh ../release-assets
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: henji-ai-ps-release-assets-macos
+          path: release-assets/*
+          if-no-files-found: error
+
   publish:
     if: >-
       !cancelled() && (
-        (github.event_name == 'push' && needs.verify-version.result == 'success' && needs.check.result == 'success' && needs.build.result == 'success') ||
+        (github.event_name == 'push' && needs.verify-version.result == 'success' && needs.check.result == 'success' && needs.build.result == 'success' && needs.build-macos.result == 'success') ||
         (github.event_name == 'workflow_dispatch' && inputs.publish_from_run_id != '' && needs.verify-version.result == 'success')
       )
-    needs: [verify-version, check, build]
+    needs: [verify-version, check, build, build-macos]
     permissions:
       contents: write
       actions: read
@@ -183,6 +271,13 @@ jobs:
           run-id: ${{ inputs.publish_from_run_id || github.run_id }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: henji-ai-ps-release-assets-macos
+          path: release-assets
+          run-id: ${{ inputs.publish_from_run_id || github.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Prepare release notes
         env:
           CNB_TOKEN: ${{ secrets.CNB_TOKEN }}
@@ -196,7 +291,7 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           assets=(release-assets/HenjiAI-PS_*)
-          test "${#assets[@]}" -eq 1
+          test "${#assets[@]}" -eq 2
           (cd release-assets && sha256sum HenjiAI-PS_* > SHA256SUMS.txt)
           upload_assets=("${assets[@]}" release-assets/SHA256SUMS.txt)
 
@@ -210,6 +305,7 @@ jobs:
             console.log(`should_mark_latest=${shouldAdvanceStableLatest(version, currentStable) ? "true" : "false"}`);
             console.log(`x64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["windows-x86_64"])}`);
             console.log(`universal_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["windows-universal"])}`);
+            console.log(`macos_arm64_alias=${JSON.stringify(STABLE_ALIAS_FILENAMES["darwin-aarch64"])}`);
           ')"
 
           if [[ "$is_prerelease" == "true" ]]; then
@@ -220,8 +316,9 @@ jobs:
             mkdir -p "$alias_dir"
             cp "release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" "$alias_dir/$x64_alias"
             cp "release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" "$alias_dir/$universal_alias"
-            (cd "$alias_dir" && sha256sum "$x64_alias" "$universal_alias") >> release-assets/SHA256SUMS.txt
-            upload_assets+=("$alias_dir/$x64_alias" "$alias_dir/$universal_alias")
+            cp "release-assets/HenjiAI-PS_${version}_macos-arm64.dmg" "$alias_dir/$macos_arm64_alias"
+            (cd "$alias_dir" && sha256sum "$x64_alias" "$universal_alias" "$macos_arm64_alias") >> release-assets/SHA256SUMS.txt
+            upload_assets+=("$alias_dir/$x64_alias" "$alias_dir/$universal_alias" "$alias_dir/$macos_arm64_alias")
             if [[ "$should_mark_latest" == "true" ]]; then
               release_flags=(--latest)
             else

@@ -72,6 +72,10 @@ func main() {
 	outApp := flag.String("out-app", "", "optional output path for HenjiAI-PS.app")
 	outDMG := flag.String("out-dmg", "", "optional output path for compressed .dmg")
 	volName := flag.String("volname", appinstall.AppDisplayName, "DMG volume title")
+	dmgSettings := flag.String("dmg-settings", "", "optional path to dmgbuild settings.py (auto-detected if omitted)")
+	dmgBackground := flag.String("dmg-bg", "", "optional path to DMG background PNG (auto-detected if omitted)")
+	dmgbuildBin := flag.String("dmgbuild", "", "optional path to dmgbuild executable (auto-detected if omitted)")
+	requireDmgbuild := flag.Bool("require-dmgbuild", false, "fail instead of falling back to plain hdiutil if dmgbuild is unavailable")
 	signIdentity := flag.String("sign-identity", "-", "codesign identity ('-' for ad-hoc signing)")
 	notaryProfile := flag.String("notary-profile", "", "optional xcrun notarytool keychain profile for Apple notarization")
 	notaryKeychain := flag.String("notary-keychain", "", "optional keychain path for xcrun notarytool")
@@ -134,12 +138,26 @@ func main() {
 		}
 	}
 
+	usedDmgbuild := false
 	if strings.TrimSpace(*outDMG) != "" {
 		if runtime.GOOS != "darwin" {
 			fmt.Fprintln(os.Stderr, "pack-macos: creating .dmg requires macOS")
 			os.Exit(1)
 		}
-		if err := buildDMG(targetApp, cfg.MacOS.BundleName, *outDMG, *volName, identity, *skipSign); err != nil {
+		var err error
+		usedDmgbuild, err = buildDMG(dmgOptions{
+			appPath:         targetApp,
+			bundleName:      cfg.MacOS.BundleName,
+			outDMG:          *outDMG,
+			volName:         *volName,
+			signIdentity:    identity,
+			skipSign:        *skipSign,
+			dmgSettingsPath: strings.TrimSpace(*dmgSettings),
+			dmgBGPath:       strings.TrimSpace(*dmgBackground),
+			dmgbuildBin:     strings.TrimSpace(*dmgbuildBin),
+			requireDmgbuild: *requireDmgbuild,
+		})
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "pack-macos: build dmg failed: %v\n", err)
 			os.Exit(1)
 		}
@@ -157,7 +175,7 @@ func main() {
 			os.Exit(1)
 		}
 		if strings.TrimSpace(*outDMG) != "" {
-			if err := verifyDMG(*outDMG, cfg, *arch); err != nil {
+			if err := verifyDMG(*outDMG, cfg, *arch, usedDmgbuild); err != nil {
 				fmt.Fprintf(os.Stderr, "pack-macos: verify dmg failed: %v\n", err)
 				os.Exit(1)
 			}
@@ -438,14 +456,143 @@ func stapleRetrying(target string) error {
 	return lastErr
 }
 
-func buildDMG(appPath, bundleName, outDMG, volName, signIdentity string, skipSign bool) error {
-	absOut, err := filepath.Abs(outDMG)
+type dmgOptions struct {
+	appPath         string
+	bundleName      string
+	outDMG          string
+	volName         string
+	signIdentity    string
+	skipSign        bool
+	dmgSettingsPath string
+	dmgBGPath       string
+	dmgbuildBin     string
+	requireDmgbuild bool
+}
+
+func resolveExistingFile(explicit string, candidates ...string) string {
+	if explicit != "" {
+		if abs, err := filepath.Abs(explicit); err == nil && fileExists(abs) {
+			return abs
+		}
+		return ""
+	}
+	for _, cand := range candidates {
+		if abs, err := filepath.Abs(cand); err == nil && fileExists(abs) {
+			return abs
+		}
+	}
+	return ""
+}
+
+func resolveDmgbuildBin(explicit string) string {
+	check := func(bin string) string {
+		if bin == "" {
+			return ""
+		}
+		if exec.Command(bin, "--help").Run() == nil {
+			return bin
+		}
+		return ""
+	}
+	if explicit != "" {
+		return check(explicit)
+	}
+	if envBin := strings.TrimSpace(os.Getenv("DMGBUILD_BIN")); envBin != "" {
+		if found := check(envBin); found != "" {
+			return found
+		}
+	}
+	for _, cand := range []string{
+		"../.local/tmp/dmgbuild-venv/bin/dmgbuild",
+		".local/tmp/dmgbuild-venv/bin/dmgbuild",
+		"dmgbuild",
+	} {
+		if strings.Contains(cand, "/") {
+			if abs, err := filepath.Abs(cand); err == nil {
+				if found := check(abs); found != "" {
+					return found
+				}
+			}
+		} else if p, err := exec.LookPath(cand); err == nil {
+			if found := check(p); found != "" {
+				return found
+			}
+		}
+	}
+	return ""
+}
+
+func buildDMG(opts dmgOptions) (bool, error) {
+	absOut, err := filepath.Abs(opts.outDMG)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := os.MkdirAll(filepath.Dir(absOut), 0o755); err != nil {
-		return err
+		return false, err
 	}
+	absApp, err := filepath.Abs(opts.appPath)
+	if err != nil {
+		return false, err
+	}
+
+	settingsPath := resolveExistingFile(opts.dmgSettingsPath, "../scripts/dmg-settings.py", "scripts/dmg-settings.py")
+	bgPath := resolveExistingFile(opts.dmgBGPath, "../public/icons/dmg-background.png", "public/icons/dmg-background.png")
+	dmgbuild := resolveDmgbuildBin(opts.dmgbuildBin)
+
+	if opts.requireDmgbuild {
+		if dmgbuild == "" {
+			return false, errors.New("dmgbuild not found (install: python3 -m venv .local/tmp/dmgbuild-venv && .local/tmp/dmgbuild-venv/bin/pip install dmgbuild==1.6.5 ds-store==1.3.1 mac-alias==2.2.2)")
+		}
+		if settingsPath == "" {
+			return false, errors.New("dmg-settings.py not found")
+		}
+		if bgPath == "" {
+			return false, errors.New("dmg-background.png not found")
+		}
+	}
+
+	usedDmgbuild := false
+	if dmgbuild != "" && settingsPath != "" {
+		if err := buildDMGWithDmgbuild(dmgbuild, settingsPath, bgPath, absApp, opts.volName, absOut); err != nil {
+			return false, err
+		}
+		usedDmgbuild = true
+	} else {
+		if err := buildDMGPlain(absApp, opts.bundleName, absOut, opts.volName); err != nil {
+			return false, err
+		}
+	}
+
+	if !opts.skipSign && opts.signIdentity != "" && opts.signIdentity != "-" {
+		if err := runCommand("/usr/bin/codesign", "--force", "--timestamp", "--sign", opts.signIdentity, absOut); err != nil {
+			return usedDmgbuild, fmt.Errorf("codesign dmg: %w", err)
+		}
+	}
+	return usedDmgbuild, nil
+}
+
+func buildDMGWithDmgbuild(dmgbuildBin, settingsPath, bgPath, appPath, volName, absOut string) error {
+	_ = os.Remove(absOut)
+	args := []string{
+		"--detach-retries", "10",
+		"-s", settingsPath,
+		"-D", "app_path=" + appPath,
+	}
+	if bgPath != "" {
+		args = append(args, "-D", "background="+bgPath)
+	}
+	iconSrc := filepath.Join(appPath, "Contents", "Resources", bundleIconFile)
+	if fileExists(iconSrc) {
+		args = append(args, "-D", "volume_icon="+iconSrc)
+	}
+	args = append(args, volName, absOut)
+	if err := runCommand(dmgbuildBin, args...); err != nil {
+		return fmt.Errorf("dmgbuild failed: %w", err)
+	}
+	return nil
+}
+
+func buildDMGPlain(appPath, bundleName, absOut, volName string) error {
 	workDir, err := os.MkdirTemp(filepath.Dir(absOut), ".pack-dmg-*")
 	if err != nil {
 		return err
@@ -511,16 +658,7 @@ func buildDMG(appPath, bundleName, outDMG, volName, signIdentity string, skipSig
 	attached = false
 
 	_ = os.Remove(absOut)
-	if err := convertDMG(rwDMG, absOut); err != nil {
-		return err
-	}
-
-	if !skipSign && signIdentity != "" && signIdentity != "-" {
-		if err := runCommand("/usr/bin/codesign", "--force", "--timestamp", "--sign", signIdentity, absOut); err != nil {
-			return fmt.Errorf("codesign dmg: %w", err)
-		}
-	}
-	return nil
+	return convertDMG(rwDMG, absOut)
 }
 
 func createWritableDMG(volName, srcDir, rwDMG string) error {
@@ -553,7 +691,7 @@ func convertDMG(rwDMG, outDMG string) error {
 	return hdiutilRetrying("convert", rwDMG, "-format", "ULMO", "-ov", "-o", outDMG)
 }
 
-func verifyDMG(dmgPath string, cfg mygoConfig, goarch string) error {
+func verifyDMG(dmgPath string, cfg mygoConfig, goarch string, expectStyled bool) error {
 	mntDir, err := os.MkdirTemp("/tmp", "henji-dmg-verify-*")
 	if err != nil {
 		return err
@@ -571,6 +709,21 @@ func verifyDMG(dmgPath string, cfg mygoConfig, goarch string) error {
 	linkTarget, err := os.Readlink(filepath.Join(mntDir, "Applications"))
 	if err != nil || linkTarget != "/Applications" {
 		return fmt.Errorf("dmg Applications symlink invalid (target=%q, err=%v)", linkTarget, err)
+	}
+	if expectStyled {
+		if !fileExists(filepath.Join(mntDir, ".DS_Store")) {
+			return errors.New("dmg missing .DS_Store Finder layout")
+		}
+		hasBG := fileExists(filepath.Join(mntDir, ".background.tiff")) ||
+			fileExists(filepath.Join(mntDir, ".background.png"))
+		if !hasBG {
+			if fi, err := os.Stat(filepath.Join(mntDir, ".background")); err == nil && fi.IsDir() {
+				hasBG = true
+			}
+		}
+		if !hasBG {
+			return errors.New("dmg missing Finder background image (.background.tiff / .background)")
+		}
 	}
 
 	appPath := filepath.Join(mntDir, cfg.MacOS.BundleName)

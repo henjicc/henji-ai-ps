@@ -54,6 +54,10 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
       label: "**Windows 离线安装包（64 位 x64 · 悬浮窗版，含 ComfyUI 模型管家）**",
       filename: `HenjiAI-PS_${version}_windows-x64-installer.exe`,
     },
+    {
+      label: "**macOS 安装映像（Apple Silicon M 系列 · 拖入 Applications 安装）**",
+      filename: `HenjiAI-PS_${version}_macos-arm64.dmg`,
+    },
   ];
 
   const rows = items.map(({ label, filename }) => {
@@ -78,7 +82,7 @@ export function buildReleaseDownloadsSection(version, { includeCnb = true } = {}
     ...header,
     ...rows,
     "",
-    "> 提示：支持 Windows 10/11（64 位 x64）与 Adobe Photoshop 2021 (22.0) 及以上版本，无需 UXP 与 Creative Cloud 登录；安装包提供 `SHA256SUMS.txt` 完整性校验，支持一键部署 Photoshop 与 ComfyUI 并原地自动更新。",
+    "> 提示：支持 Windows 10/11（64 位 x64）、macOS 13+（Apple Silicon）与 Adobe Photoshop 2021 (22.0) 及以上版本，无需 UXP 与 Creative Cloud 登录；安装包提供 `SHA256SUMS.txt` 完整性校验，支持一键部署 Photoshop 与 ComfyUI 并原地自动更新。",
     "> 原生桥接源码仓库（MPL-2.0）：[henjicc/henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge)。",
   ].join("\n");
 }
