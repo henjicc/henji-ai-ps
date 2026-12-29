@@ -65,9 +65,9 @@ func TestAssembleAppBundleAndPlist(t *testing.T) {
 		Version:    "0.1.6",
 		Copyright:  "© 2026 痕继痕迹 (henjicc)",
 	}
-	cfg.MacOS.DisplayName = "痕迹 AI"
-	cfg.MacOS.EnglishDisplayName = "Henji AI"
-	cfg.MacOS.TraditionalDisplayName = "痕跡 AI"
+	cfg.MacOS.DisplayName = "痕迹 AI - PS 版"
+	cfg.MacOS.EnglishDisplayName = "Henji AI - PS"
+	cfg.MacOS.TraditionalDisplayName = "痕跡 AI - PS 版"
 	cfg.MacOS.BundleName = appinstall.AppBundleName
 	cfg.MacOS.ExecutableName = appinstall.MacExeName
 	cfg.MacOS.MinimumSystemVersion = "13.0"
@@ -107,9 +107,9 @@ func TestAssembleAppBundleAndPlist(t *testing.T) {
 		{"Contents/MacOS/HenjiAI-PS", ""},
 		{"Contents/PkgInfo", ""},
 		{"Contents/Resources/AppIcon.icns", ""},
-		{"Contents/Resources/zh-Hans.lproj/InfoPlist.strings", "痕迹 AI"},
-		{"Contents/Resources/zh-Hant.lproj/InfoPlist.strings", "痕跡 AI"},
-		{"Contents/Resources/en.lproj/InfoPlist.strings", "Henji AI"},
+		{"Contents/Resources/zh-Hans.lproj/InfoPlist.strings", "痕迹 AI - PS 版"},
+		{"Contents/Resources/zh-Hant.lproj/InfoPlist.strings", "痕跡 AI - PS 版"},
+		{"Contents/Resources/en.lproj/InfoPlist.strings", "Henji AI - PS"},
 	} {
 		p := filepath.Join(outApp, tc.rel)
 		if !fileExists(p) {

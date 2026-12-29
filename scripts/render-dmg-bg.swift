@@ -98,7 +98,7 @@ func drawBackground(scale: CGFloat, outputPath: String) throws {
 
     // Top minimal brand subtitle
     drawCenteredText(
-        "痕迹 AI  ·  Photoshop 智能创作插件",
+        "痕迹 AI - PS 版  ·  Photoshop 智能创作插件",
         y: 44,
         fontSize: 12,
         weight: .medium,
@@ -108,7 +108,7 @@ func drawBackground(scale: CGFloat, outputPath: String) throws {
 
     // Bottom drag-to-Applications guidance line
     drawCenteredText(
-        "将「痕迹 AI」拖到右侧 Applications 完成安装",
+        "将「痕迹 AI - PS 版」拖到右侧 Applications 完成安装",
         y: 326,
         fontSize: 13,
         weight: .medium,

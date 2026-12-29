@@ -216,13 +216,13 @@ func loadConfig(path, versionOverride string) (mygoConfig, error) {
 		cfg.Name = appinstall.AppDisplayName
 	}
 	if strings.TrimSpace(cfg.MacOS.DisplayName) == "" {
-		cfg.MacOS.DisplayName = "痕迹 AI"
+		cfg.MacOS.DisplayName = "痕迹 AI - PS 版"
 	}
 	if strings.TrimSpace(cfg.MacOS.EnglishDisplayName) == "" {
-		cfg.MacOS.EnglishDisplayName = "Henji AI"
+		cfg.MacOS.EnglishDisplayName = "Henji AI - PS"
 	}
 	if strings.TrimSpace(cfg.MacOS.TraditionalDisplayName) == "" {
-		cfg.MacOS.TraditionalDisplayName = "痕跡 AI"
+		cfg.MacOS.TraditionalDisplayName = "痕跡 AI - PS 版"
 	}
 	if strings.TrimSpace(cfg.MacOS.BundleName) == "" {
 		cfg.MacOS.BundleName = appinstall.AppBundleName

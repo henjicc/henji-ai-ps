@@ -12,9 +12,9 @@
     "installDirName": "HenjiAI-PS"
   },
   "macos": {
-    "displayName": "痕迹 AI",
-    "englishDisplayName": "Henji AI",
-    "traditionalDisplayName": "痕跡 AI",
+    "displayName": "痕迹 AI - PS 版",
+    "englishDisplayName": "Henji AI - PS",
+    "traditionalDisplayName": "痕跡 AI - PS 版",
     "bundleName": "HenjiAI-PS.app",
     "executableName": "HenjiAI-PS",
     "minimumSystemVersion": "13.0"
