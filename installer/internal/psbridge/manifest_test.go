@@ -53,6 +53,15 @@ func TestVerifyBridgeBytesRejectsTamperedPayload(t *testing.T) {
 	if err := VerifyBridgeBytes("linux", "amd64", []byte("abc")); err == nil {
 		t.Fatal("expected unsupported platform error")
 	}
+
+	tmp := t.TempDir()
+	badFile := filepath.Join(tmp, "HenjiBridge.8li")
+	if err := os.WriteFile(badFile, []byte("stale-bridge"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyBridgeFile("windows", "amd64", badFile); err == nil {
+		t.Fatal("expected VerifyBridgeFile to reject stale/tampered bridge binary")
+	}
 }
 
 func TestVerifyRealBridgeBuildIfConfigured(t *testing.T) {

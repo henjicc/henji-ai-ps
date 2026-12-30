@@ -106,6 +106,29 @@ func VerifyBridgeBytes(goos, goarch string, data []byte) error {
 	return nil
 }
 
+// VerifyBridgeFile verifies a local bridge file (or macOS .plugin bundle directory) against the pinned SHA-256.
+func VerifyBridgeFile(goos, goarch, path string) error {
+	st, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if st.IsDir() {
+		if strings.EqualFold(strings.TrimSpace(goos), "darwin") && strings.HasSuffix(strings.ToLower(path), ".plugin") {
+			zipped, zerr := PackPluginBundleZip(path)
+			if zerr != nil {
+				return zerr
+			}
+			return VerifyBridgeBytes(goos, goarch, zipped)
+		}
+		return fmt.Errorf("桥插件路径不能是目录：%s", path)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	return VerifyBridgeBytes(goos, goarch, data)
+}
+
 // LoadDevBridgeBytes resolves an unembedded bridge binary or macOS .plugin bundle during local development.
 // Lookup order: HENJI_PS_BRIDGE_PATH -> HENJI_PS_BRIDGE_BUILD/<filename> -> <exeDir>/<filename>.
 func LoadDevBridgeBytes(goos, goarch, exePath string) ([]byte, string, error) {

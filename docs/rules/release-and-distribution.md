@@ -37,6 +37,7 @@
 | `pnpm ccx` / package、`pnpm zip` / zip | 发布打包 | terser 压缩，无 sourcemap |
 | `MODE=package pnpm companion:build` | 悬浮窗无头 TS 宿主构建 | 输出 `installer/build/companion-headless/host-bundle.js` 与 `installer/cmd/companion/payload/host-bundle.js.gz`，无 sourcemap |
 | `pnpm qjs:build` | QuickJS-NG 原生动态库构建 | Windows 用 MSVC（`/O2 /GL /LTCG /MT`）输出零 CRT 依赖的 `henji_qjs.dll` + `.gz`；macOS 用 Apple `clang` 输出 Universal（`arm64` + `x86_64`）`libhenji_qjs.dylib` + `.gz` |
+| `pnpm installer:build` | 本地可运行桌面管理器与悬浮窗构建 | 自动按 `bridge_manifest.json` 同步并强校验 `HenjiBridge` SHA-256、编译带 `embed_companion_ui` 的悬浮窗并 gzip 打包、最终以 `mygo_nowebview,embed_companion,embed_bridge` 内嵌构建 `installer/build/HenjiAI-PS(.exe)`；**本地编译可运行管理器严禁手敲不带同步与嵌入标签的裸 `go build`**（可加 `--skip-companion` 加速纯 UI 迭代） |
 | `installer` Release 构建 | Windows x64 + macOS arm64 双端离线安装包 | 分别在 `windows-latest` 与 `macos-15` 构建无头 TS 宿主与 QuickJS-NG 动态库，按 `bridge_manifest.json` 下载并强校验 `HenjiBridge.8li` / `HenjiBridge.plugin.zip`，编译零 WebView2 的悬浮窗与安装器（macOS 经 `pack-macos` + `dmgbuild` 生成含 Retina 背景与拖拽布局的 `.dmg` 并校验） |
 
 - 不手改 `dist`，不把调试产物当作发布包；打包检查按 [`testing.md`](testing.md) 协调共享 `dist` 目录，结束后恢复可调试产物。

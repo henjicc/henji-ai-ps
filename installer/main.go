@@ -19,6 +19,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/appinstall"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
+	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/ui"
@@ -464,10 +465,51 @@ func findLocalBridgeArtifact(selfExe string) string {
 	if runtime.GOOS == "darwin" {
 		names = []string{"HenjiBridge.plugin.zip", "HenjiBridge.plugin", "HenjiBridge.8li"}
 	}
+	var existing []string
+	seen := map[string]bool{}
+	add := func(p string, allowDir bool) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		st, err := os.Stat(p)
+		if err != nil || (st.IsDir() && !allowDir) {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		key := strings.ToLower(filepath.Clean(p))
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		existing = append(existing, p)
+	}
+	if envPath := os.Getenv("HENJI_PS_BRIDGE_PATH"); envPath != "" {
+		add(envPath, runtime.GOOS == "darwin" && strings.HasSuffix(strings.ToLower(envPath), ".plugin"))
+	}
+	if envDir := os.Getenv("HENJI_PS_BRIDGE_BUILD"); envDir != "" {
+		for _, name := range names {
+			add(filepath.Join(envDir, name), runtime.GOOS == "darwin" && strings.HasSuffix(name, ".plugin"))
+		}
+	}
 	for _, name := range names {
-		if p := findLocalCompanionPath(selfExe, name, runtime.GOOS == "darwin" && strings.HasSuffix(name, ".plugin")); p != "" {
+		allowDir := runtime.GOOS == "darwin" && strings.HasSuffix(name, ".plugin")
+		for _, p := range candidateLocalPaths(selfExe, name) {
+			add(p, allowDir)
+		}
+	}
+	// Pass 1: strictly prefer a local artifact that passes pinned bridge_manifest.json SHA-256 verification
+	// so a stale build/HenjiBridge.8li can never shadow a verified payload/HenjiBridge.8li.
+	for _, p := range existing {
+		if psbridge.VerifyBridgeFile(runtime.GOOS, runtime.GOARCH, p) == nil {
 			return p
 		}
+	}
+	// Pass 2: fall back to the first existing candidate so callers still surface the exact hash mismatch error.
+	if len(existing) > 0 {
+		return existing[0]
 	}
 	return ""
 }
@@ -476,20 +518,24 @@ func findLocalCompanionArtifact(selfExe, filename string) string {
 	return findLocalCompanionPath(selfExe, filename, false)
 }
 
-func findLocalCompanionPath(selfExe, filename string, allowDir bool) string {
+func candidateLocalPaths(selfExe, filename string) []string {
 	candidates := []string{
-		filepath.Join("build", filename),
 		filepath.Join("payload", filename),
+		filepath.Join("build", filename),
 	}
 	if strings.TrimSpace(selfExe) != "" {
 		dir := filepath.Dir(selfExe)
 		candidates = append(candidates,
+			filepath.Join(dir, "payload", filename),
 			filepath.Join(dir, filename),
 			filepath.Join(dir, "build", filename),
-			filepath.Join(dir, "payload", filename),
 		)
 	}
-	for _, p := range candidates {
+	return candidates
+}
+
+func findLocalCompanionPath(selfExe, filename string, allowDir bool) string {
+	for _, p := range candidateLocalPaths(selfExe, filename) {
 		st, err := os.Stat(p)
 		if err != nil {
 			continue
