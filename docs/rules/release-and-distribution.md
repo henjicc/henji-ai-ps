@@ -40,7 +40,7 @@
 | `installer` Release 构建 | Windows x64 + macOS arm64 双端离线安装包 | 分别在 `windows-latest` 与 `macos-15` 构建无头 TS 宿主与 QuickJS-NG 动态库，按 `bridge_manifest.json` 下载并强校验 `HenjiBridge.8li` / `HenjiBridge.plugin.zip`，编译零 WebView2 的悬浮窗与安装器（macOS 经 `pack-macos` + `dmgbuild` 生成含 Retina 背景与拖拽布局的 `.dmg` 并校验） |
 
 - 不手改 `dist`，不把调试产物当作发布包；打包检查按 [`testing.md`](testing.md) 协调共享 `dist` 目录，结束后恢复可调试产物。
-- 混淆、UXP Hybrid C++ 均不在实施范围；独立桥接插件（`henji-ps-bridge`）在单独公开 MPL-2.0 仓库本机编译发布，不将 Adobe SDK 引入主仓或公开 CI，发版流水线仅按 `bridge_manifest.json` 下载并强校验 SHA-256 后嵌入安装器；压缩不作为秘密保护机制，密钥仍遵守 [`security.md`](security.md)。
+- 混淆、UXP Hybrid C++ 均不在实施范围；独立桥接插件（`henji-ps-bridge`）在单独公开 MPL-2.0 仓库通过维护者私有 SDK 仓（只读 Deploy Key）或本机 `PS_SDK_DIR` 编译发布，严禁将 Adobe SDK 头文件引入主仓或公开仓库，主仓发版流水线仅按 `bridge_manifest.json` 下载并强校验 SHA-256 后嵌入安装器；压缩不作为秘密保护机制，密钥仍遵守 [`security.md`](security.md)。
 - 产物文件名一律纯 ASCII（主力分发 Windows x64 与 macOS Apple Silicon 双端包：2 项版本资产 + 3 项稳定版固定别名 + `SHA256SUMS.txt`，共 6 个 Release 资产）：
   - 带版本号归档包：`HenjiAI-PS_<ver>_windows-x64-installer.exe`、`HenjiAI-PS_<ver>_macos-arm64.dmg`
   - 稳定版无版本号固定别名包：`HenjiAI-PS-windows-x64-installer.exe`、兼容旧直链别名 `HenjiAI-PS-windows-installer.exe`、`HenjiAI-PS-macos-arm64.dmg`
@@ -61,4 +61,6 @@
 - **供应链与权限最小化**：所有 GitHub Actions `uses:` 一律锁定完整 40 位 Commit SHA 并注释版本号；顶层 `permissions: contents: read`，仅发布 Job 局部提升最小写权限；普通 CI 设 `cancel-in-progress: true`，Release 与官网部署设 `cancel-in-progress: false`。
 - **草稿先行、原子公开**：先带齐全部资产创建草稿（`--draft`），重跑走 `--clobber` 覆盖，全部就位后统一 `--draft=false` 公开；支持 `workflow_dispatch` 试跑构建与同提交 `publish_from_run_id` 复用产物直发。
 - **授权边界**：改动 CI/发布流程与自动更新器属于高风险改动，按 [`testing.md`](testing.md) 只提交、不自动推送，等用户审阅确认后再推送；打远端 `v*` Tag 对外发版、同步镜像或生产部署必须获用户明确授权。
-- **发版闭环核验**：获授权发版时不可在工作流刚触发时宣告完成，必须盯守全部发布 Job 变绿并线上核验 Release 正文未截断、版本包/固定别名包/`SHA256SUMS.txt` 齐全、`Latest`/`Pre-release` 标记正确，以及无代理访问更新清单与官网下载链接可用。
+- **发版与官网上线闭环核验**：
+  - 发版或推送官网改动前，必须先执行 `git fetch` 确认与远端同步，并跑完对应构建与版本校验；**禁止在对应平台 Release 资产尚未实际发布前把官网按钮提前改成可点击下载直链**。
+  - 获授权发版时不可在工作流刚触发时宣告完成，必须盯守全部发布 Job 变绿（任何 Job 失败或卡住须第一时间排查并同步汇报），并线上核验 Release 正文未截断、版本包/固定别名包/`SHA256SUMS.txt` 齐全、`Latest`/`Pre-release` 标记正确，以及无代理逐条探测更新清单与官网**每一个平台下载按钮的实际最终 URL 返回 HTTP 200/302（零 404）**。

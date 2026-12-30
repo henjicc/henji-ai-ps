@@ -2,6 +2,19 @@
 
 本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格与语义化版本（SemVer 2.0），作为 GitHub Release、应用内更新提示与桌面安装器的唯一更新日志事实源。
 
+## [0.3.1] - 2026-12-30
+
+### macOS Apple Silicon 原生版正式发布
+
+- **macOS 13+ Apple Silicon（M 系列）完整原生支持**：推出原生 GPU 悬浮窗与桌面安装映像（`.dmg`，含 Retina 拖拽安装布局、中英文应用名本地化「痕迹 AI - PS 版」及原位 OTA 自动更新），搭配 Universal 原生桥接插件（`henji-ps-bridge` v0.5.2），支持 Photoshop 2021 及以上版本。
+- **macOS 窗口交互与停靠体验打磨**：接入 Photoshop 内部画布工作区边界上报与蓝色吸附预览条，修复标题栏拖拽取消问题；Photoshop 最小化、隐藏或被其他应用遮挡时自动同步隐藏悬浮窗；修复 macOS 中文菜单编码（`MacChineseSimp` + 英文资源回退），并在安装/升级检测到运行中的 Photoshop 时提供一键优雅重启。
+
+### 设置体验、安装包瘦身与稳定性修复
+
+- **设置面板改为即时自动保存**：移除设置页冗余保存按钮，修改后即时生效并在窗口关闭与退出前同步落盘，避免配置丢失；同步修复 ComfyUI 预检单选项自动保存及多 Photoshop 实例重启目标判定问题。
+- **安装包体积显著瘦身**：内嵌悬浮窗改为 gzip 压缩打包（启动或安装时透明解压），大幅减小 Windows 与 macOS 双端安装包体积。
+- **产品官网更新**：上线 Windows x64 与 macOS Apple Silicon 双端直链下载及首屏无边框 GitHub Star / B 站入口，同步完善双语构建文档。
+
 ## [0.3.0] - 2026-12-28
 
 ### 纯原生 GPU 悬浮窗版主力发布与 Photoshop 2021+ 兼容

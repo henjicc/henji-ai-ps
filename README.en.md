@@ -103,7 +103,7 @@ Click a direct link below to download the latest stable installer without leavin
 This suite is built across three open-source repositories:
 
 - **[henji-ai-ps](https://github.com/henjicc/henji-ai-ps)** (`GPL-3.0-only`): Native GPU floating panel, alignment & color-correction engine, desktop installer & model manager, and official website.
-- **[henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge)** (`MPL-2.0`): Native C++ Photoshop bridge plugin (`HenjiBridge.8li`) communicating over a low-latency local named pipe.
+- **[henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge)** (`MPL-2.0`): Native C++ Photoshop bridge plugin (Windows `HenjiBridge.8li` / macOS Universal `HenjiBridge.plugin`) communicating over a low-latency local named pipe / Unix domain socket.
 - **[ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)** (`MIT`): ComfyUI V3 two-way bridge and multimedia node suite (12 nodes), installable via the desktop installer, ComfyUI Manager, or [Comfy Registry](https://registry.comfy.org/zh/publishers/henjicc/nodes/comfyui-henjicc).
 
 ---
@@ -114,7 +114,9 @@ This suite is built across three open-source repositories:
 
 - **Node.js** 22.x and **pnpm** 9.x
 - **Go** 1.27+
-- **MSVC (Build Tools for Visual Studio)**: required on Windows to build the embedded QuickJS-NG native runtime (`henji_qjs.dll`)
+- **MSVC (Build Tools for Visual Studio)** on Windows or **Xcode Command Line Tools** on macOS: required to build the embedded QuickJS-NG native runtime (`henji_qjs.dll` / `libhenji_qjs.dylib`)
+
+> **Note on Adobe Photoshop SDK**: Developing, testing, or packaging this main repository (native panel, business logic, and installer) does **not** require the Adobe Photoshop SDK—builds download and SHA-256-verify the prebuilt bridge artifacts from [henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge) Releases. Because Adobe's SDK license prohibits redistributing SDK headers in public repositories, you only need to download the official Adobe Photoshop C++ SDK from Adobe's developer portal and set `PS_SDK_DIR` (as documented in `henji-ps-bridge`) if you want to compile the native C++ bridge itself from source.
 
 ### Common Commands
 

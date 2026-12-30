@@ -103,7 +103,7 @@
 本套件由三个独立开源仓库协同构成：
 
 - **[henji-ai-ps](https://github.com/henjicc/henji-ai-ps)**（`GPL-3.0-only`）：原生 GPU 悬浮窗核心面板、对齐校色引擎、桌面安装与模型管家及产品官网。
-- **[henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge)**（`MPL-2.0`）：Photoshop C++ 原生桥接插件（`HenjiBridge.8li`），通过本地命名管道与悬浮窗低延迟通信。
+- **[henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge)**（`MPL-2.0`）：Photoshop C++ 原生桥接插件（Windows `HenjiBridge.8li` / macOS Universal `HenjiBridge.plugin`），通过本地命名管道 / Unix Socket 与悬浮窗低延迟通信。
 - **[ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)**（`MIT`）：ComfyUI V3 双向桥接与多媒体节点套件（12 个核心节点），支持通过安装器、ComfyUI Manager 或 [Comfy Registry](https://registry.comfy.org/zh/publishers/henjicc/nodes/comfyui-henjicc) 安装。
 
 ---
@@ -114,7 +114,9 @@
 
 - **Node.js** 22.x 与 **pnpm** 9.x
 - **Go** 1.27+
-- **MSVC（Visual Studio Build Tools）**：用于在 Windows 下编译嵌入式 QuickJS-NG 原生运行时（`henji_qjs.dll`）
+- **MSVC（Visual Studio Build Tools）**（Windows）或 **Xcode Command Line Tools**（macOS）：用于编译嵌入式 QuickJS-NG 原生运行时（`henji_qjs.dll` / `libhenji_qjs.dylib`）
+
+> **关于 Adobe Photoshop SDK**：开发、测试或打包本主仓库（悬浮窗界面、业务逻辑与安装器）**无需安装 Adobe Photoshop SDK**，发版与打包会直接复用公开的 [henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge) 预编译桥接包并校验 SHA-256。仅当需要从源码自行重新编译底层 C++ 桥接插件时，受 Adobe SDK 许可协议限制（禁止在公开仓库中再分发 SDK 头文件），请自行从 Adobe 开发者官方渠道获取 Photoshop C++ SDK，并按 `henji-ps-bridge` 仓库 README 配置 `PS_SDK_DIR` 编译。
 
 ### 常用命令
 
