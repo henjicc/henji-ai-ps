@@ -332,7 +332,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 		})
 	})
 
-	// 3. Calm footer — primary CTA only renders when actionable PS instances are checked.
+	// 3. Calm footer — only show real status/up-to-date indicator on the left and batch CTA on the right.
 	mui.Row().Style(StModuleFooter).Children(func() {
 		mui.Dynamic(func() {
 			if msg := a.PsStatusMessage.Get(); msg != "" {
@@ -340,29 +340,14 @@ func (a *App) renderPSModule(c *mui.Context) {
 				return
 			}
 			sum := a.selectedPSStats()
-			unsupportedCount := len(a.PsUnsupported.Get())
-			switch {
-			case sum.SelectedActionCount() > 0:
-				n := sum.SelectedActionCount()
-				if sum.NeedsAdmin {
-					mui.Text(fmt.Sprintf("已选 %d 项 · 需要管理员权限", n)).Style(StMeta)
-				} else {
-					mui.Text(fmt.Sprintf("已选 %d 项", n)).Style(StMeta)
-				}
-			case sum.AllCompatibleUpToDate():
+			if sum.AllCompatibleUpToDate() {
 				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 					renderDot(ColSuccess)
 					mui.Text("均为最新版本").Style(StMeta)
 				})
-			case sum.PendingCount > 0:
-				mui.Text("选择要安装或更新的版本").Style(StMeta)
-			case sum.TotalCount == 0 && unsupportedCount > 0:
-				mui.Text("仅支持 Photoshop 2021 (22.0) 及以上").Style(StMeta)
-			case sum.TotalCount == 0:
-				mui.Text("添加或拖入 Photoshop 2021 (22.0)+ 目录").Style(StMeta)
-			default:
-				mui.Text("仅支持 Photoshop 2021 (22.0) 及以上").Style(StMeta)
+				return
 			}
+			mui.Box()
 		})
 
 		mui.Dynamic(func() {
@@ -442,12 +427,10 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Gap(12),
-		s.Radius(10),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(s.RGBA(255, 255, 255, 0.025))),
 		mui.Animate(trSurface),
 	)
-	if isSelected {
-		rowStyle = s.Of(rowStyle, s.Background(ColCardSelected))
-	}
 
 	cardEl := mui.Row().Style(rowStyle)
 
@@ -510,7 +493,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 		mui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
 			switch {
 			case outdated:
-				mui.PrimaryButton("更新").Style(StBtnCardPrimary).
+				mui.Button("更新").Style(StBtnCardAccentSoft).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployUpdate, nil) })
 				mui.Button("卸载").Style(StBtnCardDangerSecondary).
@@ -521,7 +504,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 					Disabled(a.PsBusy).
 					OnClick(func() { a.openUninstallConfirm(inst) })
 			default:
-				mui.Button("安装").Style(StBtnCardSecondary).
+				mui.Button("安装").Style(StBtnCardAccentSoft).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployInstall, nil) })
 				if installed {
