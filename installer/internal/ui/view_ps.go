@@ -459,20 +459,6 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 	})
 
 	renderRowBody := func() {
-		// Subtle 3px left accent rail when selected (transparent placeholder keeps text rock-steady on toggle)
-		railCol := s.Transparent
-		if isSelected {
-			railCol = ColAccentHover
-		}
-		mui.Box().Style(
-			s.Width(3),
-			s.Height(28),
-			s.Radius(2),
-			s.NoShrink(true),
-			s.Background(railCol),
-			mui.Animate(trControl),
-		)
-
 		// Sleek circular check indicator (pairs cleanly with rounded-square Ps icon)
 		if upToDate {
 			mui.Box().
@@ -558,7 +544,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 				Style(
 					s.Grow(1),
 					s.Width(0),
-					s.Padding(14, 12, 14, 10),
+					s.Padding(14, 12, 14, 16),
 					s.Align(s.Center),
 					s.Gap(12),
 					s.Background(s.Transparent),
@@ -573,7 +559,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 			mui.Row().Style(
 				s.Grow(1),
 				s.Width(0),
-				s.Padding(14, 12, 14, 10),
+				s.Padding(14, 12, 14, 16),
 				s.Align(s.Center),
 				s.Gap(12),
 			).Children(renderRowBody)
