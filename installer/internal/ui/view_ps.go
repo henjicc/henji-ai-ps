@@ -1017,6 +1017,8 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 					notice = "悬浮窗已更新，在 Photoshop 中重新打开「文件 → 自动 → 痕迹 AI」即可"
 				} else if anyRunning {
 					notice = "已更新，重启 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"
+				} else if mode == psDeployUpdate {
+					notice = "已更新，启动 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"
 				} else {
 					notice = "已安装，启动 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"
 				}

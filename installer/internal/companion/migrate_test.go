@@ -100,3 +100,33 @@ func TestLocalCredentialVaultAndMacUXPCredentialMigration(t *testing.T) {
 		t.Fatal("expected ErrSecretNotFound after Delete")
 	}
 }
+
+func TestMigrateFromUXPSkipsKeyWarningWhenCompanionAlreadyConfigured(t *testing.T) {
+	root := t.TempDir()
+	compCfg := filepath.Join(root, "companion")
+	compData := filepath.Join(compCfg, "data")
+	sharedDir := filepath.Join(root, "HenjiAI-PS-Installer")
+	uxpRoot := filepath.Join(root, "UXP", "PluginsStorage")
+
+	_ = os.MkdirAll(compData, 0o755)
+	_ = os.MkdirAll(sharedDir, 0o755)
+	_ = os.WriteFile(filepath.Join(sharedDir, "comfyui-sync.json"), []byte(`{"endpoint":"http://127.0.0.1:8188"}`), 0o644)
+	// Companion already has a saved API key in secret-keys.json.
+	_ = os.WriteFile(filepath.Join(compCfg, "secret-keys.json"), []byte(`["api_key_apimart"]`), 0o600)
+
+	// Legacy UXP SecureStorage folder still lingers on disk from an older Photoshop UXP install.
+	uxpSecDir := filepath.Join(uxpRoot, "PHSP", "27", "External", psdetect.PluginID, "SecureStorage")
+	_ = os.MkdirAll(uxpSecDir, 0o755)
+	_ = os.WriteFile(filepath.Join(uxpSecDir, "vault.dat"), []byte("encrypted"), 0o600)
+
+	sum, err := MigrateFromUXP(compData, sharedDir, uxpRoot)
+	if err != nil {
+		t.Fatalf("MigrateFromUXP failed: %v", err)
+	}
+	if sum.RequiresAPIKeyReentry {
+		t.Fatalf("must not ask user to re-enter API keys when companion already has saved keys: %+v", sum)
+	}
+	if got := sum.Notice(); got != "" {
+		t.Fatalf("routine native upgrade should produce empty migration notice, got %q", got)
+	}
+}

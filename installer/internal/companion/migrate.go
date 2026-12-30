@@ -1,6 +1,7 @@
 package companion
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -37,7 +38,7 @@ func (m MigrationSummary) Notice() string {
 		parts = append(parts, "已复用本机 ComfyUI 配置")
 	}
 	if m.RequiresAPIKeyReentry {
-		parts = append(parts, "API 密钥受 Photoshop 加密保护无法自动读取，请在悬浮窗设置中重新填写")
+		parts = append(parts, "旧版 UXP 的 API 密钥受 Photoshop 加密保护无法自动迁移，请在「服务与扩展」或悬浮窗设置中重新填写")
 	}
 	return strings.Join(parts, "；")
 }
@@ -129,13 +130,66 @@ func MigrateFromUXP(companionDataDir, sharedInstallerDir, uxpStorageDir string) 
 			}
 		}
 	}
-	if totalMacVaultKeys > 0 {
+	if totalMacVaultKeys > 0 || hasExistingCompanionAPIKeys(companionConfigDir) {
 		sum.RequiresAPIKeyReentry = false
 	} else if sum.FoundUXPData && runtime.GOOS != "" {
 		// On platforms where SecureStorage folder is absent or nested differently, still inform user if any UXP data was found.
 		sum.RequiresAPIKeyReentry = true
 	}
+
+	// On routine native-to-native upgrades (companion already configured, nothing new migrated,
+	// and no missing-key warning), suppress stale one-time UXP migration notices.
+	if hasExistingCompanionConfig(companionConfigDir) &&
+		sum.CopiedComfyWorkflows == 0 &&
+		sum.CopiedAPIKeys == 0 &&
+		!sum.RequiresAPIKeyReentry {
+		sum.FoundUXPData = false
+		sum.HasSharedComfySync = false
+	}
 	return sum, nil
+}
+
+func hasExistingCompanionAPIKeys(companionConfigDir string) bool {
+	if strings.TrimSpace(companionConfigDir) == "" {
+		return false
+	}
+	if raw, err := os.ReadFile(filepath.Join(companionConfigDir, "secret-keys.json")); err == nil {
+		var keys []string
+		if json.Unmarshal(raw, &keys) == nil {
+			for _, k := range keys {
+				low := strings.ToLower(strings.TrimSpace(k))
+				if strings.HasPrefix(low, "api_key_") || strings.HasPrefix(low, "llm_api_key_") {
+					return true
+				}
+			}
+		}
+	}
+	vaultPath := filepath.Join(companionConfigDir, localVaultFileName)
+	if entries, err := readVaultEntries(vaultPath); err == nil {
+		for k, val := range entries {
+			if len(val) == 0 {
+				continue
+			}
+			low := strings.ToLower(strings.TrimSpace(k))
+			if strings.HasPrefix(low, "api_key_") || strings.HasPrefix(low, "llm_api_key_") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasExistingCompanionConfig(companionConfigDir string) bool {
+	if strings.TrimSpace(companionConfigDir) == "" {
+		return false
+	}
+	if hasExistingCompanionAPIKeys(companionConfigDir) {
+		return true
+	}
+	if st, err := os.Stat(filepath.Join(companionConfigDir, "prefs.json")); err == nil && !st.IsDir() && st.Size() > 2 {
+		return true
+	}
+	return false
 }
 
 func copyMissingFiles(srcDir, dstDir string) (int, error) {
