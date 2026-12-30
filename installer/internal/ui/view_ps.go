@@ -258,11 +258,11 @@ func (a *App) renderPSModule(c *mui.Context) {
 				mui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(8, 0, 0, 0)).Children(func() {
 					mui.Text("继续配置").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextSubtle))
 					mui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-						a.renderPSQuickJumpCard("配置模型与扩展", "云端 API 与 .hjps 扩展", svgPuzzle, func() {
+						a.renderPSQuickJumpCard("配置模型与扩展", "云端 API 与 .hjps 扩展", svgPuzzle, ColLink, s.RGBA(20, 115, 230, 0.14), func() {
 							a.RefreshServices()
 							a.ActiveTab.Set("services")
 						})
-						a.renderPSQuickJumpCard("使用本地 ComfyUI", "连接本机环境与工作流", svgComfy, func() {
+						a.renderPSQuickJumpCard("使用本地 ComfyUI", "连接本机环境与工作流", svgComfy, ColComfyYellow, ColComfyTint, func() {
 							a.ComfySection.Set("connect")
 							a.ActiveTab.Set("comfy")
 						})
@@ -326,7 +326,7 @@ func (a *App) renderPSModule(c *mui.Context) {
 	})
 }
 
-func (a *App) renderPSQuickJumpCard(title, subtitle string, icon *mui.SVG, onClick func()) {
+func (a *App) renderPSQuickJumpCard(title, subtitle string, icon *mui.SVG, iconColor, iconBg s.Color, onClick func()) {
 	mui.ButtonBase().Label(title).
 		Style(
 			s.Width(0),
@@ -346,12 +346,12 @@ func (a *App) renderPSQuickJumpCard(title, subtitle string, icon *mui.SVG, onCli
 		Children(func() {
 			mui.Row().Style(s.Align(s.Center), s.Gap(11), s.Grow(1), s.Width(0)).Children(func() {
 				mui.Box().Style(
-					s.Width(32), s.Height(32), s.Radius(9),
-					s.Background(s.RGBA(255, 255, 255, 0.055)),
+					s.Width(34), s.Height(34), s.Radius(9),
+					s.Background(iconBg),
 					s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
 				).Children(func() {
 					if icon != nil {
-						mui.Icon(icon).Style(s.Width(16), s.Height(16), s.TextColor(ColLink))
+						mui.Icon(icon).Style(s.Width(17), s.Height(17), s.TextColor(iconColor))
 					}
 				})
 				mui.Column().Style(s.Gap(2), s.Grow(1), s.Width(0)).Children(func() {

@@ -43,7 +43,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							if isConnectFn() {
 								base = StRailItemActive
 							}
-							return s.Of(base, s.Height(36), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))
+							return s.Of(base, s.Padding(9, 10), s.Align(s.Center), s.Gap(10))
 						})).
 						OnClick(func() {
 							a.ComfySection.Set("connect")
@@ -52,30 +52,50 @@ func (a *App) renderComfyModule(c *mui.Context) {
 							}
 						}).
 						Children(func() {
-							mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0)).Children(func() {
-								mui.Icon(svgLink).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(func() s.Color {
-									if isConnectFn() {
-										return ColText
-									}
-									return ColTextMuted
-								}))
-								mui.Text("连接与环境").Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true), s.TextColor(func() s.Color {
-									if isConnectFn() {
-										return ColText
-									}
-									return ColTextMuted
-								}))
+							mui.Box().Style(
+								s.Width(28), s.Height(28), s.Radius(7),
+								s.Background(ColComfyTint),
+								s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+							).Children(func() {
+								mui.Icon(svgComfy).Style(s.Width(16), s.Height(16), s.TextColor(ColComfyYellow))
 							})
-							mui.Dynamic(func() {
-								inst := a.ComfyInstance.Get()
-								switch {
-								case inst != nil && inst.BridgeAvailable:
-									renderDot(ColSuccess)
-								case inst != nil && inst.Running:
-									renderDot(ColWarning)
-								case inst != nil:
-									mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.2)))
-								}
+							mui.Column().Style(s.Grow(1), s.Width(0), s.Gap(2)).Children(func() {
+								mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+									mui.Text("连接与环境").Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true), s.TextColor(func() s.Color {
+										if isConnectFn() {
+											return ColText
+										}
+										return ColTextMuted
+									}))
+									mui.Dynamic(func() {
+										inst := a.ComfyInstance.Get()
+										switch {
+										case inst != nil && inst.BridgeAvailable:
+											renderDot(ColSuccess)
+										case inst != nil && inst.Running:
+											renderDot(ColWarning)
+										case inst != nil:
+											mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.2)))
+										default:
+											renderDot(ColWarning)
+										}
+									})
+								})
+								mui.Text(func() string {
+									inst := a.ComfyInstance.Get()
+									if inst == nil {
+										return "未连接"
+									}
+									if inst.Running {
+										if ep := strings.TrimSpace(inst.Endpoint); ep != "" {
+											if idx := strings.LastIndex(ep, ":"); idx > 6 {
+												return "运行中 · :" + strings.TrimRight(ep[idx+1:], "/")
+											}
+										}
+										return "运行中"
+									}
+									return "未运行"
+								}).Style(StMeta, s.NoWrap(true))
 							})
 						})
 

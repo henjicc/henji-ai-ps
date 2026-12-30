@@ -43,6 +43,8 @@ var (
 	ColTextSubtle = s.Hex("#767680")
 
 	ColBrand         = s.Hex("#09A8F7")
+	ColComfyYellow   = s.Hex("#F2FF59")
+	ColComfyTint     = s.RGBA(242, 255, 89, 0.12)
 	ColAccent        = s.Hex("#1473E6")
 	ColAccentHover   = s.Hex("#1E80F5")
 	ColAccentPressed = s.Hex("#0B58B4")
@@ -606,7 +608,7 @@ func init() {
 		svgQQGroupQR = mui.MustParseSVG(raw)
 	}
 	svgComfy = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill-rule="evenodd"><g transform="translate(2.929 2.344) scale(0.8046)"><path fill-rule="evenodd" fill="currentColor" d="` + comfyMarkPath + `"/></g></svg>`))
-	svgComfyTile = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#111C28" stroke="#244666" stroke-width="1.4"/><g transform="translate(11.6 10.6) scale(0.95)"><path fill-rule="evenodd" fill="#09A8F7" d="` + comfyMarkPath + `"/></g></svg>`))
+	svgComfyTile = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#1C1E12" stroke="#42471F" stroke-width="1.4"/><g transform="translate(11.6 10.6) scale(0.95)"><path fill-rule="evenodd" fill="#F2FF59" d="` + comfyMarkPath + `"/></g></svg>`))
 	svgModels = strokeIcon(`<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>`)
 	svgDownload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>`)
 	svgInfo = strokeIcon(`<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`)
@@ -626,7 +628,8 @@ func init() {
 	svgEyeOff = strokeIcon(`<path d="M17.94 17.94A10.6 10.6 0 0 1 12 19.5c-6.5 0-10-7.5-10-7.5a19.7 19.7 0 0 1 4.6-5.6"/><path d="M9.9 5.2A10.5 10.5 0 0 1 12 4.5c6.5 0 10 7.5 10 7.5a19.8 19.8 0 0 1-2.5 3.6"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="3" y1="3" x2="21" y2="21"/>`)
 	svgExternalLink = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3H13v3.5"/><path d="M7.5 8.5L13 3"/><path d="M12 9.5V12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h2.5"/></svg>`))
 	svgLink = strokeIcon(`<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>`)
-	svgPuzzle = strokeIcon(`<path d="M19.4 13.3a2.2 2.2 0 0 1-2.1-3.1 2.2 2.2 0 0 1 2.1-1.5V6a2 2 0 0 0-2-2h-3.1a2.2 2.2 0 0 1-4.2 0H7a2 2 0 0 0-2 2v2.7a2.2 2.2 0 0 1 0 4.6V18a2 2 0 0 0 2 2h3.1a2.2 2.2 0 0 1 4.2 0H17a2 2 0 0 0 2-2v-4.7z"/>`)
+	// Classic single jigsaw puzzle piece (top tab + right tab + bottom inward socket).
+	svgPuzzle = strokeIcon(`<path d="M6 8 H8.5 A2.4 2.4 0 1 1 11.5 8 H14 A2 2 0 0 1 16 10 V12.5 A2.4 2.4 0 1 1 16 15.5 V18 A2 2 0 0 1 14 20 H11.6 A2 2 0 1 0 8.4 20 H6 A2 2 0 0 1 4 18 V10 A2 2 0 0 1 6 8 Z"/>`)
 	svgBook = strokeIcon(`<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>`)
 	svgUpload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>`)
 	svgCheckMark = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`))
