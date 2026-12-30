@@ -46,6 +46,7 @@ const SHA256_RE = /^[a-f0-9]{64}$/i;
 export const REPO_LINKS = {
   authorHome: "https://henjicc.com/",
   bilibili: "https://space.bilibili.com/39337803",
+  qqGroup: "https://qm.qq.com/q/KZgLVmDI4g",
   psGithub: `https://github.com/${PS_REPO}`,
   psReleases: `https://github.com/${PS_REPO}/releases`,
   psChangelog: `https://github.com/${PS_REPO}/blob/main/CHANGELOG.md`,

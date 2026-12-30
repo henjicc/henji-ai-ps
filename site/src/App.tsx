@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy, X } from "lucide-react";
-import { AppleIcon, BilibiliIcon, BrandTileSvg, GitHubIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
+import { AppleIcon, BilibiliIcon, BrandTileSvg, GitHubIcon, QqGroupQr, QqIcon, StarIcon, WindowsIcon } from "./components/BrandMark";
 import { FitDemo } from "./components/FitDemo";
 import { HERO_TOOLS, HeroStage, heroModel, type HeroTool, type HeroTurn } from "./components/HeroStage";
 import { ModelIconDefs, ModelMarquee, ModelReel } from "./components/ModelIcons";
@@ -250,6 +250,14 @@ export function App() {
                   <small>{t("求关注！求关注！", "Follow on Bilibili!")}</small>
                 </span>
               </a>
+              <a className="hero-link hero-link-qq" href={REPO_LINKS.qqGroup} target="_blank" rel="noreferrer">
+                <span className="hero-link-qr"><QqGroupQr /></span>
+                <span className="hero-link-icon is-qq"><QqIcon size={19} /></span>
+                <span className="hero-link-copy">
+                  <b><span>{t("QQ 交流群", "QQ Group")}</span></b>
+                  <small>{t("扫码或点击加群", "Scan or click to join")}</small>
+                </span>
+              </a>
             </div>
           </div>
           <HeroStage locale={locale} turn={turn} onTool={showTool} />
@@ -328,6 +336,7 @@ export function App() {
           <div className="thanks">
             <a href={REPO_LINKS.psGithub} target="_blank" rel="noreferrer"><StarIcon size={16} />{t("点个 Star 支持一下", "Star on GitHub")}</a>
             <a href={REPO_LINKS.bilibili} target="_blank" rel="noreferrer"><BilibiliIcon size={17} />{t("在 B 站关注我", "Follow on Bilibili")}</a>
+            <a href={REPO_LINKS.qqGroup} target="_blank" rel="noreferrer"><QqIcon size={16} />{t("加入 QQ 交流群", "Join QQ Group")}</a>
           </div>
           <footer>
             <div>
