@@ -289,18 +289,15 @@ func (a *App) renderPSModule(c *mui.Context) {
 					return
 				}
 
-				// Single-layer flat group holding all detected Photoshop instances
-				mui.Column().Style(StGroupSurface).Children(func() {
-					for i, inst := range list {
-						if i > 0 {
-							renderGroupDivider()
-						}
+				// Distinct single-layer selectable PS cards (zero outer card-in-card wrapping)
+				mui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					for _, inst := range list {
 						a.renderPSCard(c, inst)
 					}
 				})
 
 				// Quick-jump next steps
-				mui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
+				mui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(8, 0, 0, 0)).Children(func() {
 					mui.Text("继续配置").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextSubtle))
 					mui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
 						a.renderPSQuickJumpCard("配置模型与扩展", "云端 API 与 .hjps 扩展", svgPuzzle, func() {
@@ -314,19 +311,25 @@ func (a *App) renderPSModule(c *mui.Context) {
 					})
 				})
 
+				// Quiet drop hint (expands into highlighted dropzone only while dragging files)
 				mui.Row().
 					Style(s.Dynamic(func() s.Attr {
 						if a.DropHot.Get() {
 							return s.Of(StDropZoneHot, s.Align(s.Center), s.Justify(s.Center))
 						}
-						return s.Of(StDropZone, s.Align(s.Center), s.Justify(s.Center))
+						return s.Of(s.Width(s.Fill), s.Padding(6, 0, 0, 0), s.Align(s.Center), s.Justify(s.Center))
 					})).
 					Children(func() {
+						dropHint := "拖入绿色版 / 便携版目录或桌面快捷方式 (.lnk) 可手动添加"
 						if runtime.GOOS == "darwin" {
-							mui.Text("拖入自定义 Photoshop 安装目录或 .app 应用").Style(StMeta)
-						} else {
-							mui.Text("拖入绿色版 / 便携版目录或桌面快捷方式 (.lnk)").Style(StMeta)
+							dropHint = "拖入自定义 Photoshop 安装目录或 .app 应用可手动添加"
 						}
+						mui.Text(dropHint).Style(s.FontSize(11), s.TextColor(func() s.Color {
+							if a.DropHot.Get() {
+								return ColLink
+							}
+							return s.RGBA(255, 255, 255, 0.28)
+						}))
 					})
 			})
 		})
@@ -421,94 +424,181 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 	upToDate := a.isPSPluginUpToDate(inst)
 	isSelected := inst.Selected && needsAction
 
-	rowStyle := s.Of(
+	// Calm single-layer card: selected uses deep cool-charcoal + thin crisp accent outline + left indicator bar
+	// instead of muddy full-row blue wash.
+	bg := ColGroup
+	bgHover := s.RGBA(255, 255, 255, 0.05)
+	borderCol := s.RGBA(255, 255, 255, 0.06)
+	borderHover := s.RGBA(255, 255, 255, 0.12)
+	if isSelected {
+		bg = s.Hex("#13171F")
+		bgHover = s.Hex("#161B25")
+		borderCol = s.RGBA(56, 148, 255, 0.44)
+		borderHover = s.RGBA(78, 164, 255, 0.62)
+	}
+
+	cardStyle := s.Of(
 		s.Width(s.Fill),
-		s.Padding(14, 16),
+		s.Radius(12),
+		s.Overflow(s.Clip),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
-		s.Gap(12),
-		s.Background(s.Transparent),
-		s.Hover(s.Background(s.RGBA(255, 255, 255, 0.025))),
+		s.Background(bg),
+		s.BorderWidth(1),
+		s.BorderColor(borderCol),
 		mui.Animate(trSurface),
 	)
+	if needsAction {
+		cardStyle = s.Of(cardStyle, s.Hover(s.Background(bgHover), s.BorderColor(borderHover)))
+	}
 
-	cardEl := mui.Row().Style(rowStyle)
+	cardEl := mui.Row().Style(cardStyle)
 
 	cardEl.PopoverMenu(func(m *mui.Menu) {
 		a.buildPSCardContextMenu(c, m, inst)
 	})
 
-	cardEl.Children(func() {
-		mui.Row().Style(s.Align(s.Center), s.Gap(12), s.Grow(1), s.Width(0)).Children(func() {
-			if upToDate {
-				mui.Box().
-					Style(s.Width(16), s.Height(16), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
-					Tooltip("已是最新版本，右键卡片可重装").
-					Children(func() {
-						if svgCheckCircle != nil {
-							mui.Image(svgCheckCircle).Style(s.Width(16), s.Height(16))
-						}
-					})
-			} else {
-				checkedSig := mui.NewSignal(isSelected)
-				cb := mui.Checkbox(checkedSig, "").Disabled(!needsAction)
-				cb.OnChange(func() {
-					a.setPSSelected(inst.ID, checkedSig.Peek())
-				})
-			}
+	renderRowBody := func() {
+		// Subtle 3px left accent rail when selected (transparent placeholder keeps text rock-steady on toggle)
+		railCol := s.Transparent
+		if isSelected {
+			railCol = ColAccentHover
+		}
+		mui.Box().Style(
+			s.Width(3),
+			s.Height(28),
+			s.Radius(2),
+			s.NoShrink(true),
+			s.Background(railCol),
+			mui.Animate(trControl),
+		)
 
-			if svgPSTile != nil {
-				mui.Image(svgPSTile).Style(s.Width(30), s.Height(30), s.NoShrink(true))
-			}
-
-			mui.Column().Style(s.Gap(3), s.Grow(1), s.Width(0)).Children(func() {
-				mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					mui.Text(inst.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
-					if inst.Version != "" {
-						mui.Text(inst.Version).Style(StMeta)
-					}
-					if inst.Kind != "系统安装" && inst.Kind != "" {
-						kindLabel := inst.Kind
-						if kindLabel == "便携版 (PortableApps)" {
-							kindLabel = "便携版"
-						}
-						mui.Text(kindLabel).Style(StTagMuted)
-					}
-					statusText, statusIsUpdate, statusIsOK := a.psInstalledStatusText(inst)
-					if statusIsUpdate {
-						renderStatusInline(ColLink, statusText)
-					} else if statusIsOK {
-						renderStatusInline(ColSuccess, statusText)
-					} else if statusText != "" {
-						mui.Text(statusText).Style(StMeta)
-					}
-					if inst.Running {
-						renderStatusInline(ColWarning, "运行中")
+		// Sleek circular check indicator (pairs cleanly with rounded-square Ps icon)
+		if upToDate {
+			mui.Box().
+				Style(s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true)).
+				Tooltip("已是最新版本，右键卡片可重装").
+				Children(func() {
+					if svgCheckCircle != nil {
+						mui.Image(svgCheckCircle).Style(s.Width(18), s.Height(18))
 					}
 				})
-				mui.Text(inst.InstallDir).Style(StPath).TooltipTruncated()
+		} else {
+			circleBg := s.Transparent
+			circleBorder := s.RGBA(255, 255, 255, 0.24)
+			if isSelected {
+				circleBg = ColAccent
+				circleBorder = ColAccent
+			}
+			mui.Box().Style(
+				s.Width(18),
+				s.Height(18),
+				s.Radius(9),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.NoShrink(true),
+				s.Background(circleBg),
+				s.BorderWidth(1.5),
+				s.BorderColor(circleBorder),
+				mui.Animate(trControl),
+			).Children(func() {
+				if isSelected && svgCheckMark != nil {
+					mui.Icon(svgCheckMark).Style(s.Width(10), s.Height(10), s.TextColor(ColOnAccent))
+				}
 			})
-		})
+		}
 
-		mui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+		if svgPSTile != nil {
+			mui.Image(svgPSTile).Style(s.Width(32), s.Height(32), s.NoShrink(true))
+		}
+
+		mui.Column().Style(s.Gap(4), s.Grow(1), s.Width(0)).Children(func() {
+			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				mui.Text(inst.Name).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true))
+				if inst.Version != "" {
+					mui.Text(inst.Version).Style(StMeta, s.NoWrap(true))
+				}
+				if inst.Kind != "系统安装" && inst.Kind != "" {
+					kindLabel := inst.Kind
+					if kindLabel == "便携版 (PortableApps)" {
+						kindLabel = "便携版"
+					}
+					mui.Text(kindLabel).Style(StTagMuted, s.NoWrap(true))
+				}
+				statusText, statusIsUpdate, statusIsOK := a.psInstalledStatusText(inst)
+				if statusIsUpdate {
+					mui.Text(statusText).Style(
+						s.Padding(2, 7), s.Radius(5), s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true),
+						s.Background(s.RGBA(20, 115, 230, 0.14)), s.TextColor(s.Hex("#6AB4FF")),
+					)
+				} else if statusIsOK {
+					mui.Text(statusText).Style(
+						s.Padding(2, 7), s.Radius(5), s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true),
+						s.Background(s.RGBA(111, 207, 151, 0.11)), s.TextColor(ColSuccess),
+					)
+				} else if statusText != "" {
+					mui.Text(statusText).Style(StMeta, s.NoWrap(true))
+				}
+				if inst.Running {
+					mui.Text("运行中").Style(
+						s.Padding(2, 7), s.Radius(5), s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true),
+						s.Background(s.RGBA(242, 187, 85, 0.12)), s.TextColor(ColWarningText),
+					)
+				}
+			})
+			mui.Text(inst.InstallDir).Style(s.FontSize(11), s.TextColor(s.Hex("#7E7E8A")), s.NoWrap(true)).TooltipTruncated()
+		})
+	}
+
+	cardEl.Children(func() {
+		// Entire left+middle area toggles selection on single click (no need to snipe the small checkbox!)
+		if needsAction {
+			mui.ButtonBase().Label(inst.Name).
+				Disabled(a.PsBusy).
+				Style(
+					s.Grow(1),
+					s.Width(0),
+					s.Padding(14, 12, 14, 10),
+					s.Align(s.Center),
+					s.Gap(12),
+					s.Background(s.Transparent),
+					s.BorderWidth(0),
+					s.Cursor(s.CursorPointer),
+				).
+				OnClick(func() {
+					a.setPSSelected(inst.ID, !isSelected)
+				}).
+				Children(renderRowBody)
+		} else {
+			mui.Row().Style(
+				s.Grow(1),
+				s.Width(0),
+				s.Padding(14, 12, 14, 10),
+				s.Align(s.Center),
+				s.Gap(12),
+			).Children(renderRowBody)
+		}
+
+		// Right-side per-row action buttons stay independent from row click-to-toggle
+		mui.Row().Style(s.Align(s.Center), s.Gap(6), s.Padding(0, 14, 0, 0), s.NoShrink(true)).Children(func() {
 			switch {
 			case outdated:
-				mui.Button("更新").Style(StBtnCardAccentSoft).
+				mui.Button("更新").Style(StBtnCardSecondary).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployUpdate, nil) })
-				mui.Button("卸载").Style(StBtnCardDangerSecondary).
+				mui.Button("卸载").Style(StBtnDangerGhost, s.Height(28), s.Padding(0, 10), s.Radius(7)).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.openUninstallConfirm(inst) })
 			case upToDate:
-				mui.Button("卸载").Style(StBtnCardDangerSecondary).
+				mui.Button("卸载").Style(StBtnDangerGhost, s.Height(28), s.Padding(0, 10), s.Radius(7)).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.openUninstallConfirm(inst) })
 			default:
-				mui.Button("安装").Style(StBtnCardAccentSoft).
+				mui.Button("安装").Style(StBtnCardSecondary).
 					Disabled(a.PsBusy).
 					OnClick(func() { a.runPSDeploy(c, []psdetect.PSInstance{inst}, psDeployInstall, nil) })
 				if installed {
-					mui.Button("卸载").Style(StBtnCardDangerSecondary).
+					mui.Button("卸载").Style(StBtnDangerGhost, s.Height(28), s.Padding(0, 10), s.Radius(7)).
 						Disabled(a.PsBusy).
 						OnClick(func() { a.openUninstallConfirm(inst) })
 				}

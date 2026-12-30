@@ -85,6 +85,19 @@ func TestCenteredTopTabsQuickJumpsAndServicesFlow(t *testing.T) {
 		t.Fatalf("expected ActiveTab=ps, got %q", app.ActiveTab.Peek())
 	}
 
+	// Single-clicking anywhere on the PS card body toggles selection (no checkbox sniping required).
+	if !app.PsInstances.Peek()[0].Selected {
+		t.Fatal("expected actionable PS instance selected by default")
+	}
+	mustClick(t, tester, app.PsInstances.Peek()[0].Name)
+	if app.PsInstances.Peek()[0].Selected {
+		t.Fatal("expected clicking PS card body to deselect")
+	}
+	mustClick(t, tester, app.PsInstances.Peek()[0].Name)
+	if !app.PsInstances.Peek()[0].Selected {
+		t.Fatal("expected clicking PS card body again to re-select")
+	}
+
 	// Quick-jump card from Photoshop -> Services & Extensions.
 	mustClick(t, tester, "配置模型与扩展")
 	if app.ActiveTab.Peek() != "services" {
