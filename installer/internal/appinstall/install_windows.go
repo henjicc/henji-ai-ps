@@ -408,6 +408,10 @@ func InstallOrUpgrade(opts InstallOptions) (*InstallResult, error) {
 	}
 
 	if desktopPath, err := DesktopShortcutPath(); err == nil {
+		legacyDesktop := filepath.Join(filepath.Dir(desktopPath), LegacyShortcutName)
+		if fileExists(legacyDesktop) {
+			_ = RemoveFileWithRetry(legacyDesktop, 2*time.Second)
+		}
 		if opts.CreateDesktopLnk {
 			if cerr := CreateShortcut(desktopPath, targetExe, resolvedDir, AppDisplayName, targetExe, 0); cerr != nil {
 				return nil, fmt.Errorf("创建桌面快捷方式失败：%w", cerr)
@@ -418,6 +422,10 @@ func InstallOrUpgrade(opts InstallOptions) (*InstallResult, error) {
 	}
 
 	if startPath, err := StartMenuShortcutPath(); err == nil {
+		legacyStart := filepath.Join(filepath.Dir(startPath), LegacyShortcutName)
+		if fileExists(legacyStart) {
+			_ = RemoveFileWithRetry(legacyStart, 2*time.Second)
+		}
 		if opts.CreateStartLnk {
 			if cerr := CreateShortcut(startPath, targetExe, resolvedDir, AppDisplayName, targetExe, 0); cerr != nil {
 				return nil, fmt.Errorf("创建开始菜单快捷方式失败：%w", cerr)
@@ -561,9 +569,11 @@ func UninstallApp(opts UninstallOptions) error {
 
 	if desktopPath, err := DesktopShortcutPath(); err == nil {
 		_ = RemoveFileWithRetry(desktopPath, 5*time.Second)
+		_ = RemoveFileWithRetry(filepath.Join(filepath.Dir(desktopPath), LegacyShortcutName), 2*time.Second)
 	}
 	if startPath, err := StartMenuShortcutPath(); err == nil {
 		_ = RemoveFileWithRetry(startPath, 5*time.Second)
+		_ = RemoveFileWithRetry(filepath.Join(filepath.Dir(startPath), LegacyShortcutName), 2*time.Second)
 	}
 
 	if err := DeleteInstallRecord(); err != nil {

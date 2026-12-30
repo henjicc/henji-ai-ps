@@ -360,9 +360,14 @@ func (a *App) renderHomeSummary(c *mui.Context) {
 		})
 		mui.Dynamic(func() {
 			if a.HomeUseAPI.Get() {
-				renderHomeRow(homeRowTodo, "云端 API", "请在插件设置中填写 API Key", nil)
+				renderHomeRow(homeRowTodo, "云端 API", "可在服务与扩展中配置 API Key", func() {
+					mui.Button("去配置").Style(StBtnPillSecondary).OnClick(func() {
+						a.RefreshServices()
+						a.ActiveTab.Set("services")
+					})
+				})
 			} else {
-				renderHomeRow(homeRowOff, "云端 API", "未启用，可在插件设置中配置", nil)
+				renderHomeRow(homeRowOff, "云端 API", "未启用，可在服务与扩展中配置", nil)
 			}
 		})
 		mui.Dynamic(func() { a.renderHomeComfyRow() })
@@ -390,7 +395,12 @@ func (a *App) renderHomeComfyRow() {
 		caption += "，重启 ComfyUI 后生效"
 	}
 	renderHomeRow(homeRowDone, "本机 ComfyUI", caption, func() {
-		mui.Button(button).Style(StBtnPillSecondary).OnClick(func() { a.ActiveTab.Set("models") })
+		mui.Button(button).Style(StBtnPillSecondary).OnClick(func() {
+			if wf := a.currentWorkflow(); wf != nil {
+				a.ComfySection.Set("wf:" + wf.ID)
+			}
+			a.ActiveTab.Set("comfy")
+		})
 	})
 }
 
@@ -413,38 +423,46 @@ func (a *App) renderHomeFooter(c *mui.Context) {
 			return ColTextMuted
 		}))
 		big := s.Of(StBtnPrimary, s.Height(38), s.Padding(0, 24), s.Radius(11), s.FontSize(14), s.FontWeight(s.Semibold))
-		mui.Dynamic(func() {
-			if a.homeShowsSummary() {
-				if a.PsPendingRestart.Get() {
-					btnLabel := "重启 Photoshop"
-					if a.PsRestarting.Get() {
-						btnLabel = "正在重启…"
+		mui.Row().Style(s.Align(s.Center), s.Gap(10), s.NoShrink(true)).Children(func() {
+			mui.Dynamic(func() {
+				if a.homeShowsSummary() {
+					mui.Button("进入管理器").Style(StBtnPillSecondary, s.Height(38), s.Padding(0, 16), s.Radius(11)).
+						OnClick(func() { a.ActiveTab.Set("ps") })
+					if a.PsPendingRestart.Get() {
+						btnLabel := "重启 Photoshop"
+						if a.PsRestarting.Get() {
+							btnLabel = "正在重启…"
+						}
+						mui.PrimaryButton(btnLabel).Style(big).
+							Disabled(a.PsRestarting.Get()).
+							OnClick(func() { a.restartPhotoshop(c) })
+						return
 					}
-					mui.PrimaryButton(btnLabel).Style(big).
-						Disabled(a.PsRestarting.Get()).
-						OnClick(func() { a.restartPhotoshop(c) })
+					mui.PrimaryButton("打开 Photoshop").Style(big).OnClick(func() { a.openPhotoshop(c) })
 					return
 				}
-				mui.PrimaryButton("打开 Photoshop").Style(big).OnClick(func() { a.openPhotoshop(c) })
-				return
-			}
-			plan := a.homePlan()
-			if !plan.HasWork() && plan.Blocked == "" && plan.PS.AllCompatibleUpToDate() {
-				mui.PrimaryButton("完成").Style(big).OnClick(func() { a.HomeEditing.Set(false) })
-				return
-			}
-			label := "安装"
-			switch {
-			case a.HomeBusy.Get():
-				label = "安装中…"
-			case a.HomeError.Get() != "":
-				label = "重试"
-			case plan.PS.SelectedUpdate > 0 && plan.PS.SelectedInstall == 0 && !plan.NeedsNode && plan.Workflow == nil:
-				label = "更新"
-			}
-			mui.PrimaryButton(label).Style(big).
-				Disabled(a.HomeBusy.Get() || a.PsBusy.Get() || a.ComfyBusy.Get() || plan.Blocked != "" || !plan.HasWork()).
-				OnClick(func() { a.runHomeInstall(c, plan) })
+				if !a.HomeBusy.Get() {
+					mui.Button("跳过").Style(StBtnGhost, s.Height(36), s.Padding(0, 12), s.FontSize(13)).
+						OnClick(func() { a.ActiveTab.Set("ps") })
+				}
+				plan := a.homePlan()
+				if !plan.HasWork() && plan.Blocked == "" && plan.PS.AllCompatibleUpToDate() {
+					mui.PrimaryButton("完成").Style(big).OnClick(func() { a.HomeEditing.Set(false) })
+					return
+				}
+				label := "安装"
+				switch {
+				case a.HomeBusy.Get():
+					label = "安装中…"
+				case a.HomeError.Get() != "":
+					label = "重试"
+				case plan.PS.SelectedUpdate > 0 && plan.PS.SelectedInstall == 0 && !plan.NeedsNode && plan.Workflow == nil:
+					label = "更新"
+				}
+				mui.PrimaryButton(label).Style(big).
+					Disabled(a.HomeBusy.Get() || a.PsBusy.Get() || a.ComfyBusy.Get() || plan.Blocked != "" || !plan.HasWork()).
+					OnClick(func() { a.runHomeInstall(c, plan) })
+			})
 		})
 	})
 }

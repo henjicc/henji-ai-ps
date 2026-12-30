@@ -20,40 +20,204 @@ import (
 )
 
 func (a *App) renderComfyModule(c *mui.Context) {
-	// 1. Unified 48px header — show folder actions only once connected (zero duplicate CTAs)
-	renderModuleHeader("ComfyUI", func() {
-		mui.Button("工作流指南").Style(StBtnSecondary).
-			Tooltip("如何让自定义工作流在 Photoshop 中使用").
-			OnClick(func() { a.ComfyGuideOpen.Set(true) })
-		mui.Dynamic(func() {
-			inst := a.ComfyInstance.Get()
-			scanning := a.ComfyScanning.Get()
-			if inst == nil {
-				renderIconButton(svgRefresh, "重新扫描", StBtnIcon, func() { a.rescanComfyAuto(c) }).Disabled(scanning)
-				return
-			}
-			renderIconButton(svgFolder, "打开 ComfyUI 目录", StBtnIcon, func() { openFolderOrToast(c, inst.RootDir) })
-			if discovered := a.ComfyDiscovered.Get(); len(discovered) > 1 {
-				mui.Button(fmt.Sprintf("切换实例 (%d)", len(discovered))).Style(StBtnSecondary).
-					Tooltip("在已发现的 ComfyUI 之间切换").
-					Disabled(a.ComfyBusy.Get() || scanning).
-					OnClick(func() { a.openComfyPicker("选择 ComfyUI", a.ComfyDiscovered.Peek()) })
-			}
-			mui.Button("切换目录").Style(StBtnSecondary).
-				Tooltip("选择其他 ComfyUI 目录").
-				Disabled(a.ComfyBusy.Get() || scanning).
-				OnClick(func() { a.browseForComfyDir(c) })
+	mui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
+		// Left quiet navigation rail (226px): Connection + Curated Workflows + Guide
+		mui.Column().Style(
+			s.Width(LeftRailW),
+			s.Height(s.Fill),
+			s.Background(ColCanvas),
+			s.BorderWidth(0, 1, 0, 0),
+			s.BorderColor(ColDivider),
+			s.NoShrink(true),
+		).Children(func() {
+			mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
+				mui.Column().Style(s.Width(s.Fill), s.Padding(12, 10), s.Gap(2)).Children(func() {
+					renderRailSectionLabel("连接", nil)
+
+					mui.Dynamic(func() {
+						tab := a.ActiveTab.Get()
+						sec := a.ComfySection.Get()
+						isConnect := tab != "models" && !strings.HasPrefix(sec, "wf:")
+						inst := a.ComfyInstance.Get()
+						rowBg := s.Transparent
+						textCol := ColTextMuted
+						if isConnect {
+							rowBg = ColRailItemAct
+							textCol = ColText
+						}
+						mui.ButtonBase().Label("连接与环境").
+							Style(
+								s.Width(s.Fill),
+								s.Height(36),
+								s.Padding(0, 10),
+								s.Radius(8),
+								s.Align(s.Center),
+								s.Justify(s.SpaceBetween),
+								s.Gap(8),
+								s.Background(rowBg),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(ColRailItemHover)),
+								mui.Animate(trControl),
+							).
+							OnClick(func() {
+								a.ComfySection.Set("connect")
+								if a.ActiveTab.Peek() == "models" {
+									a.ActiveTab.Set("comfy")
+								}
+							}).
+							Children(func() {
+								mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0)).Children(func() {
+									mui.Icon(svgLink).Style(s.Width(14), s.Height(14), s.TextColor(textCol), s.NoShrink(true))
+									mui.Text("连接与环境").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textCol), s.NoWrap(true))
+								})
+								switch {
+								case inst != nil && inst.BridgeAvailable:
+									renderDot(ColSuccess)
+								case inst != nil && inst.Running:
+									renderDot(ColWarning)
+								case inst != nil:
+									mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.2)))
+								}
+							})
+					})
+
+					mui.Box().Style(s.Height(10))
+					renderRailSectionLabel("工作流", nil)
+
+					mui.Dynamic(func() {
+						tab := a.ActiveTab.Get()
+						sec := a.ComfySection.Get()
+						selID := a.SelectedWfID.Get()
+						pubMap := a.PublishedWfs.Get()
+						readinessMap := a.WorkflowReadiness.Get()
+						comfyInst := a.ComfyInstance.Get()
+
+						for _, wf := range a.ManifestData.Workflows {
+							item := wf
+							active := (tab == "models" && item.ID == selID) || sec == "wf:"+item.ID
+							rowBg := s.Transparent
+							titleCol := ColTextMuted
+							if active {
+								rowBg = ColRailItemAct
+								titleCol = ColText
+							}
+							r := readinessMap[item.ID]
+							rowEl := mui.Column().
+								Style(
+									s.Width(s.Fill),
+									s.Padding(8, 10),
+									s.Gap(3),
+									s.Radius(8),
+									s.Background(rowBg),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(ColRailItemHover)),
+									mui.Animate(trControl),
+								).
+								OnClick(func() {
+									a.SelectWorkflow(item.ID)
+									a.ComfySection.Set("wf:" + item.ID)
+									if a.ActiveTab.Peek() == "models" {
+										a.ActiveTab.Set("comfy")
+									}
+								})
+							rowEl.PopoverMenu(func(m *mui.Menu) {
+								a.buildWorkflowContextMenu(c, m, item)
+							})
+							rowEl.Children(func() {
+								mui.Text(item.Name).
+									Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(titleCol), s.NoWrap(true)).
+									TooltipTruncated()
+
+								mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+									subMeta := fmt.Sprintf("%dG", item.MinVramGB)
+									if len(item.Tags) > 0 {
+										subMeta = fmt.Sprintf("%s · %dG", item.Tags[0], item.MinVramGB)
+									}
+									mui.Text(subMeta).Style(StMeta)
+									a.renderWorkflowListStatus(item, comfyInst, pubMap[item.ID], r)
+								})
+							})
+						}
+					})
+				})
+			})
+
+			// Bottom pinned rail action: Workflow Guide
+			mui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(10),
+				s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(ColDivider),
+			).Children(func() {
+				mui.ButtonBase().Label("工作流指南").
+					Tooltip("如何让自定义工作流在 Photoshop 中使用").
+					Style(
+						s.Width(s.Fill), s.Height(30), s.Radius(8),
+						s.Align(s.Center), s.Justify(s.Center), s.Gap(6),
+						s.Background(s.Transparent), s.TextColor(ColTextMuted),
+						s.FontSize(11), s.FontWeight(s.Medium),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+						mui.Animate(trControl),
+					).
+					OnClick(func() { a.ComfyGuideOpen.Set(true) }).
+					Children(func() {
+						mui.Icon(svgBook).Style(s.Width(13), s.Height(13))
+						mui.Text("工作流指南").Style(s.NoWrap(true))
+					})
+			})
+		})
+
+		// Right Detail Pane: Connection & Environment OR Selected Workflow
+		mui.Column().Style(s.Grow(1), s.Width(0), s.Height(s.Fill)).Children(func() {
+			mui.DynamicOn(func() bool {
+				return a.ActiveTab.Get() == "models" || strings.HasPrefix(a.ComfySection.Get(), "wf:")
+			}, func(showWf bool) {
+				if showWf {
+					a.renderWorkflowDetailPane(c)
+				} else {
+					a.renderComfyConnectPane(c)
+				}
+			})
 		})
 	})
+}
 
-	// 2. Scrollable body
+func (a *App) renderComfyConnectPane(c *mui.Context) {
 	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
-		mui.Column().Style(StBodyPad).Children(func() {
+		mui.Column().Style(s.Width(s.Fill), s.Padding(26, 32), s.Gap(18)).Children(func() {
+			renderPageHeading("连接与环境", func() {
+				mui.Dynamic(func() {
+					inst := a.ComfyInstance.Get()
+					scanning := a.ComfyScanning.Get()
+					if inst == nil {
+						renderIconButton(svgRefresh, "重新扫描", StBtnIcon, func() { a.rescanComfyAuto(c) }).Disabled(scanning)
+						return
+					}
+					renderIconButton(svgFolder, "打开 ComfyUI 目录", StBtnIcon, func() { openFolderOrToast(c, inst.RootDir) })
+					if discovered := a.ComfyDiscovered.Get(); len(discovered) > 1 {
+						mui.Button(fmt.Sprintf("切换实例 (%d)", len(discovered))).Style(StBtnSecondary).
+							Tooltip("在已发现的 ComfyUI 之间切换").
+							Disabled(a.ComfyBusy.Get() || scanning).
+							OnClick(func() { a.openComfyPicker("选择 ComfyUI", a.ComfyDiscovered.Peek()) })
+					}
+					mui.Button("切换目录").Style(StBtnSecondary).
+						Tooltip("选择其他 ComfyUI 目录").
+						Disabled(a.ComfyBusy.Get() || scanning).
+						OnClick(func() { a.browseForComfyDir(c) })
+					renderIconButton(svgRefresh, "刷新状态", StBtnIcon, func() {
+						a.refreshComfyAsync(c, func(_ *comfydetect.ComfyInstance) {
+							c.Toast("已刷新")
+						})
+					}).Disabled(a.ComfyBusy.Get() || scanning)
+				})
+			})
+
 			mui.Show(func() bool {
 				return a.ComfyRestartNotice.Get() != "" && a.ComfyInstance.Get() != nil
 			}, func() {
-				mui.Row().Style(StNoticeSubtle, s.BorderColor(s.RGBA(67, 185, 107, 0.35)), s.Align(s.Center), stBannerAnim).Children(func() {
-					mui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+				mui.Row().Style(StNoticeSubtle, s.Background(s.RGBA(111, 207, 151, 0.08)), s.Align(s.Center), stBannerAnim).Children(func() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 						renderDot(ColSuccess)
 						mui.Text(func() string {
 							return a.ComfyRestartNotice.Get()
@@ -61,6 +225,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 					})
 				})
 			})
+
 			mui.Dynamic(func() {
 				inst := a.ComfyInstance.Get()
 				if inst == nil {
@@ -98,12 +263,13 @@ func (a *App) renderComfyModule(c *mui.Context) {
 					return
 				}
 
-				// Card 1: ComfyUI Info + Launch Entry + ComfyUI-Henjicc Node
-				mui.Column().Style(StCard, s.Gap(12)).Children(func() {
-					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+				// Group 1 (Single-layer surface): Instance Info + Launcher + ComfyUI-Henjicc Node
+				mui.Column().Style(StGroupSurface).Children(func() {
+					// Row 1: Instance identity
+					mui.Row().Style(s.Width(s.Fill), s.Padding(14, 16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 						mui.Row().Style(s.Align(s.Center), s.Gap(12), s.Grow(1), s.Width(0)).Children(func() {
 							if svgComfyTile != nil {
-								mui.Image(svgComfyTile).Style(s.Width(30), s.Height(30))
+								mui.Image(svgComfyTile).Style(s.Width(32), s.Height(32), s.NoShrink(true))
 							}
 							mui.Column().Style(s.Gap(3), s.Grow(1), s.Width(0)).Children(func() {
 								mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -122,18 +288,13 @@ func (a *App) renderComfyModule(c *mui.Context) {
 								mui.Text(inst.RootDir).Style(StPath).TooltipTruncated()
 							})
 						})
-						renderIconButton(svgRefresh, "刷新状态", StBtnIcon, func() {
-							a.refreshComfyAsync(c, func(_ *comfydetect.ComfyInstance) {
-								c.Toast("已刷新")
-							})
-						}).Disabled(a.ComfyBusy.Get() || a.ComfyScanning.Get())
 					})
 
-					renderDivider()
+					renderGroupDivider()
 
-					// Launcher row: shows detected/chosen startup script or exe, supports switching, custom pick, and 1-click launch
-					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-						mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+					// Row 2: Launcher selector & start button
+					mui.Row().Style(s.Width(s.Fill), s.Padding(12, 16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						mui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.Width(0)).Children(func() {
 							mui.Text("启动方式").Style(StMeta)
 							if len(inst.Launchers) > 1 {
 								labels := make([]string, 0, len(inst.Launchers))
@@ -141,7 +302,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 									labels = append(labels, l.Label)
 								}
 								sel := mui.Select(a.ComfyLauncherPick, labels).
-									Style(s.Width(220), s.Height(28), mui.Animate(trControl)).
+									Style(s.Width(210), s.Height(28), mui.Animate(trControl)).
 									Tooltip("选择启动文件")
 								sel.OnChange(func() {
 									a.onSelectComfyLauncher(c, inst, a.ComfyLauncherPick.Peek())
@@ -168,10 +329,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 								if a.ComfyLaunching.Get() {
 									launchLabel = "启动中…"
 								}
-								launchTip := "在独立窗口中运行，关闭安装器后不受影响"
-								if runtime.GOOS == "darwin" {
-									launchTip = "在独立窗口中运行，关闭安装器后不受影响"
-								}
+								launchTip := "在独立窗口中运行，关闭管理器后不受影响"
 								if len(inst.Launchers) == 0 {
 									launchTip = "选择启动文件并运行"
 								}
@@ -183,10 +341,10 @@ func (a *App) renderComfyModule(c *mui.Context) {
 						})
 					})
 
-					renderDivider()
+					renderGroupDivider()
 
-					// ComfyUI-Henjicc node status & action (right-click for reinstall / open folder)
-					nodeRow := mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12))
+					// Row 3: ComfyUI-Henjicc node status & action
+					nodeRow := mui.Row().Style(s.Width(s.Fill), s.Padding(12, 16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12))
 					nodeRow.PopoverMenu(func(m *mui.Menu) {
 						a.buildComfyNodeContextMenu(c, m, inst)
 					})
@@ -242,14 +400,17 @@ func (a *App) renderComfyModule(c *mui.Context) {
 					})
 
 					if inst.HenjiccHasGit {
-						mui.Checkbox(a.AllowOverwriteGit, "允许覆盖 Git 仓库中的节点")
+						mui.Box().Style(s.Padding(0, 16, 12, 16)).Children(func() {
+							mui.Checkbox(a.AllowOverwriteGit, "允许覆盖 Git 仓库中的节点")
+						})
 					}
 				})
-				// Card 2: Bridge Endpoint (auto-read from running process / launch script / config)
-				mui.Column().Style(StCard, s.Gap(10)).Children(func() {
+
+				// Section 2: Service Endpoint DIRECTLY on canvas (zero card-in-card input!)
+				mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 						mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-							mui.Text("服务地址").Style(StSection)
+							mui.Text("服务地址").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
 							if inst.EndpointSource != "" && inst.EndpointSource != "默认" {
 								mui.Text("来源：" + inst.EndpointSource).Style(StMeta)
 							}
@@ -263,8 +424,10 @@ func (a *App) renderComfyModule(c *mui.Context) {
 						}
 					})
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
-						mui.TextInput(a.ComfyEndpoint).Placeholder("http://127.0.0.1:8188").Style(s.Grow(1), s.Width(0), s.Height(28), mui.Animate(trControl))
-						mui.Button("打开网页").Style(StBtnSecondary).
+						mui.TextInput(a.ComfyEndpoint).
+							Placeholder("http://127.0.0.1:8188").
+							Style(StFlatInput, s.Grow(1), s.Width(0))
+						mui.Button("打开网页").Style(StBtnSecondary, s.Height(36)).
 							Tooltip(func() string {
 								cur := a.ComfyInstance.Get()
 								if cur == nil || !cur.Running {
@@ -290,7 +453,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 									a.openExternalURL(c, ep)
 								}
 							})
-						mui.Button("测试连接").Style(StBtnSecondary).
+						mui.Button("测试连接").Style(StBtnSecondary, s.Height(36)).
 							Tooltip(func() string {
 								if strings.TrimSpace(a.ComfyEndpoint.Get()) == "" {
 									return "请先填写服务地址"
@@ -323,10 +486,10 @@ func (a *App) renderComfyModule(c *mui.Context) {
 					})
 				})
 
-				// Card 3: Zero-Copy Extra Model Paths
-				mui.Column().Style(StCard, s.Gap(10)).Children(func() {
+				// Section 3: External Model Directories (single-layer surface, zero nesting)
+				mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						mui.Text("外部模型目录").Style(StSection)
+						mui.Text("外部模型目录").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
 						renderIconButton(svgPlus, "添加模型目录", StBtnIcon, func() { a.browseExtraModelDir(c, inst) })
 					})
 
@@ -334,54 +497,45 @@ func (a *App) renderComfyModule(c *mui.Context) {
 					if len(dirs) == 0 {
 						mui.Text("未添加，仅使用默认 models 目录").Style(StMeta)
 					} else {
-						for _, d := range dirs {
-							dirItem := d
-							mui.Row().Style(StSubCard, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-								mui.Column().Style(s.Gap(2), s.Grow(1), s.Width(0)).Children(func() {
-									mui.Text(dirItem.BasePath).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
-									mui.Text(fmt.Sprintf("%d 个模型文件", dirItem.ModelCount)).Style(StMeta)
-								})
-								if dirItem.Managed {
-									renderIconButton(svgTrash, "移除", StBtnIconDanger, func() {
-										if err := comfyext.UnmountModelDir(inst.ExtraPathsFile, dirItem.Key); err != nil {
-											c.Toast("移除失败：" + err.Error())
-											return
-										}
-										if cur := a.ComfyInstance.Peek(); cur != nil && samePathFold(cur.RootDir, inst.RootDir) {
-											a.SetComfyInstance(cur, false)
-										}
-										c.Toast("已移除")
-									})
-								} else {
-									sourceLabel := dirItem.Source
-									if sourceLabel == "" {
-										sourceLabel = "原有配置"
-									}
-									mui.Text(sourceLabel).Style(StMeta)
+						mui.Column().Style(StGroupSurface).Children(func() {
+							for i, d := range dirs {
+								dirItem := d
+								if i > 0 {
+									renderGroupDivider()
 								}
-							})
-						}
+								mui.Row().Style(s.Width(s.Fill), s.Padding(11, 16), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+									mui.Column().Style(s.Gap(2), s.Grow(1), s.Width(0)).Children(func() {
+										mui.Text(dirItem.BasePath).Style(s.FontSize(12), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
+										mui.Text(fmt.Sprintf("%d 个模型文件", dirItem.ModelCount)).Style(StMeta)
+									})
+									if dirItem.Managed {
+										renderIconButton(svgTrash, "移除", StBtnIconDanger, func() {
+											if err := comfyext.UnmountModelDir(inst.ExtraPathsFile, dirItem.Key); err != nil {
+												c.Toast("移除失败：" + err.Error())
+												return
+											}
+											if cur := a.ComfyInstance.Peek(); cur != nil && samePathFold(cur.RootDir, inst.RootDir) {
+												a.SetComfyInstance(cur, false)
+											}
+											c.Toast("已移除")
+										})
+									} else {
+										sourceLabel := dirItem.Source
+										if sourceLabel == "" {
+											sourceLabel = "原有配置"
+										}
+										mui.Text(sourceLabel).Style(StMeta)
+									}
+								})
+							}
+						})
 					}
 				})
+
+				if msg := a.ComfyStatusMsg.Get(); msg != "" {
+					mui.Text(msg).Style(StMeta)
+				}
 			})
-		})
-	})
-
-	// 3. Clean footer (zero dev-only clutter in main UI!)
-	mui.Row().Style(StModuleFooter).Children(func() {
-		mui.Text(func() string {
-			if msg := a.ComfyStatusMsg.Get(); msg != "" {
-				return msg
-			}
-			return ""
-		}).Style(StMeta)
-
-		mui.Dynamic(func() {
-			if a.ComfyInstance.Get() != nil {
-				mui.Button("工作流与模型").Style(StBtnPillSecondary).OnClick(func() {
-					a.ActiveTab.Set("models")
-				})
-			}
 		})
 	})
 }

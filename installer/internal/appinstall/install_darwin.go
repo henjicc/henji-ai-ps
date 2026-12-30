@@ -256,6 +256,10 @@ func InstallOrUpgrade(opts InstallOptions) (*InstallResult, error) {
 	}
 
 	if desktopPath, err := DesktopShortcutPath(); err == nil {
+		legacyDesktop := filepath.Join(filepath.Dir(desktopPath), LegacyMacShortcut)
+		if _, stErr := os.Lstat(legacyDesktop); stErr == nil {
+			_ = os.Remove(legacyDesktop)
+		}
 		if opts.CreateDesktopLnk {
 			_ = CreateShortcut(desktopPath, shortcutTarget, resolvedDir, AppDisplayName, shortcutTarget, 0)
 		} else if _, stErr := os.Lstat(desktopPath); stErr == nil {
@@ -706,6 +710,10 @@ func UninstallApp(opts UninstallOptions) error {
 	if desktopPath, err := DesktopShortcutPath(); err == nil {
 		if _, stErr := os.Lstat(desktopPath); stErr == nil {
 			_ = os.Remove(desktopPath)
+		}
+		legacyDesktop := filepath.Join(filepath.Dir(desktopPath), LegacyMacShortcut)
+		if _, stErr := os.Lstat(legacyDesktop); stErr == nil {
+			_ = os.Remove(legacyDesktop)
 		}
 	}
 

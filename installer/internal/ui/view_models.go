@@ -18,157 +18,39 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
-func (a *App) renderModelsModule(c *mui.Context) {
-	// 1. Unified 48px draggable header
-	renderModuleHeader("工作流与模型", func() {
-		mui.Select(a.MirrorChoice, mirrorLabels).
-			Style(s.Width(164), s.Height(28), mui.Animate(trControl)).
-			Tooltip("下载源，失败时自动切换")
-		mui.Button("工作流指南").Style(StBtnSecondary).
-			Tooltip("如何让自定义工作流在 Photoshop 中使用").
-			OnClick(func() { a.ComfyGuideOpen.Set(true) })
-		renderIconButton(svgRefresh, "重新扫描模型", StBtnIcon, func() {
-			a.RefreshWorkflowMatches()
-			c.Toast("已重新扫描")
-		})
-	})
+func (a *App) renderWorkflowDetailPane(c *mui.Context) {
+	// Scrollable workflow detail & model slots (no double top header)
+	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
+		mui.Column().Style(s.Width(s.Fill), s.Padding(26, 32), s.Gap(16)).Children(func() {
+			mui.Dynamic(func() {
+				_ = a.SelectedWfID.Get()
+				wf := a.currentWorkflow()
+				if wf == nil {
+					mui.Text("暂无工作流").Style(StMuted)
+					return
+				}
+				matches := a.SlotMatches.Get()
+				comfyInst := a.ComfyInstance.Get()
+				pubMap := a.PublishedWfs.Get()
+				localSt := a.LocalWfStatus.Get()[wf.ID]
+				_, _, bannerFuzzyCnt, bannerMissingBytes := summarizeSlots(matches)
+				bannerAllReady := comfyInst != nil && comfyInst.HenjiccInstalled && bannerFuzzyCnt == 0 && bannerMissingBytes == 0
+				bannerGateTip := ""
+				if comfyInst != nil && !comfyInst.HenjiccInstalled {
+					bannerGateTip = "请先安装 ComfyUI-Henjicc 节点"
+				} else if bannerFuzzyCnt > 0 || bannerMissingBytes > 0 {
+					bannerGateTip = "请先下载或确认所需模型"
+				}
 
-	// 2. Master-detail split workspace
-	mui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
-		// Left Master Workflow List (8 official models with at-a-glance readiness)
-		mui.ScrollView().Style(
-			s.Width(232), s.Height(s.Fill),
-			s.Background(ColHeaderFooter),
-			s.BorderWidth(0, 1, 0, 0), s.BorderColor(ColDivider),
-		).Children(func() {
-			mui.Column().Style(s.Width(s.Fill), s.Padding(10), s.Gap(3)).Children(func() {
-				mui.Dynamic(func() {
-					selID := a.SelectedWfID.Get()
-					pubMap := a.PublishedWfs.Get()
-					readinessMap := a.WorkflowReadiness.Get()
-					comfyInst := a.ComfyInstance.Get()
-
-					for _, wf := range a.ManifestData.Workflows {
-						item := wf
-						active := item.ID == selID
-						rowBg := s.Transparent
-						if active {
-							rowBg = ColCard
-						}
-						r := readinessMap[item.ID]
-						rowEl := mui.Column().
-							Style(
-								s.Width(s.Fill),
-								s.Padding(8, 10),
-								s.Gap(3),
-								s.Radius(6),
-								s.Background(rowBg),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(ColCard)),
-								mui.Animate(trControl),
-							).
-							OnClick(func() {
-								a.SelectWorkflow(item.ID)
-							})
-						rowEl.PopoverMenu(func(m *mui.Menu) {
-							a.buildWorkflowContextMenu(c, m, item)
-						})
-						rowEl.Children(func() {
-							titleCol := ColTextMuted
-							if active {
-								titleCol = ColText
+				// Borderless workflow title + mirror selector + rescan icon
+				mui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+						mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+							mui.Text(wf.Name).Style(s.Of(StPageTitle, s.NoWrap(true))).TooltipTruncated()
+							mui.Text(fmt.Sprintf("≥ %d GB", wf.MinVramGB)).Style(StTagMuted)
+							if len(wf.Tags) > 1 {
+								mui.Text(wf.Tags[1]).Style(StTagMuted)
 							}
-							mui.Text(item.Name).
-								Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(titleCol), s.NoWrap(true)).
-								TooltipTruncated()
-
-							mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-								subMeta := fmt.Sprintf("%dG", item.MinVramGB)
-								if len(item.Tags) > 0 {
-									subMeta = fmt.Sprintf("%s · %dG", item.Tags[0], item.MinVramGB)
-								}
-								mui.Text(subMeta).Style(StMeta)
-
-								a.renderWorkflowListStatus(item, comfyInst, pubMap[item.ID], r)
-							})
-						})
-					}
-				})
-			})
-		})
-
-		// Right Detail & 3-Tier Model List
-		mui.ScrollView().Style(s.Grow(1), s.Width(0), s.Height(s.Fill)).Children(func() {
-			mui.Column().Style(s.Width(s.Fill), s.Padding(18, 22), s.Gap(14)).Children(func() {
-				mui.Dynamic(func() {
-					_ = a.SelectedWfID.Get()
-					wf := a.currentWorkflow()
-					if wf == nil {
-						mui.Text("暂无工作流").Style(StMuted)
-						return
-					}
-					matches := a.SlotMatches.Get()
-					comfyInst := a.ComfyInstance.Get()
-					pubMap := a.PublishedWfs.Get()
-					localSt := a.LocalWfStatus.Get()[wf.ID]
-					_, _, bannerFuzzyCnt, bannerMissingBytes := summarizeSlots(matches)
-					bannerAllReady := comfyInst != nil && comfyInst.HenjiccInstalled && bannerFuzzyCnt == 0 && bannerMissingBytes == 0
-					bannerGateTip := ""
-					if comfyInst != nil && !comfyInst.HenjiccInstalled {
-						bannerGateTip = "请先安装 ComfyUI-Henjicc 节点"
-					} else if bannerFuzzyCnt > 0 || bannerMissingBytes > 0 {
-						bannerGateTip = "请先下载或确认所需模型"
-					}
-
-					if comfyInst == nil {
-						mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-							renderStatusInline(ColWarning, "请先选择 ComfyUI 目录")
-							mui.Button("选择目录").Style(StBtnSecondary).OnClick(func() {
-								a.ActiveTab.Set("comfy")
-							})
-						})
-					} else if localSt.UpdateAvailable {
-						mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-							if localSt.UserModified {
-								renderStatusInline(ColLink, fmt.Sprintf("官方模板有新版本 v%d", localSt.LatestVersion))
-								mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-									mui.Button("预览新版").Style(StBtnSecondary).
-										Tooltip("单独打开新版模板，不影响当前工作流").
-										Disabled(a.ModelsBusy.Get()).
-										OnClick(func() { a.previewUpdatedTemplate(c, *wf, matches) })
-									updateTip := "当前文件会备份到 痕迹AI/备份/"
-									if !bannerAllReady && bannerGateTip != "" {
-										updateTip = bannerGateTip
-									}
-									mui.Button("备份并更新同步").Style(StBtnSecondary).
-										Tooltip(updateTip).
-										Disabled(a.ModelsBusy.Get() || !bannerAllReady).
-										OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
-								})
-							} else {
-								renderStatusInline(ColLink, fmt.Sprintf("官方模板有新版本 v%d", localSt.LatestVersion))
-								updateTip := "更新工作流并同步到 PS"
-								if !bannerAllReady && bannerGateTip != "" {
-									updateTip = bannerGateTip
-								}
-								mui.Button("更新并同步").Style(StBtnSecondary).
-									Tooltip(updateTip).
-									Disabled(a.ModelsBusy.Get() || !bannerAllReady).
-									OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
-							}
-						})
-					}
-
-					// Borderless airy workflow heading with official full model name & concise spec tags
-					mui.Column().Style(s.Width(s.Fill), s.Gap(5)).Children(func() {
-						mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-							mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
-								mui.Text(wf.Name).Style(s.Of(StTitle, s.NoWrap(true))).TooltipTruncated()
-								mui.Text(fmt.Sprintf("≥ %d GB", wf.MinVramGB)).Style(StTagMuted)
-								if len(wf.Tags) > 1 {
-									mui.Text(wf.Tags[1]).Style(StTagMuted)
-								}
-							})
 							if pubMap[wf.ID] {
 								if localSt.UserModified {
 									renderStatusInline(ColSuccess, "已同步 · 有修改")
@@ -179,34 +61,81 @@ func (a *App) renderModelsModule(c *mui.Context) {
 								renderStatusInline(ColWarning, "本地已修改")
 							}
 						})
-						mui.Text(wf.Summary).Style(StMuted)
-					})
-
-					renderDivider()
-
-					readyReq, totalReq, _, _ := summarizeSlots(matches)
-					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-						mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-							mui.Text("模型").Style(StSection)
-							if dlRoot, isShared := resolveDownloadModelsRoot(comfyInst); isShared {
-								mui.Text("共享目录").Style(StTagMuted).Tooltip("下载到：" + dlRoot)
-							}
+						mui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+							mui.Select(a.MirrorChoice, mirrorLabels).
+								Style(s.Width(156), s.Height(28), mui.Animate(trControl)).
+								Tooltip("下载源，失败时自动切换")
+							renderIconButton(svgRefresh, "重新扫描模型", StBtnIcon, func() {
+								a.RefreshWorkflowMatches()
+								c.Toast("已重新扫描")
+							})
 						})
-						mui.Text(fmt.Sprintf("%d/%d 可用", readyReq, totalReq)).Style(StMeta)
 					})
+					mui.Text(wf.Summary).Style(StMuted)
+				})
 
-					mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-						for _, sm := range matches {
-							a.renderModelSlotCard(c, *wf, sm, comfyInst)
+				if comfyInst == nil {
+					mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+						renderStatusInline(ColWarning, "请先选择 ComfyUI 目录")
+						mui.Button("去连接").Style(StBtnSecondary).OnClick(func() {
+							a.ComfySection.Set("connect")
+							a.ActiveTab.Set("comfy")
+						})
+					})
+				} else if localSt.UpdateAvailable {
+					mui.Row().Style(StNoticeSubtle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						if localSt.UserModified {
+							renderStatusInline(ColLink, fmt.Sprintf("官方模板有新版本 v%d", localSt.LatestVersion))
+							mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+								mui.Button("预览新版").Style(StBtnSecondary).
+									Tooltip("单独打开新版模板，不影响当前工作流").
+									Disabled(a.ModelsBusy.Get()).
+									OnClick(func() { a.previewUpdatedTemplate(c, *wf, matches) })
+								updateTip := "当前文件会备份到 痕迹AI/备份/"
+								if !bannerAllReady && bannerGateTip != "" {
+									updateTip = bannerGateTip
+								}
+								mui.Button("备份并更新同步").Style(StBtnSecondary).
+									Tooltip(updateTip).
+									Disabled(a.ModelsBusy.Get() || !bannerAllReady).
+									OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
+							})
+						} else {
+							renderStatusInline(ColLink, fmt.Sprintf("官方模板有新版本 v%d", localSt.LatestVersion))
+							updateTip := "更新工作流并同步到 PS"
+							if !bannerAllReady && bannerGateTip != "" {
+								updateTip = bannerGateTip
+							}
+							mui.Button("更新并同步").Style(StBtnSecondary).
+								Tooltip(updateTip).
+								Disabled(a.ModelsBusy.Get() || !bannerAllReady).
+								OnClick(func() { a.resetWorkflowToOfficial(c, *wf, matches) })
 						}
 					})
+				}
+
+				readyReq, totalReq, _, _ := summarizeSlots(matches)
+				mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(4, 0, 0, 0)).Children(func() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+						mui.Text("模型").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
+						if dlRoot, isShared := resolveDownloadModelsRoot(comfyInst); isShared {
+							mui.Text("共享目录").Style(StTagMuted).Tooltip("下载到：" + dlRoot)
+						}
+					})
+					mui.Text(fmt.Sprintf("%d/%d 可用", readyReq, totalReq)).Style(StMeta)
+				})
+
+				mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+					for _, sm := range matches {
+						a.renderModelSlotCard(c, *wf, sm, comfyInst)
+					}
 				})
 			})
 		})
 	})
 
-	// 3. Calm dual-exit footer (Download missing + Open in ComfyUI + Sync/Update to PS)
-	mui.Row().Style(StModuleFooter).Children(func() {
+	// Calm dual-exit footer (Download missing + Open in ComfyUI + Sync/Update to PS)
+	mui.Row().Style(StModuleFooter, s.Padding(0, 32)).Children(func() {
 		mui.Text(func() string {
 			_ = a.SelectedWfID.Get()
 			wf := a.currentWorkflow()

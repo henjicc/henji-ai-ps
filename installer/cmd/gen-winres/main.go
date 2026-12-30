@@ -101,7 +101,7 @@ func loadConfig(path string) (mygoConfig, error) {
 		return mygoConfig{}, err
 	}
 	if cfg.Name == "" {
-		cfg.Name = "痕迹 AI（Photoshop 版）安装器"
+		cfg.Name = "痕迹AI - PS版"
 	}
 	if cfg.Version == "" {
 		cfg.Version = "1.0.0"

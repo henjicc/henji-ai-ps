@@ -1,0 +1,939 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	mui "github.com/egoist/mygo/ui"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
+)
+
+const extensionSkillPromptTemplate = `请帮我开发一个「痕迹AI - PS版」的 .hjps 扩展包（ZIP 归档，后缀 .hjps）。
+包内必须包含：
+1. manifest.json（含 schemaVersion: 1, id, name, version, author, description, entry: "connector.js", auth, permissions, contributes）
+2. connector.js（ESM 导出，实现 provider/models/tools/commands 处理函数）
+打包完成后直接将 .hjps 文件拖入「痕迹AI - PS版」管理器即可安装。`
+
+// RefreshServices reloads live cloud provider enabled/API-key state, model visibility,
+// and installed .hjps extensions from the shared companion config directory.
+func (a *App) RefreshServices() {
+	if a.SyncStore == nil {
+		// Initialize defaults for test/headless mode without touching real user files.
+		a.ServiceProvidersSnap.Set(a.SyncStore.LoadProviderSnapshots())
+		a.ServiceHiddenImages.Set(a.SyncStore.HiddenImageModels())
+		a.ServiceDisabledLLMs.Set(a.SyncStore.DisabledLLMModels())
+		a.Extensions.Set(nil)
+		return
+	}
+	a.ServiceProvidersSnap.Set(a.SyncStore.LoadProviderSnapshots())
+	a.ServiceHiddenImages.Set(a.SyncStore.HiddenImageModels())
+	a.ServiceDisabledLLMs.Set(a.SyncStore.DisabledLLMModels())
+	a.Extensions.Set(a.SyncStore.ListExtensions())
+
+	// Hydrate API key draft for currently selected cloud provider.
+	sec := a.ServiceSection.Peek()
+	if strings.HasPrefix(sec, "prov:") {
+		pid := strings.TrimPrefix(sec, "prov:")
+		a.loadProviderAPIKeyDraft(pid)
+	}
+}
+
+func (a *App) selectServiceSection(sec string) {
+	a.ServiceSection.Set(sec)
+	a.ServiceAPIKeyReveal.Set(false)
+	a.ServiceOtherModelsOpen.Set(false)
+	if strings.HasPrefix(sec, "prov:") {
+		pid := strings.TrimPrefix(sec, "prov:")
+		a.loadProviderAPIKeyDraft(pid)
+	}
+}
+
+func (a *App) loadProviderAPIKeyDraft(pid string) {
+	a.lastLoadedServiceProv = pid
+	key := ""
+	if a.SyncStore != nil {
+		key = a.SyncStore.GetAPIKey(pid)
+	}
+	a.ServiceAPIKeyDraft.Set(key)
+}
+
+func (a *App) saveCurrentProviderAPIKey(c *mui.Context, pid string) {
+	val := a.ServiceAPIKeyDraft.Peek()
+	if a.SyncStore != nil {
+		if err := a.SyncStore.SaveAPIKey(pid, val); err != nil {
+			if c != nil {
+				c.Toast("保存密钥失败：" + err.Error())
+			}
+			return
+		}
+		a.ServiceProvidersSnap.Set(a.SyncStore.LoadProviderSnapshots())
+	} else {
+		// In-memory update when SyncStore is nil (unit tests).
+		prev := a.ServiceProvidersSnap.Peek()
+		next := make(map[string]companionsync.ProviderSnapshot, len(prev)+1)
+		for k, v := range prev {
+			next[k] = v
+		}
+		cur := next[pid]
+		cur.HasKey = strings.TrimSpace(val) != ""
+		next[pid] = cur
+		a.ServiceProvidersSnap.Set(next)
+	}
+}
+
+func (a *App) toggleCloudProvider(c *mui.Context, pid string, enabled bool) {
+	if a.SyncStore != nil {
+		if err := a.SyncStore.SetProviderEnabled(pid, enabled); err != nil {
+			if c != nil {
+				c.Toast("保存失败：" + err.Error())
+			}
+			return
+		}
+		a.ServiceProvidersSnap.Set(a.SyncStore.LoadProviderSnapshots())
+		return
+	}
+	prev := a.ServiceProvidersSnap.Peek()
+	next := make(map[string]companionsync.ProviderSnapshot, len(prev)+1)
+	for k, v := range prev {
+		next[k] = v
+	}
+	cur := next[pid]
+	cur.Enabled = enabled
+	next[pid] = cur
+	a.ServiceProvidersSnap.Set(next)
+}
+
+func (a *App) toggleImageModel(c *mui.Context, modelID string, enabled bool) {
+	if a.SyncStore != nil {
+		if err := a.SyncStore.SetImageModelEnabled(modelID, enabled); err != nil {
+			if c != nil {
+				c.Toast("保存失败：" + err.Error())
+			}
+			return
+		}
+		a.ServiceHiddenImages.Set(a.SyncStore.HiddenImageModels())
+		return
+	}
+	prev := a.ServiceHiddenImages.Peek()
+	next := make(map[string]bool, len(prev)+1)
+	for k, v := range prev {
+		next[k] = v
+	}
+	if enabled {
+		delete(next, modelID)
+	} else {
+		next[modelID] = true
+	}
+	a.ServiceHiddenImages.Set(next)
+}
+
+func (a *App) setAllProviderImageModels(c *mui.Context, pid string, enabled bool) {
+	includeLegacy := a.ServiceOtherModelsOpen.Peek()
+	if a.SyncStore != nil {
+		if err := a.SyncStore.SetAllProviderImageModelsEnabled(pid, enabled, includeLegacy); err != nil {
+			if c != nil {
+				c.Toast("保存失败：" + err.Error())
+			}
+			return
+		}
+		a.ServiceHiddenImages.Set(a.SyncStore.HiddenImageModels())
+		return
+	}
+	spec, ok := companionsync.FindCloudProvider(pid)
+	if !ok {
+		return
+	}
+	prev := a.ServiceHiddenImages.Peek()
+	next := make(map[string]bool, len(prev)+len(spec.ImageModels))
+	for k, v := range prev {
+		next[k] = v
+	}
+	for _, m := range spec.ImageModels {
+		if !includeLegacy && m.DefaultHidden {
+			continue
+		}
+		if enabled {
+			delete(next, m.ID)
+		} else {
+			next[m.ID] = true
+		}
+	}
+	a.ServiceHiddenImages.Set(next)
+}
+
+func (a *App) toggleLLMModel(c *mui.Context, pid, modelID string, enabled bool) {
+	if a.SyncStore != nil {
+		if err := a.SyncStore.SetLLMModelEnabled(pid, modelID, enabled); err != nil {
+			if c != nil {
+				c.Toast("保存失败：" + err.Error())
+			}
+			return
+		}
+		a.ServiceDisabledLLMs.Set(a.SyncStore.DisabledLLMModels())
+		return
+	}
+	key := companionsync.LLMModelStorageKey(pid, modelID)
+	prev := a.ServiceDisabledLLMs.Peek()
+	next := make(map[string]bool, len(prev)+1)
+	for k, v := range prev {
+		next[k] = v
+	}
+	if enabled {
+		delete(next, key)
+	} else {
+		next[key] = true
+	}
+	a.ServiceDisabledLLMs.Set(next)
+}
+
+func (a *App) setAllProviderLLMModels(c *mui.Context, pid string, enabled bool) {
+	if a.SyncStore != nil {
+		if err := a.SyncStore.SetAllProviderLLMModelsEnabled(pid, enabled); err != nil {
+			if c != nil {
+				c.Toast("保存失败：" + err.Error())
+			}
+			return
+		}
+		a.ServiceDisabledLLMs.Set(a.SyncStore.DisabledLLMModels())
+		return
+	}
+	spec, ok := companionsync.FindCloudProvider(pid)
+	if !ok {
+		return
+	}
+	prev := a.ServiceDisabledLLMs.Peek()
+	next := make(map[string]bool, len(prev)+len(spec.LLMModels))
+	for k, v := range prev {
+		next[k] = v
+	}
+	for _, m := range spec.LLMModels {
+		key := companionsync.LLMModelStorageKey(pid, m.ID)
+		if enabled {
+			delete(next, key)
+		} else {
+			next[key] = true
+		}
+	}
+	a.ServiceDisabledLLMs.Set(next)
+}
+
+func (a *App) renderServicesModule(c *mui.Context) {
+	mui.Row().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
+		// Left quiet navigation rail (226px): Cloud Services + Extensions + bottom tools
+		mui.Column().Style(
+			s.Width(LeftRailW),
+			s.Height(s.Fill),
+			s.Background(ColCanvas),
+			s.BorderWidth(0, 1, 0, 0),
+			s.BorderColor(ColDivider),
+			s.NoShrink(true),
+		).Children(func() {
+			mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
+				mui.Column().Style(s.Width(s.Fill), s.Padding(12, 10), s.Gap(2)).Children(func() {
+					renderRailSectionLabel("云端服务", nil)
+
+					mui.Dynamic(func() {
+						activeSec := a.ServiceSection.Get()
+						snaps := a.ServiceProvidersSnap.Get()
+						for _, prov := range companionsync.CloudProviders() {
+							p := prov
+							secID := "prov:" + p.ID
+							active := activeSec == secID
+							snap, hasSnap := snaps[p.ID]
+							if !hasSnap {
+								snap.Enabled = p.DefaultEnabled
+							}
+							rowBg := s.Transparent
+							textCol := ColTextMuted
+							if active {
+								rowBg = ColRailItemAct
+								textCol = ColText
+							}
+							mui.ButtonBase().Label(p.Name).
+								Style(
+									s.Width(s.Fill),
+									s.Height(34),
+									s.Padding(0, 10),
+									s.Radius(8),
+									s.Align(s.Center),
+									s.Justify(s.SpaceBetween),
+									s.Gap(8),
+									s.Background(rowBg),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(ColRailItemHover)),
+									mui.Animate(trControl),
+								).
+								OnClick(func() { a.selectServiceSection(secID) }).
+								Children(func() {
+									mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0)).Children(func() {
+										if ic := providerIconSVG(p.ID); ic != nil {
+											mui.Image(ic).Style(s.Width(17), s.Height(17), s.NoShrink(true))
+										}
+										mui.Text(p.Name).Style(
+											s.FontSize(12),
+											s.FontWeight(s.Medium),
+											s.TextColor(textCol),
+											s.NoWrap(true),
+										).TooltipTruncated()
+									})
+									if snap.Enabled && snap.HasKey {
+										renderDot(ColSuccess)
+									} else if !snap.Enabled {
+										mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.14)))
+									}
+								})
+						}
+					})
+
+					mui.Box().Style(s.Height(10))
+
+					renderRailSectionLabel("扩展", func() {
+						mui.ButtonBase().Label("导入扩展").Tooltip("导入 .hjps 扩展包").
+							Style(
+								s.Width(22), s.Height(22), s.Radius(6),
+								s.Align(s.Center), s.Justify(s.Center),
+								s.Background(s.Transparent), s.TextColor(ColTextMuted),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+								mui.Animate(trControl),
+							).
+							OnClick(func() { a.browseExtensionArchive(c) }).
+							Children(func() {
+								mui.Icon(svgPlus).Style(s.Width(13), s.Height(13))
+							})
+					})
+
+					mui.Dynamic(func() {
+						activeSec := a.ServiceSection.Get()
+						exts := a.Extensions.Get()
+						if len(exts) == 0 {
+							mui.ButtonBase().Label("导入 .hjps 扩展").
+								Style(
+									s.Width(s.Fill),
+									s.Padding(8, 10),
+									s.Radius(8),
+									s.Align(s.Center),
+									s.Gap(8),
+									s.Background(s.Transparent),
+									s.TextColor(ColTextSubtle),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(ColRailItemHover), s.TextColor(ColTextMuted)),
+									mui.Animate(trControl),
+								).
+								OnClick(func() { a.browseExtensionArchive(c) }).
+								Children(func() {
+									mui.Icon(svgPuzzle).Style(s.Width(14), s.Height(14))
+									mui.Text("暂无扩展 · 点击导入").Style(s.FontSize(11), s.NoWrap(true))
+								})
+							return
+						}
+						for _, ext := range exts {
+							item := ext
+							secID := "ext:" + item.Manifest.ID
+							active := activeSec == secID
+							rowBg := s.Transparent
+							textCol := ColTextMuted
+							if active {
+								rowBg = ColRailItemAct
+								textCol = ColText
+							}
+							mui.ButtonBase().Label(item.Manifest.Name).
+								Style(
+									s.Width(s.Fill),
+									s.Height(34),
+									s.Padding(0, 10),
+									s.Radius(8),
+									s.Align(s.Center),
+									s.Justify(s.SpaceBetween),
+									s.Gap(8),
+									s.Background(rowBg),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(ColRailItemHover)),
+									mui.Animate(trControl),
+								).
+								OnClick(func() { a.selectServiceSection(secID) }).
+								Children(func() {
+									mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+										mui.Icon(svgPuzzle).Style(s.Width(15), s.Height(15), s.TextColor(ColLink), s.NoShrink(true))
+										mui.Text(item.Manifest.Name).Style(
+											s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textCol), s.NoWrap(true),
+										).TooltipTruncated()
+									})
+									if item.Enabled {
+										renderDot(ColSuccess)
+									} else {
+										mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.14)))
+									}
+								})
+						}
+					})
+				})
+			})
+
+			// Bottom pinned rail footer: Import .hjps + Dev Skill
+			mui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(10),
+				s.Gap(6),
+				s.BorderWidth(1, 0, 0, 0),
+				s.BorderColor(ColDivider),
+			).Children(func() {
+				mui.ButtonBase().Label("导入 .hjps").
+					Style(
+						s.Grow(1), s.Width(0), s.Height(30), s.Radius(8),
+						s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
+						s.Background(ColSoftBtnBg), s.TextColor(ColText),
+						s.FontSize(11), s.FontWeight(s.Medium),
+						s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSoftBtnHover)),
+						mui.Animate(trControl),
+					).
+					OnClick(func() { a.browseExtensionArchive(c) }).
+					Children(func() {
+						mui.Icon(svgUpload).Style(s.Width(12), s.Height(12))
+						mui.Text("导入 .hjps").Style(s.NoWrap(true))
+					})
+				mui.ButtonBase().Label("开发 Skill").
+					Style(
+						s.Grow(1), s.Width(0), s.Height(30), s.Radius(8),
+						s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
+						s.Background(s.Transparent), s.TextColor(ColTextMuted),
+						s.FontSize(11), s.FontWeight(s.Medium),
+						s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+						mui.Animate(trControl),
+					).
+					OnClick(func() { a.ExtSkillDialogOpen.Set(true) }).
+					Children(func() {
+						mui.Icon(svgBook).Style(s.Width(12), s.Height(12))
+						mui.Text("开发 Skill").Style(s.NoWrap(true))
+					})
+			})
+		})
+
+		// Right detail pane
+		mui.ScrollView().Style(s.Grow(1), s.Width(0), s.Height(s.Fill)).Children(func() {
+			mui.Column().Style(s.Width(s.Fill), s.Padding(28, 34), s.Gap(20)).Children(func() {
+				mui.Dynamic(func() {
+					sec := a.ServiceSection.Get()
+					if strings.HasPrefix(sec, "ext:") {
+						extID := strings.TrimPrefix(sec, "ext:")
+						a.renderExtensionDetail(c, extID)
+						return
+					}
+					pid := strings.TrimPrefix(sec, "prov:")
+					spec, ok := companionsync.FindCloudProvider(pid)
+					if !ok {
+						all := companionsync.CloudProviders()
+						if len(all) == 0 {
+							return
+						}
+						spec = all[0]
+					}
+					a.renderCloudProviderDetail(c, spec)
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.CloudProviderSpec) {
+	snaps := a.ServiceProvidersSnap.Get()
+	snap, ok := snaps[spec.ID]
+	if !ok {
+		snap.Enabled = spec.DefaultEnabled
+	}
+
+	// 1. Provider Header: 42x42 icon tile + Name + directly underneath "获取 API KEY" with balanced 12x12 external-link icon + right Switch
+	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(14)).Children(func() {
+		mui.Row().Style(s.Align(s.Center), s.Gap(13)).Children(func() {
+			mui.Box().Style(
+				s.Width(42), s.Height(42), s.Radius(11),
+				s.Background(s.RGBA(255, 255, 255, 0.055)),
+				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+			).Children(func() {
+				if ic := providerIconSVG(spec.ID); ic != nil {
+					mui.Image(ic).Style(s.Width(22), s.Height(22))
+				} else {
+					mui.Text(spec.ShortBadge).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText))
+				}
+			})
+
+			mui.Column().Style(s.Gap(3)).Children(func() {
+				mui.Text(spec.Name).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
+				if spec.PortalURL != "" {
+					mui.ButtonBase().Label("获取 API KEY").
+						Style(
+							s.Padding(0),
+							s.Align(s.Center),
+							s.Gap(4),
+							s.Background(s.Transparent),
+							s.TextColor(ColLink),
+							s.Cursor(s.CursorPointer),
+							s.Hover(s.TextColor(s.Hex("#82BEFF"))),
+							mui.Animate(trControl),
+						).
+						OnClick(func() { a.openExternalURL(c, spec.PortalURL) }).
+						Children(func() {
+							mui.Text("获取 API KEY").Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
+							mui.Icon(svgExternalLink).Style(s.Width(12), s.Height(12))
+						})
+				}
+			})
+		})
+
+		renderSwitch(snap.Enabled, false, "启用 "+spec.Name, func() {
+			a.toggleCloudProvider(c, spec.ID, !snap.Enabled)
+		})
+	})
+
+	// 2. Flat single-layer API Key input DIRECTLY on canvas (zero outer card wrapping!)
+	mui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			mui.Text("API Key").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
+			if snap.HasKey {
+				renderStatusInline(ColSuccess, "已配置")
+			}
+		})
+		renderFlatSecretInput(
+			a.ServiceAPIKeyDraft,
+			a.ServiceAPIKeyReveal,
+			"输入 "+spec.Name+" API Key",
+			func() { a.saveCurrentProviderAPIKey(c, spec.ID) },
+		)
+	})
+
+	// 3. Models Segmented Switch + Bulk All On / All Off
+	subTab := a.ServiceSubTab.Get()
+	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+		mui.Row().Style(StSegTrack).Children(func() {
+			renderSeg := func(id, label string) {
+				st := StSegItem
+				if subTab == id {
+					st = StSegItemActive
+				}
+				mui.ButtonBase().Label(label).Style(st).OnClick(func() {
+					a.ServiceSubTab.Set(id)
+				}).Children(func() { mui.Text(label) })
+			}
+			renderSeg("image", "图像模型")
+			renderSeg("llm", "润色模型")
+		})
+
+		mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
+			mui.Button("全开").Style(StBtnGhost).OnClick(func() {
+				if subTab == "llm" {
+					a.setAllProviderLLMModels(c, spec.ID, true)
+				} else {
+					a.setAllProviderImageModels(c, spec.ID, true)
+				}
+			})
+			mui.Button("全关").Style(StBtnGhost).OnClick(func() {
+				if subTab == "llm" {
+					a.setAllProviderLLMModels(c, spec.ID, false)
+				} else {
+					a.setAllProviderImageModels(c, spec.ID, false)
+				}
+			})
+		})
+	})
+
+	// 4. Single-layer soft group surface for models
+	if subTab == "llm" {
+		disabledLLMs := a.ServiceDisabledLLMs.Get()
+		mui.Column().Style(StGroupSurface).Children(func() {
+			for i, m := range spec.LLMModels {
+				model := m
+				if i > 0 {
+					renderGroupDivider()
+				}
+				key := companionsync.LLMModelStorageKey(spec.ID, model.ID)
+				isOn := !disabledLLMs[key]
+				mui.Row().Style(
+					s.Width(s.Fill), s.Height(44), s.Padding(0, 16),
+					s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+				).Children(func() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+						mui.Text(model.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
+						if model.Recommended {
+							mui.Text("推荐").Style(StTagMuted)
+						}
+					})
+					renderSwitch(isOn, false, model.Label, func() {
+						a.toggleLLMModel(c, spec.ID, model.ID, !isOn)
+					})
+				})
+			}
+		})
+		return
+	}
+
+	hiddenMap := a.ServiceHiddenImages.Get()
+	var primaryModels, legacyModels []companionsync.ImageModelSpec
+	for _, m := range spec.ImageModels {
+		if m.DefaultHidden {
+			legacyModels = append(legacyModels, m)
+		} else {
+			primaryModels = append(primaryModels, m)
+		}
+	}
+
+	mui.Column().Style(StGroupSurface).Children(func() {
+		for i, m := range primaryModels {
+			model := m
+			if i > 0 {
+				renderGroupDivider()
+			}
+			isOn := !hiddenMap[model.ID]
+			mui.Row().Style(
+				s.Width(s.Fill), s.Height(44), s.Padding(0, 16),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+			).Children(func() {
+				mui.Text(model.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
+				renderSwitch(isOn, false, model.Name, func() {
+					a.toggleImageModel(c, model.ID, !isOn)
+				})
+			})
+		}
+	})
+
+	if len(legacyModels) > 0 {
+		open := a.ServiceOtherModelsOpen.Get()
+		mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+			mui.ButtonBase().Label(fmt.Sprintf("其他模型 (%d)", len(legacyModels))).
+				Style(
+					s.Align(s.Center), s.Gap(6), s.Padding(4, 2),
+					s.Background(s.Transparent), s.TextColor(ColTextSubtle),
+					s.Cursor(s.CursorPointer), s.Hover(s.TextColor(ColTextMuted)),
+					mui.Animate(trControl),
+				).
+				OnClick(func() { a.ServiceOtherModelsOpen.Set(!open) }).
+				Children(func() {
+					ic := svgChevronRight
+					if open {
+						ic = svgChevronDown
+					}
+					mui.Icon(ic).Style(s.Width(13), s.Height(13))
+					mui.Text(fmt.Sprintf("其他模型 (%d)", len(legacyModels))).Style(s.FontSize(11), s.FontWeight(s.Medium))
+				})
+			if open {
+				mui.Column().Style(StGroupSurface).Children(func() {
+					for i, m := range legacyModels {
+						model := m
+						if i > 0 {
+							renderGroupDivider()
+						}
+						isOn := !hiddenMap[model.ID]
+						mui.Row().Style(
+							s.Width(s.Fill), s.Height(42), s.Padding(0, 16),
+							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+						).Children(func() {
+							mui.Text(model.Name).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.NoWrap(true)).TooltipTruncated()
+							renderSwitch(isOn, false, model.Name, func() {
+								a.toggleImageModel(c, model.ID, !isOn)
+							})
+						})
+					}
+				})
+			}
+		})
+	}
+}
+
+func (a *App) renderExtensionDetail(c *mui.Context, extID string) {
+	var found *companionsync.InstalledExtension
+	for _, ext := range a.Extensions.Get() {
+		if ext.Manifest.ID == extID {
+			cp := ext
+			found = &cp
+			break
+		}
+	}
+	if found == nil {
+		mui.Column().Style(s.Width(s.Fill), s.Padding(40, 0), s.Align(s.Center), s.Gap(10)).Children(func() {
+			mui.Text("未找到该扩展").Style(StTitle)
+			mui.Button("导入 .hjps 扩展").Style(StBtnPrimary).OnClick(func() { a.browseExtensionArchive(c) })
+		})
+		return
+	}
+
+	m := found.Manifest
+	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(14)).Children(func() {
+		mui.Row().Style(s.Align(s.Center), s.Gap(13)).Children(func() {
+			mui.Box().Style(
+				s.Width(42), s.Height(42), s.Radius(11),
+				s.Background(s.RGBA(20, 115, 230, 0.14)),
+				s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+			).Children(func() {
+				mui.Icon(svgPuzzle).Style(s.Width(20), s.Height(20), s.TextColor(ColLink))
+			})
+			mui.Column().Style(s.Gap(4)).Children(func() {
+				mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					mui.Text(m.Name).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText))
+					mui.Text("v" + m.Version).Style(StMeta)
+					if m.Trust == "official" {
+						mui.Text("官方").Style(s.Padding(1, 7), s.Radius(5), s.FontSize(11), s.Background(s.RGBA(20, 115, 230, 0.16)), s.TextColor(ColLink))
+					} else {
+						mui.Text("第三方").Style(StTagMuted)
+					}
+				})
+				subParts := []string{m.KindSummary()}
+				if m.Author != "" {
+					subParts = append(subParts, m.Author)
+				}
+				mui.Text(strings.Join(subParts, " · ")).Style(StMeta)
+			})
+		})
+
+		renderSwitch(found.Enabled, false, "启用 "+m.Name, func() {
+			if a.SyncStore != nil {
+				if err := a.SyncStore.SetExtensionEnabled(m.ID, !found.Enabled); err != nil {
+					c.Toast("操作失败：" + err.Error())
+					return
+				}
+				a.Extensions.Set(a.SyncStore.ListExtensions())
+			}
+		})
+	})
+
+	if strings.TrimSpace(m.Description) != "" {
+		mui.Text(m.Description).Style(StMuted)
+	}
+
+	// Capabilities & Permissions inside a single-layer group surface
+	mui.Column().Style(StGroupSurface).Children(func() {
+		row := func(label, val string) {
+			mui.Row().Style(
+				s.Width(s.Fill), s.MinHeight(42), s.Padding(10, 16),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+			).Children(func() {
+				mui.Text(label).Style(s.FontSize(12), s.TextColor(ColTextMuted))
+				mui.Text(val).Style(s.FontSize(12), s.TextColor(ColText))
+			})
+		}
+		row("扩展 ID", m.ID)
+		renderGroupDivider()
+		if len(m.Contributes.Models) > 0 {
+			row("模型数量", fmt.Sprintf("%d 个", len(m.Contributes.Models)))
+			renderGroupDivider()
+		}
+		if n := len(m.Contributes.Tools) + len(m.Contributes.Commands); n > 0 {
+			row("工具与命令", fmt.Sprintf("%d 项", n))
+			renderGroupDivider()
+		}
+		perms := m.PermissionBadges()
+		permText := "无特殊权限"
+		if len(perms) > 0 {
+			permText = strings.Join(perms, " · ")
+		}
+		row("权限声明", permText)
+	})
+
+	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			if found.InstallDir != "" {
+				mui.Button("打开目录").Style(StBtnSecondary).OnClick(func() {
+					a.openPSFolder(c, found.InstallDir)
+				})
+			}
+			if strings.HasPrefix(m.Homepage, "http://") || strings.HasPrefix(m.Homepage, "https://") {
+				mui.Button("访问主页").Style(StBtnSecondary).OnClick(func() {
+					a.openExternalURL(c, m.Homepage)
+				})
+			}
+		})
+		mui.Button("卸载扩展").Style(StBtnCardDangerSecondary).OnClick(func() {
+			a.ExtUninstallTarget.Set(*found)
+			a.ExtUninstallOpen.Set(true)
+		})
+	})
+}
+
+func (a *App) browseExtensionArchive(c *mui.Context) {
+	go func() {
+		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
+			Parent: a.Win,
+			Title:  "选择 .hjps 扩展包",
+			Filters: []mygo.FileFilter{
+				{Name: "痕迹AI 扩展包 (*.hjps)", Extensions: []string{"hjps"}},
+			},
+		})
+		if err != nil || len(paths) == 0 {
+			return
+		}
+		postUI(c, func() {
+			a.inspectAndPromptExtensionInstall(c, paths[0])
+		})
+	}()
+}
+
+func (a *App) inspectAndPromptExtensionInstall(c *mui.Context, path string) {
+	if a.SyncStore == nil {
+		if c != nil {
+			c.Toast("当前环境不支持安装扩展")
+		}
+		return
+	}
+	preview, err := a.SyncStore.InspectArchive(path)
+	if err != nil {
+		a.ExtInstallPreview.Set(nil)
+		a.ExtInstallError.Set(err.Error())
+		if c != nil {
+			c.Toast("扩展包无效：" + err.Error())
+		}
+		return
+	}
+	a.ExtInstallError.Set("")
+	a.ExtInstallPreview.Set(preview)
+	a.ExtInstallOpen.Set(true)
+}
+
+func (a *App) renderExtInstallDialog(c *mui.Context) {
+	AnimatedDialog(a.ExtInstallOpen, func(panel mui.Element) {
+		panel.Style(s.Width(420))
+		mui.Dynamic(func() {
+			prev := a.ExtInstallPreview.Get()
+			if prev == nil {
+				return
+			}
+			m := prev.Manifest
+			title := "安装扩展"
+			btnLabel := "确认安装"
+			if prev.IsUpgrade {
+				title = "更新扩展"
+				btnLabel = "确认更新"
+			}
+			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				mui.Text(title).Style(StTitle)
+				renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.ExtInstallOpen.Set(false) })
+			})
+
+			mui.Column().Style(StGroupSurface, s.Padding(12, 14), s.Gap(6)).Children(func() {
+				mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+					mui.Text(m.Name).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(ColText))
+					mui.Text("v" + m.Version).Style(StMeta)
+					if m.Trust == "official" {
+						mui.Text("官方").Style(s.Padding(1, 6), s.Radius(4), s.FontSize(11), s.Background(s.RGBA(20, 115, 230, 0.16)), s.TextColor(ColLink))
+					} else {
+						mui.Text("第三方").Style(StTagMuted)
+					}
+				})
+				if prev.IsUpgrade && prev.ExistingVersion != "" {
+					mui.Text(fmt.Sprintf("已安装 v%s → 将更新至 v%s", prev.ExistingVersion, m.Version)).Style(StMeta)
+				}
+				if m.Description != "" {
+					mui.Text(m.Description).Style(StMuted)
+				}
+				if perms := m.PermissionBadges(); len(perms) > 0 {
+					mui.Text("权限：" + strings.Join(perms, " · ")).Style(StMeta)
+				}
+			})
+
+			if errMsg := a.ExtInstallError.Get(); errMsg != "" {
+				mui.Text(errMsg).Style(s.FontSize(11), s.TextColor(ColDangerText))
+			}
+
+			mui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+				mui.Button("取消").Style(StBtnPillSecondary).OnClick(func() { a.ExtInstallOpen.Set(false) })
+				mui.PrimaryButton(btnLabel).Style(StBtnPrimary).OnClick(func() {
+					if a.SyncStore == nil {
+						return
+					}
+					inst, err := a.SyncStore.InstallArchive(prev.ArchivePath)
+					if err != nil {
+						a.ExtInstallError.Set(err.Error())
+						return
+					}
+					a.ExtInstallOpen.Set(false)
+					a.RefreshServices()
+					a.ActiveTab.Set("services")
+					a.selectServiceSection("ext:" + inst.Manifest.ID)
+					if c != nil {
+						c.Toast("已安装扩展：" + inst.Manifest.Name)
+					}
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderExtUninstallDialog(c *mui.Context) {
+	AnimatedDialog(a.ExtUninstallOpen, func(panel mui.Element) {
+		panel.Style(s.Width(360))
+		mui.Text("卸载扩展").Style(StTitle)
+		mui.Text(func() string {
+			t := a.ExtUninstallTarget.Get()
+			return fmt.Sprintf("将移除「%s」扩展及其本地文件。", t.Manifest.Name)
+		}).Style(StMuted)
+		mui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
+			mui.Button("取消").Style(StBtnPillSecondary).OnClick(func() { a.ExtUninstallOpen.Set(false) })
+			mui.Button("确认卸载").Style(StBtnDangerSolid).OnClick(func() {
+				t := a.ExtUninstallTarget.Peek()
+				a.ExtUninstallOpen.Set(false)
+				if a.SyncStore != nil {
+					if err := a.SyncStore.UninstallExtension(t.Manifest.ID); err != nil {
+						if c != nil {
+							c.Toast("卸载失败：" + err.Error())
+						}
+						return
+					}
+					a.RefreshServices()
+					a.selectServiceSection("prov:apimart")
+					if c != nil {
+						c.Toast("已卸载 " + t.Manifest.Name)
+					}
+				}
+			})
+		})
+	})
+}
+
+func (a *App) renderExtSkillDialog(c *mui.Context) {
+	AnimatedDialog(a.ExtSkillDialogOpen, func(panel mui.Element) {
+		panel.Style(s.Width(440))
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+			mui.Text("开发 .hjps 扩展").Style(StTitle)
+			renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.ExtSkillDialogOpen.Set(false) })
+		})
+		mui.Column().Style(StGroupSurface, s.Padding(12, 14), s.Gap(6)).Children(func() {
+			mui.Text("将 AI 提示词发给编程助手，即可快速生成自定义服务商、MCP 或 Photoshop 工具扩展包（.hjps）。").Style(StMuted)
+			if a.SyncStore != nil && a.SyncStore.ExtensionsDir() != "" {
+				mui.Text("扩展目录：" + a.SyncStore.ExtensionsDir()).Style(StPath).TooltipTruncated()
+			}
+		})
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+			if a.SyncStore != nil && a.SyncStore.ExtensionsDir() != "" {
+				mui.Button("打开扩展目录").Style(StBtnGhost).OnClick(func() {
+					a.openPSFolder(c, a.SyncStore.ExtensionsDir())
+				})
+			} else {
+				mui.Box()
+			}
+			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				mui.Button("关闭").Style(StBtnPillSecondary).OnClick(func() { a.ExtSkillDialogOpen.Set(false) })
+				mui.PrimaryButton("复制开发提示词").Style(StBtnPrimary).OnClick(func() {
+					copyFn := a.writeClipboard
+					if copyFn == nil {
+						copyFn = func(ctx *mui.Context, text string, done func(error)) {
+							if ctx != nil {
+								ctx.WriteClipboardThen(text, done)
+							}
+						}
+					}
+					copyFn(c, extensionSkillPromptTemplate, func(err error) {
+						if err != nil {
+							if c != nil {
+								c.Toast("复制失败：" + err.Error())
+							}
+							return
+						}
+						if c != nil {
+							c.Toast("已复制开发提示词")
+						}
+					})
+				})
+			})
+		})
+	})
+}

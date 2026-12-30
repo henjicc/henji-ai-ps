@@ -167,7 +167,7 @@ func runUninstallFlow(quiet bool) {
 			Height:          280,
 			DisableResize:   true,
 			DisableMaximize: true,
-			BackgroundColor: "#090909",
+			BackgroundColor: "#0B0B0D",
 			TitleBarStyle:   mygo.TitleBarHidden,
 			TitleBarHeight:  44,
 			Content:         mui.View(outline.Wrap(uninstallUI.View)),
@@ -217,7 +217,7 @@ func runSetupWizard(existingRecord *appinstall.InstallRecord) {
 			Height:          380,
 			DisableResize:   true,
 			DisableMaximize: true,
-			BackgroundColor: "#090909",
+			BackgroundColor: "#0B0B0D",
 			TitleBarStyle:   mygo.TitleBarHidden,
 			TitleBarHeight:  44,
 			Content:         mui.View(outline.Wrap(setupUI.View)),
@@ -297,13 +297,13 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 		outline := ui.NewWindowOutline()
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:           ui.AppTitle,
-			Width:           900,
-			Height:          600,
-			MinWidth:        820,
-			MinHeight:       540,
-			BackgroundColor: "#090909",
+			Width:           960,
+			Height:          640,
+			MinWidth:        840,
+			MinHeight:       560,
+			BackgroundColor: "#0B0B0D",
 			TitleBarStyle:   mygo.TitleBarHidden,
-			TitleBarHeight:  48,
+			TitleBarHeight:  ui.TopBarHeight,
 			Content:         mui.View(outline.Wrap(app.View)),
 		})
 		win.SetWindowButtonsTheme(mygo.ThemeDark)

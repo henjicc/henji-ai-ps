@@ -13,32 +13,38 @@ import (
 
 const (
 	// Shared by the top tab bar and the native Windows titlebar buttons (- □ ×).
-	TopBarHeight = 48
-	FooterHeight = 50
+	TopBarHeight = 52
+	FooterHeight = 52
+	LeftRailW    = 226
 )
 
-// Neutral near-black palette shared with the product website. Blue marks interactive
-// controls only, green means ready, amber means attention; the cyan brand color stays on the logo.
+// Calm flat-first near-black palette: single-layer soft tonal fills replace heavy borders
+// and nested cards. Blue marks primary/active actions, green means ready, amber means attention.
 var (
-	ColHeaderFooter  = s.Hex("#0C0C0D")
-	ColCanvas        = s.Hex("#090909")
-	ColCard          = s.Hex("#141415")
-	ColCardHover     = s.Hex("#1C1C1E")
-	ColCardSelected  = s.Hex("#112033")
-	ColCardSelBorder = s.Hex("#1473E6")
-	ColInput         = s.Hex("#0F0F10")
-	ColBorder        = s.Hex("#242426")
-	ColBorderStrong  = s.Hex("#38383B")
-	ColDivider       = s.Hex("#1F1F21")
-	ColWindowOutline = s.Hex("#303033")
+	ColHeaderFooter  = s.Hex("#0B0B0D")
+	ColCanvas        = s.Hex("#0B0B0D")
+	ColGroup         = s.RGBA(255, 255, 255, 0.032)
+	ColGroupHover    = s.RGBA(255, 255, 255, 0.056)
+	ColCard          = s.Hex("#131316")
+	ColCardHover     = s.Hex("#1B1B20")
+	ColCardSelected  = s.RGBA(20, 115, 230, 0.12)
+	ColCardSelBorder = s.RGBA(20, 115, 230, 0.55)
+	ColInput         = s.RGBA(255, 255, 255, 0.048)
+	ColInputBorder   = s.RGBA(255, 255, 255, 0.085)
+	ColInputFocus    = s.RGBA(20, 115, 230, 0.78)
+	ColBorder        = s.RGBA(255, 255, 255, 0.07)
+	ColBorderStrong  = s.RGBA(255, 255, 255, 0.13)
+	ColDivider       = s.RGBA(255, 255, 255, 0.055)
+	ColRowDivider    = s.RGBA(255, 255, 255, 0.048)
+	ColWindowOutline = s.Hex("#2A2A2E")
 
 	ColText       = s.Hex("#F4F4F5")
-	ColTextMuted  = s.Hex("#A2A2AB")
-	ColTextSubtle = s.Hex("#85858E")
+	ColTextMuted  = s.Hex("#9A9AA4")
+	ColTextSubtle = s.Hex("#767680")
 
 	ColBrand         = s.Hex("#09A8F7")
 	ColAccent        = s.Hex("#1473E6")
-	ColAccentHover   = s.Hex("#0D66D0")
+	ColAccentHover   = s.Hex("#1E80F5")
 	ColAccentPressed = s.Hex("#0B58B4")
 	ColOnAccent      = s.Hex("#FFFFFF")
 	ColLink          = s.Hex("#5AA9FF")
@@ -51,18 +57,24 @@ var (
 	ColDangerPressed = s.Hex("#C3494D")
 	ColDangerText    = s.Hex("#F08C90")
 
-	ColSubtleFill = s.RGBA(255, 255, 255, 0.06)
-	ColDangerBg   = s.RGBA(220, 90, 94, 0.14)
+	ColSubtleFill    = s.RGBA(255, 255, 255, 0.055)
+	ColSoftBtnBg     = s.RGBA(255, 255, 255, 0.068)
+	ColSoftBtnHover  = s.RGBA(255, 255, 255, 0.112)
+	ColPillTrack     = s.RGBA(255, 255, 255, 0.04)
+	ColPillActive    = s.RGBA(255, 255, 255, 0.108)
+	ColRailItemHover = s.RGBA(255, 255, 255, 0.048)
+	ColRailItemAct   = s.RGBA(255, 255, 255, 0.088)
+	ColDangerBg      = s.RGBA(220, 90, 94, 0.15)
 )
 
-// BuildDarkTheme builds the calm low-glare dark MyGo theme.
+// BuildDarkTheme builds the calm low-glare flat dark MyGo theme.
 func BuildDarkTheme() *mui.Theme {
 	t := mui.DarkTheme()
 	t.Dark = true
 	t.Background = ColCanvas
 	t.Surface = ColCard
 	t.SurfaceHover = ColCardHover
-	t.SurfacePressed = ColInput
+	t.SurfacePressed = s.Hex("#101013")
 	t.Border = ColBorder
 	t.BorderStrong = ColBorderStrong
 	t.Text = ColText
@@ -81,14 +93,15 @@ func BuildDarkTheme() *mui.Theme {
 	return t
 }
 
-// Standardized layout, typography, and control styles (4px grid, 3-tier type scale).
+// Standardized layout, typography, and flat-first control styles.
 var (
-	StTitle   = s.Of(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(ColText))
-	StSection = s.Of(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(ColText))
-	StBody    = s.Of(s.FontSize(12), s.TextColor(ColText))
-	StMuted   = s.Of(s.FontSize(12), s.TextColor(ColTextMuted))
-	StMeta    = s.Of(s.FontSize(11), s.TextColor(ColTextSubtle))
-	StPath    = s.Of(s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true))
+	StPageTitle = s.Of(s.FontSize(18), s.FontWeight(s.Semibold), s.TextColor(ColText))
+	StTitle     = s.Of(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(ColText))
+	StSection   = s.Of(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(ColText))
+	StBody      = s.Of(s.FontSize(12), s.TextColor(ColText))
+	StMuted     = s.Of(s.FontSize(12), s.TextColor(ColTextMuted))
+	StMeta      = s.Of(s.FontSize(11), s.TextColor(ColTextSubtle))
+	StPath      = s.Of(s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true))
 
 	StModuleHeaderBase = s.Of(
 		s.Width(s.Fill),
@@ -103,7 +116,7 @@ var (
 	StModuleFooter = s.Of(
 		s.Width(s.Fill),
 		s.Height(FooterHeight),
-		s.Padding(0, 22),
+		s.Padding(0, 28),
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Gap(12),
@@ -113,38 +126,41 @@ var (
 	)
 	StBodyPad = s.Of(
 		s.Width(s.Fill),
-		s.Padding(18, 22),
-		s.Gap(12),
+		s.Padding(24, 28),
+		s.Gap(14),
 	)
 
+	// Single-layer borderless tonal group surface (never nest one inside another).
+	StGroupSurface = s.Of(
+		s.Width(s.Fill),
+		s.Radius(12),
+		s.Background(ColGroup),
+	)
 	StCard = s.Of(
 		s.Width(s.Fill),
-		s.Padding(12, 14),
+		s.Padding(14, 16),
 		s.Gap(8),
-		s.Radius(10),
-		s.Background(ColCard),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorder),
+		s.Radius(12),
+		s.Background(ColGroup),
 		mui.Animate(trSurface),
 	)
 	StCardSelected = s.Of(
 		StCard,
 		s.Background(ColCardSelected),
+		s.BorderWidth(1),
 		s.BorderColor(ColCardSelBorder),
 	)
 	StSubCard = s.Of(
 		s.Width(s.Fill),
-		s.Padding(9, 12),
+		s.Padding(10, 14),
 		s.Gap(6),
 		s.Radius(10),
 		s.Background(ColInput),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorder),
 	)
 	StDropZone = s.Of(
 		s.Width(s.Fill),
-		s.Padding(11, 14),
-		s.Radius(10),
+		s.Padding(12, 16),
+		s.Radius(12),
 		s.Background(s.Transparent),
 		s.BorderWidth(1),
 		s.BorderStyle(s.Dashed),
@@ -158,18 +174,30 @@ var (
 	)
 	StNoticeSubtle = s.Of(
 		s.Width(s.Fill),
-		s.Padding(9, 12),
+		s.Padding(10, 14),
 		s.Gap(8),
 		s.Radius(10),
-		s.Background(ColCard),
+		s.Background(ColGroup),
+	)
+
+	// Flat single-layer input directly on the #0B0B0D canvas.
+	StFlatInput = s.Of(
+		s.Height(36),
+		s.Padding(0, 12),
+		s.Radius(10),
+		s.FontSize(12),
+		s.Background(ColInput),
+		s.TextColor(ColText),
 		s.BorderWidth(1),
-		s.BorderColor(ColBorder),
+		s.BorderColor(ColInputBorder),
+		s.Focused(s.BorderColor(ColInputFocus)),
+		mui.Animate(trControl),
 	)
 
 	StBtnPrimary = s.Of(
-		s.Height(30),
+		s.Height(32),
 		s.Padding(0, 16),
-		s.Radius(9),
+		s.Radius(8),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
 		s.Background(ColAccent),
@@ -178,30 +206,27 @@ var (
 		s.Hover(s.Background(ColAccentHover)),
 		s.Pressed(s.Background(ColAccentPressed)),
 		s.Disabled(
-			s.Background(s.Hex("#2A2A2C")),
+			s.Background(s.RGBA(255, 255, 255, 0.06)),
 			s.TextColor(ColTextSubtle),
-			s.Opacity(0.45),
+			s.Opacity(0.55),
 			s.Cursor(s.CursorDefault),
 		),
 		mui.Animate(trControl),
 	)
 	StBtnSecondary = s.Of(
-		s.Height(28),
-		s.Padding(0, 11),
-		s.Radius(6),
+		s.Height(30),
+		s.Padding(0, 12),
+		s.Radius(8),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
-		s.Background(ColCard),
+		s.Background(ColSoftBtnBg),
 		s.TextColor(ColText),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorderStrong),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColCardHover)),
+		s.Hover(s.Background(ColSoftBtnHover)),
 		s.Disabled(
-			s.Background(ColCard),
-			s.BorderColor(ColBorder),
+			s.Background(ColGroup),
 			s.TextColor(ColTextSubtle),
-			s.Opacity(0.4),
+			s.Opacity(0.45),
 			s.Cursor(s.CursorDefault),
 		),
 		mui.Animate(trControl),
@@ -209,7 +234,7 @@ var (
 	StBtnGhost = s.Of(
 		s.Height(26),
 		s.Padding(0, 9),
-		s.Radius(5),
+		s.Radius(7),
 		s.FontSize(11),
 		s.Background(s.Transparent),
 		s.TextColor(ColTextMuted),
@@ -224,30 +249,27 @@ var (
 		mui.Animate(trControl),
 	)
 	StBtnPillSecondary = s.Of(
-		s.Height(30),
+		s.Height(32),
 		s.Padding(0, 14),
-		s.Radius(9),
+		s.Radius(8),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
-		s.Background(ColCard),
+		s.Background(ColSoftBtnBg),
 		s.TextColor(ColText),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorderStrong),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColCardHover)),
+		s.Hover(s.Background(ColSoftBtnHover)),
 		s.Disabled(
-			s.Background(ColCard),
-			s.BorderColor(ColBorder),
+			s.Background(ColGroup),
 			s.TextColor(ColTextSubtle),
-			s.Opacity(0.4),
+			s.Opacity(0.45),
 			s.Cursor(s.CursorDefault),
 		),
 		mui.Animate(trControl),
 	)
 	StBtnCardPrimary = s.Of(
-		s.Height(26),
-		s.Padding(0, 11),
-		s.Radius(5),
+		s.Height(28),
+		s.Padding(0, 12),
+		s.Radius(7),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
 		s.Background(ColAccent),
@@ -256,51 +278,45 @@ var (
 		s.Hover(s.Background(ColAccentHover)),
 		s.Pressed(s.Background(ColAccentPressed)),
 		s.Disabled(
-			s.Background(s.Hex("#2A2A2C")),
+			s.Background(s.RGBA(255, 255, 255, 0.06)),
+			s.TextColor(ColTextSubtle),
+			s.Opacity(0.5),
+			s.Cursor(s.CursorDefault),
+		),
+		mui.Animate(trControl),
+	)
+	StBtnCardSecondary = s.Of(
+		s.Height(28),
+		s.Padding(0, 11),
+		s.Radius(7),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
+		s.Background(ColSoftBtnBg),
+		s.TextColor(ColText),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColSoftBtnHover)),
+		s.Disabled(
+			s.Background(ColGroup),
 			s.TextColor(ColTextSubtle),
 			s.Opacity(0.45),
 			s.Cursor(s.CursorDefault),
 		),
 		mui.Animate(trControl),
 	)
-	StBtnCardSecondary = s.Of(
-		s.Height(26),
-		s.Padding(0, 10),
-		s.Radius(5),
-		s.FontSize(12),
-		s.FontWeight(s.Medium),
-		s.Background(ColCard),
-		s.TextColor(ColText),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorderStrong),
-		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColCardHover)),
-		s.Disabled(
-			s.Background(ColCard),
-			s.BorderColor(ColBorder),
-			s.TextColor(ColTextSubtle),
-			s.Opacity(0.4),
-			s.Cursor(s.CursorDefault),
-		),
-		mui.Animate(trControl),
-	)
 	StBtnCardDangerSecondary = s.Of(
-		s.Height(26),
-		s.Padding(0, 10),
-		s.Radius(5),
+		s.Height(28),
+		s.Padding(0, 11),
+		s.Radius(7),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
-		s.Background(ColCard),
+		s.Background(ColSoftBtnBg),
 		s.TextColor(ColTextMuted),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorderStrong),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColDangerBg), s.BorderColor(s.RGBA(220, 90, 94, 0.4)), s.TextColor(ColDangerText)),
+		s.Hover(s.Background(ColDangerBg), s.TextColor(ColDangerText)),
 		s.Disabled(
-			s.Background(ColCard),
-			s.BorderColor(ColBorder),
+			s.Background(ColGroup),
 			s.TextColor(ColTextSubtle),
-			s.Opacity(0.4),
+			s.Opacity(0.45),
 			s.Cursor(s.CursorDefault),
 		),
 		mui.Animate(trControl),
@@ -308,7 +324,7 @@ var (
 	StBtnDangerGhost = s.Of(
 		s.Height(26),
 		s.Padding(0, 9),
-		s.Radius(4),
+		s.Radius(6),
 		s.FontSize(12),
 		s.Background(s.Transparent),
 		s.TextColor(ColTextMuted),
@@ -323,31 +339,28 @@ var (
 		mui.Animate(trControl),
 	)
 	StBtnInlineSecondary = s.Of(
-		s.Height(22),
-		s.Padding(0, 8),
-		s.Radius(5),
+		s.Height(24),
+		s.Padding(0, 9),
+		s.Radius(6),
 		s.FontSize(11),
 		s.FontWeight(s.Medium),
 		s.NoWrap(true),
-		s.Background(ColCard),
+		s.Background(ColSoftBtnBg),
 		s.TextColor(ColText),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorderStrong),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColCardHover)),
+		s.Hover(s.Background(ColSoftBtnHover)),
 		s.Disabled(
-			s.Background(ColCard),
-			s.BorderColor(ColBorder),
+			s.Background(ColGroup),
 			s.TextColor(ColTextSubtle),
-			s.Opacity(0.4),
+			s.Opacity(0.45),
 			s.Cursor(s.CursorDefault),
 		),
 		mui.Animate(trControl),
 	)
 	StBtnInlineDanger = s.Of(
-		s.Height(22),
-		s.Padding(0, 8),
-		s.Radius(5),
+		s.Height(24),
+		s.Padding(0, 9),
+		s.Radius(6),
 		s.FontSize(11),
 		s.FontWeight(s.Medium),
 		s.NoWrap(true),
@@ -364,9 +377,9 @@ var (
 		mui.Animate(trControl),
 	)
 	StBtnDangerSolid = s.Of(
-		s.Height(30),
+		s.Height(32),
 		s.Padding(0, 16),
-		s.Radius(9),
+		s.Radius(8),
 		s.FontSize(12),
 		s.FontWeight(s.Medium),
 		s.Background(ColDanger),
@@ -384,9 +397,9 @@ var (
 	)
 
 	StBtnIcon = s.Of(
-		s.Width(28),
-		s.Height(28),
-		s.Radius(7),
+		s.Width(30),
+		s.Height(30),
+		s.Radius(8),
 		s.NoShrink(true),
 		s.Align(s.Center),
 		s.Justify(s.Center),
@@ -399,14 +412,23 @@ var (
 	)
 	StBtnIconDanger = s.Of(StBtnIcon, s.Hover(s.Background(ColDangerBg), s.TextColor(ColDangerText)))
 
+	StTopTabPill = s.Of(
+		s.Align(s.Center),
+		s.Padding(3),
+		s.Gap(2),
+		s.Radius(10),
+		s.Background(ColPillTrack),
+	)
 	StTopTab = s.Of(
 		s.Height(30),
-		s.Padding(0, 12),
-		s.Radius(8),
+		s.Padding(0, 14),
+		s.Radius(7),
 		s.Align(s.Center),
+		s.Justify(s.Center),
 		s.Background(s.Transparent),
 		s.TextColor(ColTextMuted),
-		s.FontSize(13),
+		s.FontSize(12),
+		s.FontWeight(s.Medium),
 		s.NoWrap(true),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.TextColor(ColText)),
@@ -414,7 +436,7 @@ var (
 	)
 	StTopTabActive = s.Of(
 		StTopTab,
-		s.Background(s.RGBA(255, 255, 255, 0.1)),
+		s.Background(ColPillActive),
 		s.TextColor(ColText),
 	)
 	StTopUtil = s.Of(
@@ -430,44 +452,60 @@ var (
 		mui.Animate(trControl),
 	)
 	StAboutLinkBtn = s.Of(
-		s.Height(24),
-		s.Padding(0, 9),
-		s.Radius(5),
+		s.Height(26),
+		s.Padding(0, 10),
+		s.Radius(6),
 		s.FontSize(11),
-		s.Background(ColCard),
+		s.Background(ColSoftBtnBg),
 		s.TextColor(ColLink),
-		s.BorderWidth(1),
-		s.BorderColor(ColBorder),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.Background(ColCardHover), s.BorderColor(ColBorderStrong)),
+		s.Hover(s.Background(ColSoftBtnHover)),
 		mui.Animate(trControl),
 	)
 
-	StTagMuted = s.Of(s.Padding(1, 6), s.Radius(4), s.FontSize(11), s.Background(ColSubtleFill), s.TextColor(ColTextMuted))
+	StTagMuted = s.Of(s.Padding(2, 7), s.Radius(5), s.FontSize(11), s.Background(ColSubtleFill), s.TextColor(ColTextMuted))
+	StSegTrack = s.Of(s.Align(s.Center), s.Padding(3), s.Gap(2), s.Radius(9), s.Background(ColPillTrack))
+	StSegItem  = s.Of(
+		s.Height(26), s.Padding(0, 12), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+		s.Background(s.Transparent), s.TextColor(ColTextMuted), s.FontSize(12), s.NoWrap(true),
+		s.Cursor(s.CursorPointer), s.Hover(s.TextColor(ColText)), mui.Animate(trControl),
+	)
+	StSegItemActive = s.Of(StSegItem, s.Background(ColPillActive), s.TextColor(ColText), s.FontWeight(s.Medium))
 )
 
 var (
-	svgBrandMark   *mui.SVG
-	svgBrandTile   *mui.SVG
-	svgPSTile      *mui.SVG
-	svgPS          *mui.SVG
-	svgComfy       *mui.SVG
-	svgComfyTile   *mui.SVG
-	svgModels      *mui.SVG
-	svgDownload    *mui.SVG
-	svgInfo        *mui.SVG
-	svgCopy        *mui.SVG
-	svgCheckMark   *mui.SVG
-	svgArrowRight  *mui.SVG
-	svgPlus        *mui.SVG
-	svgCheckCircle *mui.SVG
-	svgClose       *mui.SVG
-	svgPause       *mui.SVG
-	svgPlay        *mui.SVG
-	svgRefresh     *mui.SVG
-	svgFolder      *mui.SVG
-	svgTrash       *mui.SVG
-	svgClearDone   *mui.SVG
+	svgBrandMark    *mui.SVG
+	svgBrandTile    *mui.SVG
+	svgPSTile       *mui.SVG
+	svgPS           *mui.SVG
+	svgComfy        *mui.SVG
+	svgComfyTile    *mui.SVG
+	svgModels       *mui.SVG
+	svgDownload     *mui.SVG
+	svgInfo         *mui.SVG
+	svgCopy         *mui.SVG
+	svgCheckMark    *mui.SVG
+	svgArrowRight   *mui.SVG
+	svgChevronRight *mui.SVG
+	svgChevronDown  *mui.SVG
+	svgPlus         *mui.SVG
+	svgCheckCircle  *mui.SVG
+	svgClose        *mui.SVG
+	svgPause        *mui.SVG
+	svgPlay         *mui.SVG
+	svgRefresh      *mui.SVG
+	svgFolder       *mui.SVG
+	svgTrash        *mui.SVG
+	svgClearDone    *mui.SVG
+	svgEye          *mui.SVG
+	svgEyeOff       *mui.SVG
+	svgExternalLink *mui.SVG
+	svgLink         *mui.SVG
+	svgPuzzle       *mui.SVG
+	svgBook         *mui.SVG
+	svgUpload       *mui.SVG
+
+	providerSVGs map[string]*mui.SVG
 )
 
 // Official ComfyUI ribbon mark path (viewBox 0 0 24 24, translated & scaled cleanly).
@@ -493,6 +531,8 @@ func init() {
 	svgInfo = strokeIcon(`<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`)
 	svgCopy = strokeIcon(`<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
 	svgArrowRight = strokeIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
+	svgChevronRight = strokeIcon(`<polyline points="9 18 15 12 9 6"/>`)
+	svgChevronDown = strokeIcon(`<polyline points="6 9 12 15 18 9"/>`)
 	svgClose = strokeIcon(`<path d="M6 6l12 12M18 6L6 18"/>`)
 	svgPause = strokeIcon(`<path d="M8.5 5v14M15.5 5v14"/>`)
 	svgPlay = strokeIcon(`<path d="M7 4.5v15l12-7.5z"/>`)
@@ -501,8 +541,32 @@ func init() {
 	svgTrash = strokeIcon(`<path d="M4 7h16M9 7V4.5h6V7M6.5 7l1 13h9l1-13M10 11v5M14 11v5"/>`)
 	svgClearDone = strokeIcon(`<path d="M3 6h11M3 12h7M3 18h7M14 16l2.5 2.5L21.5 13"/>`)
 	svgPlus = strokeIcon(`<path d="M12 5v14M5 12h14"/>`)
+	svgEye = strokeIcon(`<path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>`)
+	svgEyeOff = strokeIcon(`<path d="M17.94 17.94A10.6 10.6 0 0 1 12 19.5c-6.5 0-10-7.5-10-7.5a19.7 19.7 0 0 1 4.6-5.6"/><path d="M9.9 5.2A10.5 10.5 0 0 1 12 4.5c6.5 0 10 7.5 10 7.5a19.8 19.8 0 0 1-2.5 3.6"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="3" y1="3" x2="21" y2="21"/>`)
+	svgExternalLink = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3H13v3.5"/><path d="M7.5 8.5L13 3"/><path d="M12 9.5V12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h2.5"/></svg>`))
+	svgLink = strokeIcon(`<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>`)
+	svgPuzzle = strokeIcon(`<path d="M19.4 13.3a2.2 2.2 0 0 1-2.1-3.1 2.2 2.2 0 0 1 2.1-1.5V6a2 2 0 0 0-2-2h-3.1a2.2 2.2 0 0 1-4.2 0H7a2 2 0 0 0-2 2v2.7a2.2 2.2 0 0 1 0 4.6V18a2 2 0 0 0 2 2h3.1a2.2 2.2 0 0 1 4.2 0H17a2 2 0 0 0 2-2v-4.7z"/>`)
+	svgBook = strokeIcon(`<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>`)
+	svgUpload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>`)
 	svgCheckMark = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`))
 	svgCheckCircle = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#173425" stroke="#43B96B" stroke-width="1.3"/><path d="M5 8.2 L7.1 10.3 L11.2 5.9" fill="none" stroke="#43B96B" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
+
+	providerSVGs = map[string]*mui.SVG{
+		"apimart": mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(1.223 1.26) scale(0.8981)"><path fill="#F4F4F5" d="M2.00 21.40L2.00 2.60L5.70 2.60L12.00 9.76L18.30 2.60L22.00 2.60L22.00 21.40L20.58 21.40L20.58 4.02L19.04 4.02L12.00 12.00L4.96 4.02L3.42 4.02L3.42 21.40ZM4.18 21.40L4.18 4.88L4.46 4.88L12.00 13.44L19.54 4.88L19.82 4.88L19.82 21.40L18.50 21.40L18.50 7.60L12.00 14.98L5.50 7.60L5.50 21.40ZM6.26 21.40L6.26 9.36L6.44 9.36L12.00 15.68L17.56 9.36L17.74 9.36L17.74 21.40L16.42 21.40L16.42 12.20L12.00 17.22L7.58 12.20L7.58 21.40Z"/></g></svg>`)),
+		"kie":     mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(-0.2 -0.512) scale(1.0186)"><g fill="none" stroke="#1EA4FF" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.85" cy="6.25" r="1.45"/><circle cx="3.85" cy="17.85" r="1.45"/><circle cx="20.15" cy="17.85" r="1.45"/><path d="M2.62 17.08L9.62 5.48"/><path d="M10.85 4.80H13.05C13.55 4.80 13.98 5.06 14.24 5.48L21.38 17.08"/><path d="M5.18 18.42H7.95"/><path d="M7.92 12.70H13.68L10.85 7.72L6.36 15.65H8.92L9.52 15.00H14.55L16.45 18.30C16.65 18.62 16.98 18.80 17.35 18.80H18.88"/><path d="M13.62 8.20L15.18 10.95"/><path d="M16.40 13.10L17.68 15.35"/></g></g></svg>`)),
+		"volcengine": mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(1.258 1.12) scale(0.8987)"><path d="M19.44 10.153l-2.936 11.586a.215.215 0 00.214.261h5.87a.215.215 0 00.214-.261l-2.95-11.586a.214.214 0 00-.412 0zM3.28 12.778l-2.275 8.96A.214.214 0 001.22 22h4.532a.212.212 0 00.214-.165.214.214 0 000-.097l-2.276-8.96a.214.214 0 00-.41 0z" fill="#00E5E5"/><path d="M7.29 5.359L3.148 21.738a.215.215 0 00.203.261h8.29a.214.214 0 00.215-.261L7.7 5.358a.214.214 0 00-.41 0z" fill="#006EFF"/><path d="M14.44.15a.214.214 0 00-.41 0L8.366 21.739a.214.214 0 00.214.261H19.9a.216.216 0 00.171-.078.214.214 0 00.044-.183L14.439.15z" fill="#006EFF"/><path d="M10.278 7.741L6.685 21.736a.214.214 0 00.214.264h7.17a.215.215 0 00.214-.264L10.688 7.741a.214.214 0 00-.41 0z" fill="#00E5E5"/></g></svg>`)),
+		"bailian": mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(2.374 1.902) scale(0.825)"><path d="M6.336 8.919v6.162l5.335-3.083L6.337 8.92z" fill="#1C54E3"/><path d="M21.394 5.288s-.006-.006-.01-.006L17.01 2.754 6.336 8.92l5.335 3.082 9.701-5.6.016-.01a.635.635 0 00.006-1.1v-.003z" fill="#AA9AFF"/><path d="M21.71 12.465a.62.62 0 00-.316.085s-.006 0-.009.003l-4.375 2.528 5.05 2.915h.006a2.06 2.06 0 00.28-1.04v-3.855a.637.637 0 00-.636-.636z" fill="#00EAD1"/><path d="M22.06 17.996l-5.05-2.915L6.34 21.242l4.27 2.465s.016.006.022.012a2.102 2.102 0 002.093 0c.006-.003.016-.006.022-.012l8.538-4.93c.003 0 .006-.003.01-.006.321-.183.589-.45.775-.772h-.006l-.004-.003z" fill="#00CEC9"/><path d="M11.672 11.998l-5.336 3.083-1.444.832-3.605 2.083H1.28c.173.303.416.555.709.738l.078.044.016.01.02.012 4.232 2.442 10.671-6.161-5.335-3.082z" fill="#00EAD1"/><path d="M12.74.29c-.1-.06-.208-.107-.315-.148-.02-.006-.038-.016-.057-.022a2.121 2.121 0 00-.7-.12c-.233 0-.457.038-.668.11l-.031.01a2.196 2.196 0 00-.372.17L2.068 5.222s-.003 0-.006.003c-.324.183-.592.451-.781.773h.006l5.049 2.918L17.01 2.758 12.74.29z" fill="#7347FF"/><path d="M1.287 6.001H1.28A2.06 2.06 0 001 7.041v9.915c0 .378.1.735.28 1.043h.007l5.049-2.918V8.919l-5.05-2.918z" fill="#0423DA"/></g></svg>`)),
+		"fal":     mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(2.602 2.592) scale(0.7838)"><path clip-rule="evenodd" d="M15.477 0c.415 0 .749.338.788.752a7.775 7.775 0 006.985 6.984c.413.04.752.373.752.788v6.952c0 .415-.338.748-.752.788a7.775 7.775 0 00-6.985 6.984c-.04.414-.373.752-.788.752H8.525c-.416 0-.749-.338-.789-.752a7.775 7.775 0 00-6.984-6.984c-.414-.04-.752-.373-.752-.788V8.524c0-.415.338-.748.752-.788A7.775 7.775 0 007.736.752C7.776.338 8.11 0 8.526 0h6.95zM4.819 11.98a7.226 7.226 0 007.223 7.23 7.226 7.226 0 007.223-7.23c0-3.994-3.234-7.23-7.223-7.23a7.227 7.227 0 00-7.223 7.23z" fill="#EC0648" fill-rule="evenodd"/></g></svg>`)),
+		"grsai":   mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(0.067 0.068) scale(0.9869)"><path fill="#F4F4F5" d="M7.88 3.15L21.08 3.15L17.56 9.06L15.10 6.80L9.96 6.80L6.92 12.00L4.88 8.50ZM4.04 9.88L8.24 17.21L15.62 17.21L17.70 20.85L6.30 20.85L2.00 13.45ZM10.44 11.03L18.44 11.03L22.00 17.21L19.90 20.85L16.36 14.69L12.56 14.69Z"/></g></svg>`)),
+		"modelscope": mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(0.87 0.902) scale(0.9275)"><path d="M0 7.967h2.667v2.667H0zM8 10.633h2.667V13.3H8z" fill="#36CED0"/><path d="M0 10.633h2.667V13.3H0zM2.667 13.3h2.666v2.667H8v2.666H2.667V13.3zM2.667 5.3H8v2.667H5.333v2.666H2.667V5.3zM10.667 13.3h2.667v2.667h-2.667z" fill="#624AFF"/><path d="M24 7.967h-2.667v2.667H24zM16 10.633h-2.667V13.3H16z" fill="#36CED0"/><path d="M24 10.633h-2.667V13.3H24zM21.333 13.3h-2.666v2.667H16v2.666h5.333V13.3zM21.333 5.3H16v2.667h2.667v2.666h2.666V5.3z" fill="#624AFF"/></g></svg>`)),
+	}
+}
+
+func providerIconSVG(id string) *mui.SVG {
+	if providerSVGs == nil {
+		return nil
+	}
+	return providerSVGs[id]
 }
 
 // renderIconButton draws an icon-only action; label names it for the tooltip and screen readers.
@@ -533,22 +597,148 @@ func WindowIconPNG() []byte {
 	return buf.Bytes()
 }
 
-// renderModuleHeader renders a page's title row below the window's top bar.
-func renderModuleHeader(title string, actions func()) {
+// renderPageHeading renders a calm, borderless title row directly on the canvas (no double top bars).
+func renderPageHeading(title string, actions func()) {
 	mui.Row().Style(
-		s.Width(s.Fill), s.Height(52), s.Padding(0, 22),
-		s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
-		s.BorderWidth(0, 0, 1, 0), s.BorderColor(ColDivider),
+		s.Width(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(12),
+		s.Padding(0, 0, 4, 0),
 	).Children(func() {
-		mui.Text(title).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText))
+		mui.Text(title).Style(StPageTitle)
 		if actions != nil {
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(actions)
 		}
 	})
 }
 
+// renderRailSectionLabel renders a quiet section header inside a 226px left navigation rail.
+func renderRailSectionLabel(label string, trailing func()) {
+	mui.Row().Style(
+		s.Width(s.Fill),
+		s.Padding(8, 10, 4, 10),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+	).Children(func() {
+		mui.Text(label).Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColTextSubtle))
+		if trailing != nil {
+			trailing()
+		}
+	})
+}
+
+// renderSwitch renders a calm 34x20 animated toggle pill matching the approved flat-first design.
+func renderSwitch(checked bool, disabled bool, label string, onToggle func()) {
+	trackBg := s.RGBA(255, 255, 255, 0.14)
+	justify := s.Start
+	if checked {
+		trackBg = ColAccent
+		justify = s.End
+	}
+	btn := mui.ButtonBase().Label(label).Disabled(disabled).Style(
+		s.Width(34),
+		s.Height(20),
+		s.Padding(2),
+		s.Radius(10),
+		s.Align(s.Center),
+		s.Justify(justify),
+		s.Background(trackBg),
+		s.Cursor(s.CursorPointer),
+		s.NoShrink(true),
+		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
+		mui.Animate(trControl),
+	)
+	btn.OnClick(func() {
+		if !disabled && onToggle != nil {
+			onToggle()
+		}
+	})
+	btn.Children(func() {
+		mui.Box().Style(
+			s.Width(16),
+			s.Height(16),
+			s.Radius(8),
+			s.Background(s.Hex("#FFFFFF")),
+		)
+	})
+}
+
+// renderFlatSecretInput renders a single-layer 38px flat API Key field directly on the canvas
+// with an integrated right-aligned eye reveal/mask toggle button (zero card-in-card wrapping).
+func renderFlatSecretInput(sig *mui.Signal[string], reveal *mui.Signal[bool], placeholder string, onChange func()) {
+	mui.Row().Style(
+		s.Width(s.Fill),
+		s.Height(38),
+		s.Padding(0, 6, 0, 12),
+		s.Align(s.Center),
+		s.Gap(6),
+		s.Radius(10),
+		s.Background(ColInput),
+		s.BorderWidth(1),
+		s.BorderColor(ColInputBorder),
+		s.FocusWithin(s.BorderColor(ColInputFocus)),
+		mui.Animate(trControl),
+	).Children(func() {
+		inp := mui.TextInput(sig).
+			Placeholder(placeholder).
+			Password(func() bool { return !reveal.Get() }).
+			Style(
+				s.Grow(1),
+				s.Width(0),
+				s.Height(34),
+				s.Padding(0),
+				s.FontSize(12),
+				s.Background(s.Transparent),
+				s.BorderWidth(0),
+				s.TextColor(ColText),
+			)
+		if onChange != nil {
+			inp.OnChange(onChange)
+		}
+		mui.ButtonBase().
+			Label(func() string {
+				if reveal.Get() {
+					return "隐藏密钥"
+				}
+				return "显示密钥"
+			}).
+			Tooltip(func() string {
+				if reveal.Get() {
+					return "隐藏密钥"
+				}
+				return "显示密钥"
+			}).
+			Style(
+				s.Width(28),
+				s.Height(28),
+				s.Radius(7),
+				s.NoShrink(true),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+				s.Background(s.Transparent),
+				s.TextColor(ColTextMuted),
+				s.Cursor(s.CursorPointer),
+				s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+				mui.Animate(trControl),
+			).
+			OnClick(func() {
+				reveal.Set(!reveal.Peek())
+			}).
+			Children(func() {
+				mui.Dynamic(func() {
+					ic := svgEye
+					if reveal.Get() {
+						ic = svgEyeOff
+					}
+					mui.Icon(ic).Style(s.Width(15), s.Height(15))
+				})
+			})
+	})
+}
+
 func renderDot(col s.Color) {
-	mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(col))
+	mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(col), s.NoShrink(true))
 }
 
 func renderStatusInline(col s.Color, label string) {
@@ -560,4 +750,10 @@ func renderStatusInline(col s.Color, label string) {
 
 func renderDivider() {
 	mui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ColDivider))
+}
+
+func renderGroupDivider() {
+	mui.Box().Style(s.Width(s.Fill), s.Padding(0, 16)).Children(func() {
+		mui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ColRowDivider))
+	})
 }

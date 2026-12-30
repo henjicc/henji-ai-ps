@@ -42,6 +42,21 @@ type SecretBackend interface {
 	Delete(key string) error
 }
 
+// DefaultConfigDir returns the canonical companion configuration directory
+// (<os.UserConfigDir()>/HenjiAI/companion).
+func DefaultConfigDir() string {
+	userCfg, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(userCfg) == "" {
+		return ""
+	}
+	return filepath.Join(userCfg, "HenjiAI", "companion")
+}
+
+// OpenSecretBackend opens the platform credential store shared with the companion runtime.
+func OpenSecretBackend(configDir string) SecretBackend {
+	return defaultSecretBackend(configDir)
+}
+
 type mygoSecretBackend struct {
 	svc mygo.SecretsModule
 }

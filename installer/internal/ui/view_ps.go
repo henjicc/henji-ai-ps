@@ -191,36 +191,35 @@ func psPrimaryButtonLabel(sum psSelectionSummary, busy bool) string {
 }
 
 func (a *App) renderPSModule(c *mui.Context) {
-	// 1. Unified 48px header — hide duplicate add/refresh buttons when empty state is shown
-	renderModuleHeader("Photoshop 插件", func() {
-		mui.Dynamic(func() {
-			if len(a.PsInstances.Get()) == 0 {
-				return
-			}
-			renderIconButton(svgPlus, "添加 Photoshop 目录", StBtnIcon, func() { a.browseForPSDir(c) }).
-				Disabled(a.PsBusy)
-			renderIconButton(svgRefresh, "重新扫描", StBtnIcon, func() {
-				a.PsStatusMessage.Set("")
-				a.RefreshPS()
-				c.Toast("已重新扫描")
-			}).Disabled(a.PsBusy)
-		})
-	})
-
-	// 2. Scrollable workspace
+	// Scrollable flat-first workspace (no double top header)
 	mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
-		mui.Column().Style(StBodyPad).Children(func() {
+		mui.Column().Style(s.Width(s.Fill), s.Padding(26, 36), s.Gap(16)).Children(func() {
+			renderPageHeading("Photoshop", func() {
+				mui.Dynamic(func() {
+					if len(a.PsInstances.Get()) == 0 {
+						return
+					}
+					renderIconButton(svgPlus, "添加 Photoshop 目录", StBtnIcon, func() { a.browseForPSDir(c) }).
+						Disabled(a.PsBusy)
+					renderIconButton(svgRefresh, "重新扫描", StBtnIcon, func() {
+						a.PsStatusMessage.Set("")
+						a.RefreshPS()
+						c.Toast("已重新扫描")
+					}).Disabled(a.PsBusy)
+				})
+			})
+
 			a.renderPSPreflight(c)
 
 			mui.Show(func() bool {
 				return (a.PsRestartNotice.Get() != "" || a.PsInstallDone.Get() || a.PsPendingRestart.Get()) && len(a.PsInstances.Get()) > 0
 			}, func() {
 				mui.Row().Style(s.Dynamic(func() s.Attr {
-					borderCol := s.RGBA(67, 185, 107, 0.35)
+					bg := s.RGBA(111, 207, 151, 0.08)
 					if a.PsPendingRestart.Get() {
-						borderCol = s.RGBA(245, 166, 35, 0.42)
+						bg = s.RGBA(242, 187, 85, 0.1)
 					}
-					return s.Of(StNoticeSubtle, s.BorderColor(borderCol), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), stBannerAnim)
+					return s.Of(StNoticeSubtle, s.Background(bg), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), stBannerAnim)
 				})).Children(func() {
 					mui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.Width(0)).Children(func() {
 						mui.Dynamic(func() {
@@ -290,10 +289,29 @@ func (a *App) renderPSModule(c *mui.Context) {
 					return
 				}
 
-				mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-					for _, inst := range list {
+				// Single-layer flat group holding all detected Photoshop instances
+				mui.Column().Style(StGroupSurface).Children(func() {
+					for i, inst := range list {
+						if i > 0 {
+							renderGroupDivider()
+						}
 						a.renderPSCard(c, inst)
 					}
+				})
+
+				// Quick-jump next steps
+				mui.Column().Style(s.Width(s.Fill), s.Gap(8), s.Padding(6, 0, 0, 0)).Children(func() {
+					mui.Text("继续配置").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextSubtle))
+					mui.Row().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+						a.renderPSQuickJumpCard("配置模型与扩展", "云端 API 与 .hjps 扩展", svgPuzzle, func() {
+							a.RefreshServices()
+							a.ActiveTab.Set("services")
+						})
+						a.renderPSQuickJumpCard("使用本地 ComfyUI", "连接本机环境与工作流", svgComfy, func() {
+							a.ComfySection.Set("connect")
+							a.ActiveTab.Set("comfy")
+						})
+					})
 				})
 
 				mui.Row().
@@ -361,6 +379,44 @@ func (a *App) renderPSModule(c *mui.Context) {
 	})
 }
 
+func (a *App) renderPSQuickJumpCard(title, subtitle string, icon *mui.SVG, onClick func()) {
+	mui.ButtonBase().Label(title).
+		Style(
+			s.Width(0),
+			s.Grow(1),
+			s.Padding(14, 16),
+			s.Radius(12),
+			s.Background(ColGroup),
+			s.Align(s.Center),
+			s.Justify(s.SpaceBetween),
+			s.Gap(10),
+			s.Cursor(s.CursorPointer),
+			s.Hover(s.Background(ColGroupHover)),
+			mui.Animate(trSurface),
+		).
+		OnClick(onClick).
+		Children(func() {
+			mui.Row().Style(s.Align(s.Center), s.Gap(11), s.Grow(1), s.Width(0)).Children(func() {
+				mui.Box().Style(
+					s.Width(32), s.Height(32), s.Radius(9),
+					s.Background(s.RGBA(255, 255, 255, 0.055)),
+					s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+				).Children(func() {
+					if icon != nil {
+						mui.Icon(icon).Style(s.Width(16), s.Height(16), s.TextColor(ColLink))
+					}
+				})
+				mui.Column().Style(s.Gap(2), s.Grow(1), s.Width(0)).Children(func() {
+					mui.Text(title).Style(s.FontSize(13), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true))
+					mui.Text(subtitle).Style(s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true))
+				})
+			})
+			if svgArrowRight != nil {
+				mui.Icon(svgArrowRight).Style(s.Width(15), s.Height(15), s.TextColor(ColTextSubtle), s.NoShrink(true))
+			}
+		})
+}
+
 func (a *App) renderPSPreflight(c *mui.Context) {
 	_ = c
 	mui.Dynamic(func() {
@@ -380,12 +436,20 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 	upToDate := a.isPSPluginUpToDate(inst)
 	isSelected := inst.Selected && needsAction
 
-	cardStyle := StCard
+	rowStyle := s.Of(
+		s.Width(s.Fill),
+		s.Padding(14, 16),
+		s.Align(s.Center),
+		s.Justify(s.SpaceBetween),
+		s.Gap(12),
+		s.Radius(10),
+		mui.Animate(trSurface),
+	)
 	if isSelected {
-		cardStyle = StCardSelected
+		rowStyle = s.Of(rowStyle, s.Background(ColCardSelected))
 	}
 
-	cardEl := mui.Row().Style(cardStyle, s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12))
+	cardEl := mui.Row().Style(rowStyle)
 
 	cardEl.PopoverMenu(func(m *mui.Menu) {
 		a.buildPSCardContextMenu(c, m, inst)

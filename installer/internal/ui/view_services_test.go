@@ -1,0 +1,144 @@
+package ui
+
+import (
+	"archive/zip"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	mui "github.com/egoist/mygo/ui"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
+	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
+)
+
+type testMemSecrets struct {
+	data map[string][]byte
+}
+
+func (m *testMemSecrets) Get(key string) ([]byte, error) {
+	v, ok := m.data[key]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return append([]byte(nil), v...), nil
+}
+
+func (m *testMemSecrets) Set(key string, val []byte) error {
+	m.data[key] = append([]byte(nil), val...)
+	return nil
+}
+
+func (m *testMemSecrets) Delete(key string) error {
+	delete(m.data, key)
+	return nil
+}
+
+func TestNewVectorIconsAndProviderBrandSVGsSupported(t *testing.T) {
+	for i, svg := range []*mui.SVG{
+		svgEye, svgEyeOff, svgExternalLink, svgLink, svgPuzzle,
+		svgBook, svgUpload, svgChevronRight, svgChevronDown,
+	} {
+		if svg == nil || len(svg.Unsupported()) > 0 {
+			t.Fatalf("new svg[%d] invalid or has unsupported features", i)
+		}
+	}
+	for _, p := range companionsync.CloudProviders() {
+		svg := providerIconSVG(p.ID)
+		if svg == nil || len(svg.Unsupported()) > 0 {
+			t.Fatalf("provider %q SVG missing or has unsupported features", p.ID)
+		}
+	}
+}
+
+func TestCenteredTopTabsQuickJumpsAndServicesFlow(t *testing.T) {
+	tmp := t.TempDir()
+	sec := &testMemSecrets{data: map[string][]byte{}}
+	store := companionsync.NewStore(filepath.Join(tmp, "companion"), filepath.Join(tmp, "extensions"), sec)
+
+	app := newTestApp()
+	app.SyncStore = store
+	psDir := makeSyntheticPS(t, tmp, "Adobe Photoshop 2026", "")
+	app.discoverPS = func() []psdetect.PSInstance { return []psdetect.PSInstance{mustAddPS(t, psDir)} }
+	app.RefreshPS()
+	app.RefreshServices()
+
+	tester := mui.NewTester(app.View, 960, 640)
+	defer tester.Close()
+
+	if AppTitle != "痕迹AI - PS版" {
+		t.Fatalf("AppTitle = %q, want 痕迹AI - PS版", AppTitle)
+	}
+
+	// Verify centered top tabs are clickable through the centered overlay container.
+	mustClick(t, tester, "ComfyUI")
+	if app.ActiveTab.Peek() != "comfy" {
+		t.Fatalf("expected ActiveTab=comfy, got %q", app.ActiveTab.Peek())
+	}
+	if !tester.HasText("连接与环境") {
+		t.Fatal("expected ComfyUI left rail to show 连接与环境")
+	}
+
+	mustClick(t, tester, "Photoshop")
+	if app.ActiveTab.Peek() != "ps" {
+		t.Fatalf("expected ActiveTab=ps, got %q", app.ActiveTab.Peek())
+	}
+
+	// Quick-jump card from Photoshop -> Services & Extensions.
+	mustClick(t, tester, "配置模型与扩展")
+	if app.ActiveTab.Peek() != "services" {
+		t.Fatalf("expected quick-jump to services, got %q", app.ActiveTab.Peek())
+	}
+
+	// Switch to KIE, verify "获取 API KEY", toggle eye reveal, switch to 润色模型.
+	mustClick(t, tester, "KIE")
+	if app.ServiceSection.Peek() != "prov:kie" {
+		t.Fatalf("expected prov:kie selected, got %q", app.ServiceSection.Peek())
+	}
+	if !tester.HasText("获取 API KEY") {
+		t.Fatal("expected 获取 API KEY link under provider name")
+	}
+	mustClick(t, tester, "显示密钥")
+	if !app.ServiceAPIKeyReveal.Peek() {
+		t.Fatal("expected eye button to reveal API key")
+	}
+	mustClick(t, tester, "隐藏密钥")
+	if app.ServiceAPIKeyReveal.Peek() {
+		t.Fatal("expected eye button to mask API key again")
+	}
+	mustClick(t, tester, "润色模型")
+	if app.ServiceSubTab.Peek() != "llm" {
+		t.Fatalf("expected llm subtab, got %q", app.ServiceSubTab.Peek())
+	}
+
+	// Drop a valid .hjps archive and confirm installation through modal.
+	hjpsPath := filepath.Join(tmp, "sample.hjps")
+	f, err := os.Create(hjpsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	for name, body := range map[string]string{
+		"manifest.json": `{"schemaVersion":1,"id":"sample-ext","name":"示例扩展","version":"1.0.0","author":"Test","permissions":{"mcp":true}}`,
+		"connector.js":  `export default {};`,
+	} {
+		w, _ := zw.Create(name)
+		_, _ = w.Write([]byte(body))
+	}
+	_ = zw.Close()
+	_ = f.Close()
+
+	app.inspectAndPromptExtensionInstall(nil, hjpsPath)
+	tester.Advance(200 * time.Millisecond)
+	if !app.ExtInstallOpen.Peek() {
+		t.Fatal("expected extension install modal to open")
+	}
+	mustClick(t, tester, "确认安装")
+	tester.Advance(200 * time.Millisecond)
+	if exts := store.ListExtensions(); len(exts) != 1 || exts[0].Manifest.ID != "sample-ext" {
+		t.Fatalf("expected sample-ext installed, got %+v", exts)
+	}
+
+	assertNoUntracked(t, tester)
+}

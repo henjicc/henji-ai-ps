@@ -1,5 +1,5 @@
 {
-  "name": "痕迹 AI（Photoshop 版）安装器",
+  "name": "痕迹AI - PS版",
   "slug": "henji-ai-ps-installer",
   "identifier": "com.henjicc.henji-ai-ps.installer",
   "version": "0.3.1",
@@ -8,13 +8,13 @@
   "license": "GPL-3.0-only",
   "out": "build",
   "windows": {
-    "displayName": "痕迹 AI（Photoshop 版）安装器",
+    "displayName": "痕迹AI - PS版",
     "installDirName": "HenjiAI-PS"
   },
   "macos": {
-    "displayName": "痕迹 AI - PS 版",
-    "englishDisplayName": "Henji AI - PS",
-    "traditionalDisplayName": "痕跡 AI - PS 版",
+    "displayName": "痕迹AI - PS版",
+    "englishDisplayName": "HenjiAI - PS",
+    "traditionalDisplayName": "痕跡AI - PS版",
     "bundleName": "HenjiAI-PS.app",
     "executableName": "HenjiAI-PS",
     "minimumSystemVersion": "13.0"

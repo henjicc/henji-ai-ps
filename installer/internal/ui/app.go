@@ -18,6 +18,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfydetect"
 	"github.com/henjicc/henji-ai-ps/installer/internal/comfyext"
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
+	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
 	"github.com/henjicc/henji-ai-ps/installer/internal/datareset"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
@@ -30,7 +31,7 @@ import (
 )
 
 const (
-	AppTitle = "痕迹 AI · Photoshop 版"
+	AppTitle = "痕迹AI - PS版"
 )
 
 // AppVersion defaults to the repository version and can be overridden via -ldflags on release builds.
@@ -70,11 +71,31 @@ type App struct {
 	ReleaseSingleInstance   func()
 	ReacquireSingleInstance func()
 
-	ActiveTab      *mui.Signal[string] // "home" | "ps" | "comfy" | "models"
+	ActiveTab      *mui.Signal[string] // "home" (one-shot first-run) | "ps" | "comfy" | "services" (alias: "models")
+	ComfySection   *mui.Signal[string] // "connect" | "wf:<id>"
 	QueueOpen      *mui.Signal[bool]
 	DevDialogOpen  *mui.Signal[bool]
 	ComfyGuideOpen *mui.Signal[bool]
 	DropHot        *mui.Signal[bool]
+
+	// Services & Extensions tab (synced with PS companion prefs.json + OS Credential Manager)
+	SyncStore              *companionsync.Store
+	ServiceSection         *mui.Signal[string] // "prov:<id>" | "ext:<id>"
+	ServiceSubTab          *mui.Signal[string] // "image" | "llm"
+	ServiceOtherModelsOpen *mui.Signal[bool]
+	ServiceAPIKeyDraft     *mui.Signal[string]
+	ServiceAPIKeyReveal    *mui.Signal[bool]
+	ServiceProvidersSnap   *mui.Signal[map[string]companionsync.ProviderSnapshot]
+	ServiceHiddenImages    *mui.Signal[map[string]bool]
+	ServiceDisabledLLMs    *mui.Signal[map[string]bool]
+	Extensions             *mui.Signal[[]companionsync.InstalledExtension]
+	ExtInstallOpen         *mui.Signal[bool]
+	ExtInstallPreview      *mui.Signal[*companionsync.ExtensionArchivePreview]
+	ExtInstallError        *mui.Signal[string]
+	ExtSkillDialogOpen     *mui.Signal[bool]
+	ExtUninstallOpen       *mui.Signal[bool]
+	ExtUninstallTarget     *mui.Signal[companionsync.InstalledExtension]
+	lastLoadedServiceProv  string
 
 	// Start page: one-pass setup choices
 	HomeUseAPI     *mui.Signal[bool]
@@ -218,8 +239,10 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 	}
 
 	var prefs userprefs.Prefs
+	var syncStore *companionsync.Store
 	if !skipAutoScan {
 		prefs = userprefs.Load()
+		syncStore = companionsync.NewDefaultStore()
 	}
 
 	app := &App{
@@ -227,7 +250,24 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		Payload:                payload,
 		Prefs:                  prefs,
 		NoPrefs:                skipAutoScan,
-		ActiveTab:              mui.NewSignal("home"),
+		SyncStore:              syncStore,
+		ActiveTab:              mui.NewSignal("ps"),
+		ComfySection:           mui.NewSignal("connect"),
+		ServiceSection:         mui.NewSignal("prov:apimart"),
+		ServiceSubTab:          mui.NewSignal("image"),
+		ServiceOtherModelsOpen: mui.NewSignal(false),
+		ServiceAPIKeyDraft:     mui.NewSignal(""),
+		ServiceAPIKeyReveal:    mui.NewSignal(false),
+		ServiceProvidersSnap:   mui.NewSignalFunc[map[string]companionsync.ProviderSnapshot](map[string]companionsync.ProviderSnapshot{}, nil),
+		ServiceHiddenImages:    mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		ServiceDisabledLLMs:    mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		Extensions:             mui.NewSignalFunc[[]companionsync.InstalledExtension](nil, nil),
+		ExtInstallOpen:         mui.NewSignal(false),
+		ExtInstallPreview:      mui.NewSignal[*companionsync.ExtensionArchivePreview](nil),
+		ExtInstallError:        mui.NewSignal(""),
+		ExtSkillDialogOpen:     mui.NewSignal(false),
+		ExtUninstallOpen:       mui.NewSignal(false),
+		ExtUninstallTarget:     mui.NewSignalFunc[companionsync.InstalledExtension](companionsync.InstalledExtension{}, nil),
 		HomeUseAPI:             mui.NewSignal(true),
 		HomeUseComfy:           mui.NewSignal(false),
 		HomeWorkflowID:         mui.NewSignal(""),
@@ -305,10 +345,27 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 	if !skipAutoScan {
 		app.RefreshPS()
 		app.AutoDetectComfy()
+		app.RefreshServices()
+		// First-run onboarding only appears when no compatible Photoshop has the plugin installed yet.
+		if !app.hasAnyInstalledPS() {
+			app.ActiveTab.Set("home")
+		} else {
+			app.ActiveTab.Set("ps")
+		}
 	} else {
 		app.RefreshWorkflowMatches()
+		app.RefreshServices()
 	}
 	return app
+}
+
+func (a *App) hasAnyInstalledPS() bool {
+	for _, inst := range a.PsInstances.Peek() {
+		if isPSPluginInstalled(inst) {
+			return true
+		}
+	}
+	return false
 }
 
 // BuildRestartNotice builds a precise single-component or combined post-update restart notice.
@@ -1018,10 +1075,10 @@ func (a *App) View() {
 			mui.DynamicOn(a.ActiveTab.Get, func(tab string) {
 				mui.Column().Style(stTabContent).Children(func() {
 					switch tab {
-					case "comfy":
+					case "comfy", "models":
 						a.renderComfyModule(c)
-					case "models":
-						a.renderModelsModule(c)
+					case "services":
+						a.renderServicesModule(c)
 					case "ps":
 						a.renderPSModule(c)
 					default:
@@ -1041,6 +1098,9 @@ func (a *App) View() {
 	a.renderDevSourceDialog(c)
 	a.renderUpdateDialog(c)
 	a.renderResetDialog(c)
+	a.renderExtInstallDialog(c)
+	a.renderExtUninstallDialog(c)
+	a.renderExtSkillDialog(c)
 	a.renderUpdateFloatingCard(c)
 	renderToastViewport()
 
@@ -1055,79 +1115,119 @@ func (a *App) View() {
 
 func (a *App) renderTopBar(c *mui.Context) {
 	bar := c.TitleBar()
-	mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
-		// macOS traffic lights sit in Left, Windows caption buttons in Right.
+	mui.Box().DragWindow().Style(s.Dynamic(func() s.Attr {
 		b := bar.Get()
-		padLeft := max(b.Left+8, 18)
-		if runtime.GOOS == "darwin" {
-			padLeft = max(b.Left+12, 20)
-		}
 		return s.Of(
-			s.Width(s.Fill), s.Height(max(b.Height, TopBarHeight)),
-			s.Padding(0, b.Right+10, 0, padLeft),
-			s.Align(s.Center), s.Gap(4),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(ColDivider),
+			s.Width(s.Fill),
+			s.Height(max(b.Height, TopBarHeight)),
+			s.Background(ColHeaderFooter),
+			s.BorderWidth(0, 0, 1, 0),
+			s.BorderColor(ColDivider),
 		)
 	})).Children(func() {
-		if runtime.GOOS != "darwin" {
-			mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Padding(0, 14, 0, 0), s.NoShrink(true)).Children(func() {
-				if svgBrandMark != nil {
-					mui.Icon(svgBrandMark).Style(s.Width(15), s.Height(17), s.TextColor(ColBrand))
-				}
-				mui.Text("痕迹 AI").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
-			})
-		}
-		for _, tab := range [][2]string{{"home", "开始"}, {"ps", "Photoshop"}, {"comfy", "ComfyUI"}, {"models", "工作流与模型"}} {
-			mui.ButtonBase().Label(tab[1]).
-				Style(s.Dynamic(func() s.Attr {
-					if a.ActiveTab.Get() == tab[0] {
-						return StTopTabActive
+		// Layer 1: Left brand + Right utility icons (full width)
+		mui.Row().DragWindow().Style(s.Dynamic(func() s.Attr {
+			b := bar.Get()
+			padLeft := max(b.Left+8, 18)
+			if runtime.GOOS == "darwin" {
+				padLeft = max(b.Left+12, 20)
+			}
+			return s.Of(
+				s.Width(s.Fill),
+				s.Height(s.Fill),
+				s.Padding(0, b.Right+10, 0, padLeft),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(8),
+			)
+		})).Children(func() {
+			mui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+				if runtime.GOOS != "darwin" {
+					if svgBrandMark != nil {
+						mui.Icon(svgBrandMark).Style(s.Width(15), s.Height(17), s.TextColor(ColBrand))
 					}
-					return StTopTab
-				})).
-				OnClick(func() { a.ActiveTab.Set(tab[0]) }).
-				Children(func() { mui.Text(tab[1]) })
-		}
-		mui.Box().Style(s.Grow(1))
+					mui.Text(AppTitle).Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
+				}
+			})
 
-		if a.DevCfg.Enabled {
-			mui.ButtonBase().Label("开发").Style(StTopUtil).
-				Tooltip("本地开发源配置与模拟目录").
-				OnClick(func() { a.DevDialogOpen.Set(true) }).
-				Children(func() {
-					renderDot(ColWarning)
-					mui.Text("开发")
-				})
-		}
-		mui.ButtonBase().Label("下载队列").Style(StTopUtil).
-			Tooltip("下载队列").
-			OnClick(func() { a.QueueOpen.Set(true) }).
-			Children(func() {
-				mui.Icon(svgDownload).Style(s.Width(15), s.Height(15))
-				mui.Dynamic(func() {
-					if label := downloadQueueBadge(a.Downloads.Get()); label != "" {
-						mui.Text(label).Style(s.NoWrap(true))
-					}
-				})
-			})
-		mui.ButtonBase().Label("关于与更新").Style(StTopUtil).
-			Tooltip("关于与更新").
-			OnClick(func() {
-				a.UpdateToastOpen.Set(false)
-				a.UpdateDialogOpen.Set(true)
-				if a.PluginUpdate.Peek() == nil && !a.UpdateChecking.Peek() {
-					a.runUpdateCheck(c, false)
+			mui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+				if a.DevCfg.Enabled {
+					mui.ButtonBase().Label("开发").Style(StTopUtil).
+						Tooltip("本地开发源配置与模拟目录").
+						OnClick(func() { a.DevDialogOpen.Set(true) }).
+						Children(func() {
+							renderDot(ColWarning)
+							mui.Text("开发")
+						})
 				}
-			}).
-			Children(func() {
-				mui.Icon(svgInfo).Style(s.Width(15), s.Height(15))
-				mui.Dynamic(func() {
-					res, nodeRes := a.PluginUpdate.Get(), a.NodeUpdate.Get()
-					if (res != nil && res.HasUpdate) || (nodeRes != nil && nodeRes.HasUpdate) {
-						mui.Text("有更新").Style(s.TextColor(ColLink), s.NoWrap(true))
+				mui.ButtonBase().Label("下载队列").Style(StTopUtil).
+					Tooltip("下载队列").
+					OnClick(func() { a.QueueOpen.Set(true) }).
+					Children(func() {
+						mui.Icon(svgDownload).Style(s.Width(15), s.Height(15))
+						mui.Dynamic(func() {
+							if label := downloadQueueBadge(a.Downloads.Get()); label != "" {
+								mui.Text(label).Style(s.NoWrap(true))
+							}
+						})
+					})
+				mui.ButtonBase().Label("关于与更新").Style(StTopUtil).
+					Tooltip("关于与更新").
+					OnClick(func() {
+						a.UpdateToastOpen.Set(false)
+						a.UpdateDialogOpen.Set(true)
+						if a.PluginUpdate.Peek() == nil && !a.UpdateChecking.Peek() {
+							a.runUpdateCheck(c, false)
+						}
+					}).
+					Children(func() {
+						mui.Icon(svgInfo).Style(s.Width(15), s.Height(15))
+						mui.Dynamic(func() {
+							res, nodeRes := a.PluginUpdate.Get(), a.NodeUpdate.Get()
+							if (res != nil && res.HasUpdate) || (nodeRes != nil && nodeRes.HasUpdate) {
+								mui.Text("有更新").Style(s.TextColor(ColLink), s.NoWrap(true))
+							}
+						})
+					})
+			})
+		})
+
+		// Layer 2: Strictly window-centered 3-tab navigation pill (hidden during first-run onboarding)
+		mui.Show(func() bool { return a.ActiveTab.Get() != "home" }, func() {
+			mui.Box().PassThrough(true).Style(
+				s.Position(s.Absolute),
+				s.Left(0), s.Right(0), s.Top(0), s.Bottom(0),
+				s.Align(s.Center),
+				s.Justify(s.Center),
+			).Children(func() {
+				mui.Row().Style(StTopTabPill).Children(func() {
+					tabs := [][2]string{
+						{"ps", "Photoshop"},
+						{"comfy", "ComfyUI"},
+						{"services", "服务与扩展"},
+					}
+					for _, tab := range tabs {
+						tID, tLabel := tab[0], tab[1]
+						mui.ButtonBase().Label(tLabel).
+							Style(s.Dynamic(func() s.Attr {
+								cur := a.ActiveTab.Get()
+								active := cur == tID || (tID == "comfy" && cur == "models")
+								if active {
+									return StTopTabActive
+								}
+								return StTopTab
+							})).
+							OnClick(func() {
+								if tID == "services" {
+									a.RefreshServices()
+								}
+								a.ActiveTab.Set(tID)
+							}).
+							Children(func() { mui.Text(tLabel) })
 					}
 				})
 			})
+		})
 	})
 }
 
@@ -1196,9 +1296,15 @@ func (a *App) handleDroppedFiles(c *mui.Context, files []string) {
 	if len(files) == 0 {
 		return
 	}
+	for _, f := range files {
+		if strings.EqualFold(filepath.Ext(strings.TrimSpace(f)), ".hjps") {
+			a.inspectAndPromptExtensionInstall(c, f)
+			return
+		}
+	}
 	tab := a.ActiveTab.Peek()
 	switch tab {
-	case "comfy":
+	case "comfy", "models":
 		a.probeAndSelectComfy(c, files[0], true, false)
 	case "home":
 		// Start page accepts both Photoshop and ComfyUI drops: fast ComfyUI roots route directly,

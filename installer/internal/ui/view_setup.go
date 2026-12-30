@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	SetupWindowTitle     = "安装痕迹 AI · Photoshop 版"
-	UninstallWindowTitle = "卸载痕迹 AI · Photoshop 版"
+	SetupWindowTitle     = "安装 痕迹AI - PS版"
+	UninstallWindowTitle = "卸载 痕迹AI - PS版"
 )
 
 type SetupKind int
@@ -141,13 +141,13 @@ func (a *SetupApp) headingText() string {
 	switch a.Kind {
 	case SetupUpgrade:
 		if a.OldVersion != "" {
-			return fmt.Sprintf("升级痕迹 AI · Photoshop 版 · v%s → v%s", a.OldVersion, a.AppVersion)
+			return fmt.Sprintf("升级 痕迹AI - PS版 · v%s → v%s", a.OldVersion, a.AppVersion)
 		}
-		return "升级痕迹 AI · Photoshop 版"
+		return "升级 痕迹AI - PS版"
 	case SetupRepair:
 		return "修复安装"
 	default:
-		return "安装痕迹 AI · Photoshop 版"
+		return "安装 痕迹AI - PS版"
 	}
 }
 
@@ -240,7 +240,7 @@ func (a *SetupApp) View() {
 
 		// Footer bar
 		mui.Row().Style(StModuleFooter, s.Padding(0, 24)).Children(func() {
-			mui.Text("痕迹 AI · v" + a.AppVersion).Style(StMeta)
+			mui.Text("痕迹AI - PS版 · v" + a.AppVersion).Style(StMeta)
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				mui.Button("取消").
 					Style(StBtnPillSecondary).

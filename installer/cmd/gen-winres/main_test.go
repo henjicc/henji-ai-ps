@@ -17,7 +17,7 @@ func TestWindowsIconSizesPut256First(t *testing.T) {
 
 func TestBuildWinresSysoAllArches(t *testing.T) {
 	cfg := mygoConfig{
-		Name:       "痕迹 AI（Photoshop 版）安装器",
+		Name:       "痕迹AI - PS版",
 		Slug:       "henji-ai-ps-installer",
 		Identifier: "com.henjicc.henji-ai-ps.installer",
 		Version:    "1.2.3",
