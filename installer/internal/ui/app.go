@@ -105,6 +105,9 @@ type App struct {
 	ExtUninstallOpen       *mui.Signal[bool]
 	ExtUninstallTarget     *mui.Signal[companionsync.InstalledExtension]
 	lastLoadedServiceProv  string
+	pendingExtMu           sync.Mutex
+	pendingExtPath         string
+	pendingExtOnce         sync.Once
 
 	// Start page: one-pass setup choices
 	HomeUseAPI     *mui.Signal[bool]
@@ -1127,6 +1130,18 @@ func (a *App) View() {
 			})
 		})
 	}
+
+	a.pendingExtOnce.Do(func() {
+		a.pendingExtMu.Lock()
+		p := a.pendingExtPath
+		a.pendingExtPath = ""
+		a.pendingExtMu.Unlock()
+		if p != "" {
+			c.Post(func() {
+				a.openExternalHJPSOnUI(c, p)
+			})
+		}
+	})
 }
 
 func (a *App) renderTopBar(c *mui.Context) {

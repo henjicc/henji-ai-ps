@@ -628,8 +628,8 @@ func init() {
 	svgEyeOff = strokeIcon(`<path d="M17.94 17.94A10.6 10.6 0 0 1 12 19.5c-6.5 0-10-7.5-10-7.5a19.7 19.7 0 0 1 4.6-5.6"/><path d="M9.9 5.2A10.5 10.5 0 0 1 12 4.5c6.5 0 10 7.5 10 7.5a19.8 19.8 0 0 1-2.5 3.6"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="3" y1="3" x2="21" y2="21"/>`)
 	svgExternalLink = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 3H13v3.5"/><path d="M7.5 8.5L13 3"/><path d="M12 9.5V12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h2.5"/></svg>`))
 	svgLink = strokeIcon(`<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>`)
-	// Classic single jigsaw puzzle piece (top tab + right tab + bottom inward socket).
-	svgPuzzle = strokeIcon(`<path d="M6 8 H8.5 A2.4 2.4 0 1 1 11.5 8 H14 A2 2 0 0 1 16 10 V12.5 A2.4 2.4 0 1 1 16 15.5 V18 A2 2 0 0 1 14 20 H11.6 A2 2 0 1 0 8.4 20 H6 A2 2 0 0 1 4 18 V10 A2 2 0 0 1 6 8 Z"/>`)
+	// Scheme 1 Grid+ extension icon: 3 rounded squares + optically aligned top-right plus (identical outer bounds & gutters).
+	svgPuzzle = strokeIcon(`<rect x="3.7" y="3.7" width="6.6" height="6.6" rx="1.7"/><rect x="3.7" y="13.7" width="6.6" height="6.6" rx="1.7"/><rect x="13.7" y="13.7" width="6.6" height="6.6" rx="1.7"/><line x1="17" y1="3.7" x2="17" y2="10.3"/><line x1="13.7" y1="7" x2="20.3" y2="7"/>`)
 	svgBook = strokeIcon(`<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>`)
 	svgUpload = strokeIcon(`<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>`)
 	svgCheckMark = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`))

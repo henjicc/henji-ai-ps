@@ -230,3 +230,52 @@ func focusExistingWindow(pid int, _ string) {
 		cur = parent
 	}
 }
+
+func handoffExternalHJPS(hjpsPath, _ string) {
+	if strings.TrimSpace(hjpsPath) == "" {
+		return
+	}
+	if abs, err := filepath.Abs(strings.TrimSpace(hjpsPath)); err == nil {
+		hjpsPath = abs
+	}
+	if base, err := os.UserConfigDir(); err == nil && strings.TrimSpace(base) != "" {
+		target := filepath.Join(base, "HenjiAI-PS-Installer", "pending-open-ext.txt")
+		_ = os.MkdirAll(filepath.Dir(target), 0o755)
+		_ = os.WriteFile(target, []byte(hjpsPath), 0o600)
+	}
+}
+
+func startExternalHJPSListener(onOpen func(path string)) func() {
+	if onOpen == nil {
+		return func() {}
+	}
+	base, err := os.UserConfigDir()
+	if err != nil || strings.TrimSpace(base) == "" {
+		return func() {}
+	}
+	target := filepath.Join(base, "HenjiAI-PS-Installer", "pending-open-ext.txt")
+	stopCh := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(400 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				raw, readErr := os.ReadFile(target)
+				if readErr != nil {
+					continue
+				}
+				_ = os.Remove(target)
+				if p := strings.TrimSpace(string(raw)); p != "" {
+					onOpen(p)
+				}
+			}
+		}
+	}()
+	var once sync.Once
+	return func() {
+		once.Do(func() { close(stopCh) })
+	}
+}

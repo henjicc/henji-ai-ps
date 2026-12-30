@@ -44,6 +44,19 @@ func TestBuildWinresSysoAllArches(t *testing.T) {
 			t.Fatalf("arch %s missing .rsrc section header", arch)
 		}
 	}
+
+	// Verify .hjps document icon rasterizes cleanly with zero unsupported SVG features.
+	docPNG, err := rasterizeAssetSVG("hjps-file.svg", 256)
+	if err != nil {
+		t.Fatalf("rasterizeAssetSVG(hjps-file.svg): %v", err)
+	}
+	docCfg, err := png.DecodeConfig(bytes.NewReader(docPNG))
+	if err != nil {
+		t.Fatalf("decode hjps-file.svg png: %v", err)
+	}
+	if docCfg.Width != 256 || docCfg.Height != 256 {
+		t.Fatalf("hjps-file.svg raster size = %dx%d, want 256x256", docCfg.Width, docCfg.Height)
+	}
 }
 
 func TestGeneratePSIconsProducesExpectedDimensions(t *testing.T) {

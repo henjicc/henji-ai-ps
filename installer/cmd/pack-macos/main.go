@@ -29,6 +29,8 @@ import (
 
 const (
 	bundleIconFile      = "AppIcon.icns"
+	docIconFile         = "HJPSDocIcon.icns"
+	hjpsUTIdentifier    = "com.henjicc.henji-ai-ps.extension"
 	finderHasCustomIcon = 0x0400
 )
 
@@ -105,6 +107,11 @@ func main() {
 		fmt.Fprintf(os.Stderr, "pack-macos: build icns failed: %v\n", err)
 		os.Exit(1)
 	}
+	docICNS, err := buildICNSFromAsset("hjps-file.svg")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pack-macos: build hjps doc icns failed: %v\n", err)
+		os.Exit(1)
+	}
 
 	var stageDir string
 	targetApp := strings.TrimSpace(*outApp)
@@ -118,7 +125,7 @@ func main() {
 		targetApp = filepath.Join(stageDir, cfg.MacOS.BundleName)
 	}
 
-	if err := assembleAppBundle(cfg, *binaryPath, targetApp, icns); err != nil {
+	if err := assembleAppBundleWithDocIcon(cfg, *binaryPath, targetApp, icns, docICNS); err != nil {
 		fmt.Fprintf(os.Stderr, "pack-macos: assemble app bundle failed: %v\n", err)
 		os.Exit(1)
 	}
@@ -236,8 +243,8 @@ func loadConfig(path, versionOverride string) (mygoConfig, error) {
 	return cfg, nil
 }
 
-func rasterizeTilePNG(size int) ([]byte, error) {
-	raw, err := installerAssets.FS.ReadFile("brand-tile.svg")
+func rasterizeAssetSVG(assetName string, size int) ([]byte, error) {
+	raw, err := installerAssets.FS.ReadFile(assetName)
 	if err != nil {
 		return nil, err
 	}
@@ -245,8 +252,15 @@ func rasterizeTilePNG(size int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if unsup := svgDoc.Unsupported(); len(unsup) > 0 {
+		return nil, fmt.Errorf("%s contains unsupported SVG features: %v", assetName, unsup)
+	}
 	img := svgDoc.Image(size, size, nil)
 	return encodePNG(img)
+}
+
+func rasterizeTilePNG(size int) ([]byte, error) {
+	return rasterizeAssetSVG("brand-tile.svg", size)
 }
 
 func encodePNG(img image.Image) ([]byte, error) {
@@ -260,15 +274,19 @@ func encodePNG(img image.Image) ([]byte, error) {
 
 // buildICNS encodes multi-resolution PNG icon chunks into a valid Apple .icns container.
 func buildICNS() ([]byte, error) {
+	return buildICNSFromAsset("brand-tile.svg")
+}
+
+func buildICNSFromAsset(assetName string) ([]byte, error) {
 	cache := make(map[int][]byte, 7)
 	var body bytes.Buffer
 	for _, spec := range icnsSpec {
 		pngBytes, ok := cache[spec.size]
 		if !ok {
 			var err error
-			pngBytes, err = rasterizeTilePNG(spec.size)
+			pngBytes, err = rasterizeAssetSVG(assetName, spec.size)
 			if err != nil {
-				return nil, fmt.Errorf("rasterize %dx%d icon: %w", spec.size, spec.size, err)
+				return nil, fmt.Errorf("rasterize %s %dx%d: %w", assetName, spec.size, spec.size, err)
 			}
 			cache[spec.size] = pngBytes
 		}
@@ -298,6 +316,16 @@ func buildInfoPlist(cfg mygoConfig) []byte {
 	dict := map[string]any{
 		"CFBundleDevelopmentRegion":            "en",
 		"CFBundleDisplayName":                  bundleStem,
+		"CFBundleDocumentTypes": []any{
+			map[string]any{
+				"CFBundleTypeExtensions": []any{"hjps"},
+				"CFBundleTypeIconFile":   docIconFile,
+				"CFBundleTypeName":       "痕迹 AI Photoshop 扩展包",
+				"CFBundleTypeRole":       "Editor",
+				"LSHandlerRank":          "Owner",
+				"LSItemContentTypes":     []any{hjpsUTIdentifier},
+			},
+		},
 		"CFBundleExecutable":                   cfg.MacOS.ExecutableName,
 		"CFBundleIconFile":                     bundleIconFile,
 		"CFBundleIdentifier":                   cfg.Identifier,
@@ -313,6 +341,18 @@ func buildInfoPlist(cfg mygoConfig) []byte {
 		"NSHighResolutionCapable":              true,
 		"NSPrincipalClass":                     "NSApplication",
 		"NSSupportsAutomaticGraphicsSwitching": true,
+		"UTExportedTypeDeclarations": []any{
+			map[string]any{
+				"UTTypeConformsTo":  []any{"public.zip-archive", "public.data"},
+				"UTTypeDescription": "痕迹 AI Photoshop 扩展包",
+				"UTTypeIconFile":    docIconFile,
+				"UTTypeIdentifier":  hjpsUTIdentifier,
+				"UTTypeTagSpecification": map[string]any{
+					"public.filename-extension": []any{"hjps"},
+					"public.mime-type":          "application/vnd.henjicc.hjps",
+				},
+			},
+		},
 	}
 	if strings.TrimSpace(cfg.Copyright) != "" {
 		dict["NSHumanReadableCopyright"] = cfg.Copyright
@@ -375,6 +415,14 @@ func writePlistValue(b *bytes.Buffer, v any, indent string) {
 }
 
 func assembleAppBundle(cfg mygoConfig, binaryPath, outApp string, icns []byte) error {
+	docICNS, err := buildICNSFromAsset("hjps-file.svg")
+	if err != nil {
+		return err
+	}
+	return assembleAppBundleWithDocIcon(cfg, binaryPath, outApp, icns, docICNS)
+}
+
+func assembleAppBundleWithDocIcon(cfg mygoConfig, binaryPath, outApp string, icns, docICNS []byte) error {
 	if err := os.RemoveAll(outApp); err != nil {
 		return err
 	}
@@ -401,6 +449,11 @@ func assembleAppBundle(cfg mygoConfig, binaryPath, outApp string, icns []byte) e
 	if len(icns) > 0 {
 		if err := os.WriteFile(filepath.Join(resDir, bundleIconFile), icns, 0o644); err != nil {
 			return fmt.Errorf("write icns: %w", err)
+		}
+	}
+	if len(docICNS) > 0 {
+		if err := os.WriteFile(filepath.Join(resDir, docIconFile), docICNS, 0o644); err != nil {
+			return fmt.Errorf("write doc icns: %w", err)
 		}
 	}
 	for _, loc := range localizations {

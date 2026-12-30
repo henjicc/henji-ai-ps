@@ -438,6 +438,7 @@ func InstallOrUpgrade(opts InstallOptions) (*InstallResult, error) {
 	if err := WriteInstallRecord(resolvedDir, opts.AppVersion); err != nil {
 		return nil, err
 	}
+	_ = RegisterHJPSFileAssociation(targetExe)
 
 	return &InstallResult{
 		InstallDir:      resolvedDir,
@@ -503,6 +504,7 @@ func ApplyOTAUpdateWithPackage(targetExe, _ string, parentPID int, fromVersion, 
 		samePathFold(cleanTarget, filepath.Join(defaultDir, ExeName))
 	if isInstalledLocation {
 		_ = WriteInstallRecord(targetDir, appVersion)
+		_ = RegisterHJPSFileAssociation(cleanTarget)
 		if desktopPath, err := DesktopShortcutPath(); err == nil && fileExists(desktopPath) {
 			_ = CreateShortcut(desktopPath, cleanTarget, targetDir, AppDisplayName, cleanTarget, 0)
 		}
@@ -579,6 +581,7 @@ func UninstallApp(opts UninstallOptions) error {
 	if err := DeleteInstallRecord(); err != nil {
 		return fmt.Errorf("删除卸载注册表项失败：%w", err)
 	}
+	_ = UnregisterHJPSFileAssociation()
 
 	if installDir != "" {
 		_ = RemoveFileWithRetry(filepath.Join(installDir, ExeName+".old"), 2*time.Second)

@@ -197,6 +197,7 @@ function buildCompanion(cfg) {
           "com.henjicc.henji-ai-ps.companion",
           "-version",
           cfg.version,
+          "-doc-icon=false",
           "-out",
           path.relative(installerDir, sysoPath),
         ],

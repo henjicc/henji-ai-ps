@@ -771,6 +771,42 @@ func (a *App) browseExtensionArchive(c *mui.Context) {
 	}()
 }
 
+// QueueExternalHJPS schedules a .hjps file passed via CLI/double-click to open as soon as the UI mounts.
+func (a *App) QueueExternalHJPS(path string) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return
+	}
+	a.pendingExtMu.Lock()
+	a.pendingExtPath = trimmed
+	a.pendingExtMu.Unlock()
+}
+
+// OpenExternalHJPS opens a .hjps package passed from a secondary instance (double-click handoff)
+// on the active UI thread, switching to Services & Extensions and showing the install modal.
+func (a *App) OpenExternalHJPS(path string) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return
+	}
+	a.mu.Lock()
+	uiCtx := a.dlUI
+	a.mu.Unlock()
+	if uiCtx == nil {
+		a.QueueExternalHJPS(trimmed)
+		return
+	}
+	uiCtx.Post(func() {
+		a.openExternalHJPSOnUI(uiCtx, trimmed)
+	})
+}
+
+func (a *App) openExternalHJPSOnUI(c *mui.Context, path string) {
+	a.RefreshServices()
+	a.ActiveTab.Set("services")
+	a.inspectAndPromptExtensionInstall(c, path)
+}
+
 func (a *App) inspectAndPromptExtensionInstall(c *mui.Context, path string) {
 	if a.SyncStore == nil {
 		if c != nil {

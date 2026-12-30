@@ -33,6 +33,7 @@ func main() {
 
 	forceSetup := flag.Bool("setup", false, "open the installation/upgrade wizard")
 	forceManage := flag.Bool("manage", false, "open the main manager window directly")
+	installExtPath := flag.String("install-ext", "", "open a .hjps extension package for installation")
 	showWhatsNew := flag.Bool("whats-new", false, "open the release highlights modal on startup")
 	afterInstall := flag.Bool("after-install", false, "launched immediately after installation completes")
 	afterUpdate := flag.Bool("after-update", false, "launched immediately after an in-place OTA update")
@@ -69,13 +70,25 @@ func main() {
 		return
 	}
 
+	// Support both `--install-ext <path>` and positional `<file>.hjps` (OS double-click / Open With).
+	pendingHJPS := strings.TrimSpace(*installExtPath)
+	if pendingHJPS == "" {
+		for _, arg := range flag.Args() {
+			trimmed := strings.TrimSpace(arg)
+			if strings.HasSuffix(strings.ToLower(trimmed), ".hjps") {
+				pendingHJPS = trimmed
+				break
+			}
+		}
+	}
+
 	// 3. Route between Installation/Upgrade Wizard (ModeSetup) and Main Manager (ModeMain).
 	devCfg := devsource.Load()
 	selfExe, _ := os.Executable()
 	rec, _ := appinstall.ReadInstallRecord()
 	mode := appinstall.DetectRunMode(appinstall.RunModeInput{
 		ForceSetup:        *forceSetup,
-		ForceManage:       *forceManage,
+		ForceManage:       *forceManage || pendingHJPS != "",
 		AfterInstall:      *afterInstall,
 		AfterUpdate:       *afterUpdate,
 		DevEnabled:        devCfg.Enabled,
@@ -89,7 +102,7 @@ func main() {
 		return
 	}
 
-	runMainManager(devCfg, selfExe, *afterInstall, *afterUpdate, *showWhatsNew, *updatedFrom, *cleanupExe)
+	runMainManager(devCfg, selfExe, *afterInstall, *afterUpdate, *showWhatsNew, *updatedFrom, *cleanupExe, pendingHJPS)
 }
 
 func runApplyOTAUpdate(targetExe, packagePath string, parentPID int, fromVersion string) int {
@@ -237,10 +250,13 @@ func runSetupWizard(existingRecord *appinstall.InstallRecord) {
 	}
 }
 
-func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, afterUpdate, showWhatsNew bool, updatedFrom, cleanupExe string) {
+func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, afterUpdate, showWhatsNew bool, updatedFrom, cleanupExe, pendingHJPS string) {
 	var lockMu sync.Mutex
 	releaseLock, ok := acquireSingleInstanceWithHandoff(ui.AppTitle, afterUpdate || afterInstall)
 	if !ok {
+		if pendingHJPS != "" {
+			handoffExternalHJPS(pendingHJPS, ui.AppTitle)
+		}
 		os.Exit(0)
 	}
 	releaseCurrentLock := func() {
@@ -264,6 +280,9 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 
 	go appinstall.EnsureInstallRecordIfDefault(selfExe, ui.AppVersion)
 	go appinstall.CleanupAfterStartup(cleanupExe)
+	if strings.TrimSpace(selfExe) != "" {
+		go func(exe string) { _ = appinstall.RegisterHJPSFileAssociation(exe) }(selfExe)
+	}
 
 	bridgeBytes, _ := embeddedBridgeBinary()
 	companionBytes := embeddedCompanionBinary()
@@ -296,6 +315,13 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 	} else if showWhatsNew {
 		app.OpenWhatsNew()
 	}
+	if pendingHJPS != "" {
+		app.QueueExternalHJPS(pendingHJPS)
+	}
+	stopExtListener := startExternalHJPSListener(func(path string) {
+		app.OpenExternalHJPS(path)
+	})
+	defer stopExtListener()
 
 	mygo.App.WhenReady(func() {
 		outline := ui.NewWindowOutline()

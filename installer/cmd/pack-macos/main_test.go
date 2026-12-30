@@ -92,6 +92,9 @@ func TestAssembleAppBundleAndPlist(t *testing.T) {
 		"<key>LSHasLocalizedDisplayName</key>",
 		"<string>0.1.6</string>",
 		"<string>AppIcon.icns</string>",
+		"<string>HJPSDocIcon.icns</string>",
+		"<string>com.henjicc.henji-ai-ps.extension</string>",
+		"<string>hjps</string>",
 		"<string>13.0</string>",
 		"<true/>",
 	} {
@@ -107,6 +110,7 @@ func TestAssembleAppBundleAndPlist(t *testing.T) {
 		{"Contents/MacOS/HenjiAI-PS", ""},
 		{"Contents/PkgInfo", ""},
 		{"Contents/Resources/AppIcon.icns", ""},
+		{"Contents/Resources/HJPSDocIcon.icns", ""},
 		{"Contents/Resources/zh-Hans.lproj/InfoPlist.strings", "痕迹 AI - PS 版"},
 		{"Contents/Resources/zh-Hant.lproj/InfoPlist.strings", "痕跡 AI - PS 版"},
 		{"Contents/Resources/en.lproj/InfoPlist.strings", "Henji AI - PS"},

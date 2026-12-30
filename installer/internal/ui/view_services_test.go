@@ -9,6 +9,7 @@ import (
 
 	mui "github.com/egoist/mygo/ui"
 
+	installerAssets "github.com/henjicc/henji-ai-ps/installer/assets"
 	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 )
@@ -49,6 +50,14 @@ func TestNewVectorIconsAndProviderBrandSVGsSupported(t *testing.T) {
 		if svg == nil || len(svg.Unsupported()) > 0 {
 			t.Fatalf("provider %q SVG missing or has unsupported features", p.ID)
 		}
+	}
+	hjpsRaw, err := installerAssets.FS.ReadFile("hjps-file.svg")
+	if err != nil {
+		t.Fatalf("read hjps-file.svg: %v", err)
+	}
+	hjpsSVG, err := mui.ParseSVG(hjpsRaw)
+	if err != nil || len(hjpsSVG.Unsupported()) > 0 {
+		t.Fatalf("hjps-file.svg invalid or unsupported features: err=%v unsup=%v", err, hjpsSVG.Unsupported())
 	}
 }
 

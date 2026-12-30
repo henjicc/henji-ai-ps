@@ -23,3 +23,9 @@ func RequestRunningAppClose(_ string, _ time.Duration) bool {
 func RequestCompanionClose(_ time.Duration) bool {
 	return true
 }
+
+func handoffExternalHJPS(_, _ string) {}
+
+func startExternalHJPSListener(_ func(path string)) func() {
+	return func() {}
+}

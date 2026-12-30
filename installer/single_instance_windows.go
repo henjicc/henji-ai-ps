@@ -3,12 +3,17 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/appinstall"
 )
 
 const (
@@ -16,6 +21,7 @@ const (
 	setupSingleInstanceMutexName     = "Local\\HenjiAIPhotoshopSetupMutex"
 	companionSingleInstanceMutexName = "Local\\HenjiAIPhotoshopCompanion"
 	companionCloseEventName          = "Local\\HenjiAIPhotoshopCompanionClose"
+	openExtEventName                 = "Local\\HenjiAIPhotoshopOpenExtEvent"
 	companionWindowTitle             = "痕迹 AI"
 )
 
@@ -179,4 +185,85 @@ func focusExistingWindow(windowTitle string) {
 		_, _, _ = procShowWindow.Call(hwnd, swRestore)
 	}
 	_, _, _ = procSetForegroundWindow.Call(hwnd)
+}
+
+func pendingExternalHJPSPath() string {
+	dir := appinstall.UserPrefsDir()
+	if strings.TrimSpace(dir) == "" {
+		dir = os.TempDir()
+	}
+	return filepath.Join(dir, "pending-open-ext.txt")
+}
+
+// handoffExternalHJPS delivers a double-clicked .hjps path to an already-running
+// Manager instance via an atomic handoff file + Win32 named event, then focuses it.
+func handoffExternalHJPS(hjpsPath, windowTitle string) {
+	abs := strings.TrimSpace(hjpsPath)
+	if abs == "" {
+		return
+	}
+	if resolved, err := filepath.Abs(abs); err == nil {
+		abs = resolved
+	}
+	target := pendingExternalHJPSPath()
+	_ = os.MkdirAll(filepath.Dir(target), 0o755)
+	tmp := target + ".tmp"
+	if err := os.WriteFile(tmp, []byte(abs), 0o600); err == nil {
+		_ = os.Rename(tmp, target)
+	}
+	signalNamedEvent(openExtEventName)
+	focusExistingWindow(windowTitle)
+}
+
+// startExternalHJPSListener listens with zero idle CPU for double-click .hjps handoffs
+// from secondary invocations and invokes onOpen with the file path.
+func startExternalHJPSListener(onOpen func(path string)) func() {
+	if onOpen == nil {
+		return func() {}
+	}
+	evPtr, err := windows.UTF16PtrFromString(openExtEventName)
+	if err != nil {
+		return func() {}
+	}
+	openEv, err := windows.CreateEvent(nil, 0, 0, evPtr)
+	if err != nil {
+		return func() {}
+	}
+	stopEv, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		_ = windows.CloseHandle(openEv)
+		return func() {}
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		handles := []windows.Handle{openEv, stopEv}
+		for {
+			waitRes, waitErr := windows.WaitForMultipleObjects(handles, false, windows.INFINITE)
+			if waitErr != nil || waitRes != windows.WAIT_OBJECT_0 {
+				return
+			}
+			target := pendingExternalHJPSPath()
+			raw, readErr := os.ReadFile(target)
+			if readErr != nil {
+				continue
+			}
+			_ = os.Remove(target)
+			if p := strings.TrimSpace(string(raw)); p != "" {
+				onOpen(p)
+			}
+		}
+	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = windows.SetEvent(stopEv)
+			wg.Wait()
+			_ = windows.CloseHandle(openEv)
+			_ = windows.CloseHandle(stopEv)
+		})
+	}
 }

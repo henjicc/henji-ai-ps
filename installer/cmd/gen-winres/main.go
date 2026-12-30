@@ -43,6 +43,7 @@ func main() {
 	idOverride := flag.String("identifier", "", "override Win32 assemblyIdentity name")
 	verOverride := flag.String("version", "", "override FileVersion / ProductVersion")
 	psIconsDir := flag.String("ps-icons", "", "if set, also rasterize Photoshop UXP PNG icons into this directory")
+	includeDocIcon := flag.Bool("doc-icon", true, "embed .hjps document icon as Windows resource icon group #2")
 	skipSyso := flag.Bool("skip-syso", false, "skip generating Windows .syso file")
 	flag.Parse()
 
@@ -75,7 +76,7 @@ func main() {
 		cfg.Version = s
 	}
 
-	syso, err := buildWinresSyso(cfg, *arch)
+	syso, err := buildWinresSysoWithOptions(cfg, *arch, *includeDocIcon)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "build winres syso failed: %v\n", err)
 		os.Exit(1)
@@ -115,8 +116,8 @@ func loadConfig(path string) (mygoConfig, error) {
 	return cfg, nil
 }
 
-func rasterizeTilePNG(size int) ([]byte, error) {
-	raw, err := installerAssets.FS.ReadFile("brand-tile.svg")
+func rasterizeAssetSVG(assetName string, size int) ([]byte, error) {
+	raw, err := installerAssets.FS.ReadFile(assetName)
 	if err != nil {
 		return nil, err
 	}
@@ -124,8 +125,15 @@ func rasterizeTilePNG(size int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if unsup := svgDoc.Unsupported(); len(unsup) > 0 {
+		return nil, fmt.Errorf("%s contains unsupported SVG features: %v", assetName, unsup)
+	}
 	img := svgDoc.Image(size, size, nil)
 	return encodePNG(img)
+}
+
+func rasterizeTilePNG(size int) ([]byte, error) {
+	return rasterizeAssetSVG("brand-tile.svg", size)
 }
 
 func rasterizePanelMarkPNG(size int, fillHex string) ([]byte, error) {
@@ -213,9 +221,13 @@ func generatePSIcons(dir string) error {
 	return nil
 }
 
-// buildWinresSyso builds a COFF object (.syso) embedding multi-resolution icons,
+// buildWinresSyso builds a COFF object (.syso) embedding multi-resolution app + .hjps doc icons,
 // PerMonitorV2 DPI manifest, and version info so go build links them into the Windows .exe.
 func buildWinresSyso(cfg mygoConfig, goarch string) ([]byte, error) {
+	return buildWinresSysoWithOptions(cfg, goarch, true)
+}
+
+func buildWinresSysoWithOptions(cfg mygoConfig, goarch string, includeDocIcon bool) ([]byte, error) {
 	arch, ok := map[string]struct{ machine, relocation uint16 }{
 		"amd64": {0x8664, 0x0003}, // IMAGE_REL_AMD64_ADDR32NB
 		"arm64": {0xAA64, 0x0002}, // IMAGE_REL_ARM64_ADDR32NB
@@ -233,29 +245,41 @@ func buildWinresSyso(cfg mygoConfig, goarch string) ([]byte, error) {
 		langZHCN    = 0x0804
 	)
 
-	iconEntries := make(map[uint16][]byte, len(windowsIconSizes))
-	var group bytes.Buffer
-	_ = binary.Write(&group, binary.LittleEndian, [3]uint16{0, 1, uint16(len(windowsIconSizes))})
-	for i, sz := range windowsIconSizes {
-		pngBytes, err := rasterizeTilePNG(sz)
-		if err != nil {
-			return nil, fmt.Errorf("rasterize %dx%d icon: %w", sz, sz, err)
+	iconAssets := []string{"brand-tile.svg"}
+	if includeDocIcon {
+		// Group #2 is referenced by Windows shell as `<exePath>,1` for .hjps file association.
+		iconAssets = append(iconAssets, "hjps-file.svg")
+	}
+
+	iconEntries := make(map[uint16][]byte, len(windowsIconSizes)*len(iconAssets))
+	groupEntries := make(map[uint16][]byte, len(iconAssets))
+	nextIconID := uint16(1)
+	for groupIdx, assetName := range iconAssets {
+		var group bytes.Buffer
+		_ = binary.Write(&group, binary.LittleEndian, [3]uint16{0, 1, uint16(len(windowsIconSizes))})
+		for _, sz := range windowsIconSizes {
+			pngBytes, err := rasterizeAssetSVG(assetName, sz)
+			if err != nil {
+				return nil, fmt.Errorf("rasterize %s %dx%d: %w", assetName, sz, sz, err)
+			}
+			id := nextIconID
+			nextIconID++
+			iconEntries[id] = pngBytes
+			dim := byte(sz)
+			if sz >= 256 {
+				dim = 0
+			}
+			group.Write([]byte{dim, dim, 0, 0})
+			_ = binary.Write(&group, binary.LittleEndian, [2]uint16{1, 32})
+			_ = binary.Write(&group, binary.LittleEndian, uint32(len(pngBytes)))
+			_ = binary.Write(&group, binary.LittleEndian, id)
 		}
-		id := uint16(i + 1)
-		iconEntries[id] = pngBytes
-		dim := byte(sz)
-		if sz >= 256 {
-			dim = 0
-		}
-		group.Write([]byte{dim, dim, 0, 0})
-		_ = binary.Write(&group, binary.LittleEndian, [2]uint16{1, 32})
-		_ = binary.Write(&group, binary.LittleEndian, uint32(len(pngBytes)))
-		_ = binary.Write(&group, binary.LittleEndian, id)
+		groupEntries[uint16(groupIdx+1)] = group.Bytes()
 	}
 
 	res := map[uint16]map[uint16][]byte{
 		rtIcon:      iconEntries,
-		rtGroupIcon: {1: group.Bytes()},
+		rtGroupIcon: groupEntries,
 		rtVersion:   {1: buildVersionInfo(cfg, langZHCN)},
 		rtManifest:  {1: []byte(buildManifest(cfg))},
 	}

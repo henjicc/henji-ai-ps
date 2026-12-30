@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <!-- Folded document sheet matching brand-tile.svg dark slate palette; zero text for crispness at 16px-256px -->
+  <path d="M24 8H72L98 34V106C98 112.627 92.627 118 86 118H24C17.373 118 12 112.627 12 106V20C12 13.373 17.373 8 24 8Z" fill="#111827" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="2.5" stroke-linejoin="round"/>
+  <!-- Top-right folded corner -->
+  <path d="M72 8V26C72 30.418 75.582 34 80 34H98L72 8Z" fill="#233046"/>
+  <!-- Optically centered Henji AI mark inside the open sheet area (counterbalanced against top-right fold and bottom-right badge) -->
+  <g transform="translate(30.5 37.5) scale(0.05)">
+    <path fill="#09A8F7" d="M140,662 L218,740 L535,740 L455,660 L251,660 L220,629 L220,251 L251,220 L455,220 L535,140 L218,140 L140,218 Z M160,880 L760,880 L680,800 L193,800 L80,687 L80,193 L193,80 L680,80 L760,0 L160,0 L0,160 L0,720 Z M620,740 L733,740 L433,440 L733,140 L620,140 L320,440 Z"/>
+  </g>
+  <!-- Bottom-right extension badge (bottom aligns flush with document baseline) -->
+  <circle cx="95" cy="95" r="21" fill="#1473E6" stroke="#0B0F17" stroke-width="4"/>
+  <!-- Optically centered Scheme 1 Grid+ glyph (nudged +0.6 right, -0.6 up so 3 solid squares + plus balance inside circle) -->
+  <g transform="translate(95.6 94.4)">
+    <rect x="-10.5" y="-10.5" width="8.8" height="8.8" rx="2.3" fill="#FFFFFF"/>
+    <rect x="-10.5" y="1.7" width="8.8" height="8.8" rx="2.3" fill="#FFFFFF"/>
+    <rect x="1.7" y="1.7" width="8.8" height="8.8" rx="2.3" fill="#FFFFFF"/>
+    <rect x="4.6" y="-10.5" width="3.0" height="8.8" rx="1.5" fill="#FFFFFF"/>
+    <rect x="1.7" y="-7.6" width="8.8" height="3.0" rx="1.5" fill="#FFFFFF"/>
+  </g>
+</svg>
