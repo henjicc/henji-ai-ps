@@ -581,6 +581,7 @@ var (
 	svgPuzzle       *mui.SVG
 	svgBook         *mui.SVG
 	svgUpload       *mui.SVG
+	svgQQGroupQR    *mui.SVG
 
 	providerSVGs map[string]*mui.SVG
 )
@@ -600,6 +601,9 @@ func init() {
 	}
 	if raw, err := installerAssets.FS.ReadFile("ps-nav.svg"); err == nil {
 		svgPS = mui.MustParseSVG(raw)
+	}
+	if raw, err := installerAssets.FS.ReadFile("qr-qq-henji-ai-ps.svg"); err == nil {
+		svgQQGroupQR = mui.MustParseSVG(raw)
 	}
 	svgComfy = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill-rule="evenodd"><g transform="translate(2.929 2.344) scale(0.8046)"><path fill-rule="evenodd" fill="currentColor" d="` + comfyMarkPath + `"/></g></svg>`))
 	svgComfyTile = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 44 44"><rect x="2" y="2" width="40" height="40" rx="10" fill="#111C28" stroke="#244666" stroke-width="1.4"/><g transform="translate(11.6 10.6) scale(0.95)"><path fill-rule="evenodd" fill="#09A8F7" d="` + comfyMarkPath + `"/></g></svg>`))

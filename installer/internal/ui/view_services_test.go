@@ -38,7 +38,7 @@ func (m *testMemSecrets) Delete(key string) error {
 func TestNewVectorIconsAndProviderBrandSVGsSupported(t *testing.T) {
 	for i, svg := range []*mui.SVG{
 		svgEye, svgEyeOff, svgExternalLink, svgLink, svgPuzzle,
-		svgBook, svgUpload, svgChevronRight, svgChevronDown,
+		svgBook, svgUpload, svgChevronRight, svgChevronDown, svgQQGroupQR,
 	} {
 		if svg == nil || len(svg.Unsupported()) > 0 {
 			t.Fatalf("new svg[%d] invalid or has unsupported features", i)
@@ -153,5 +153,33 @@ func TestCenteredTopTabsQuickJumpsAndServicesFlow(t *testing.T) {
 		t.Fatalf("expected sample-ext installed, got %+v", exts)
 	}
 
+	assertNoUntracked(t, tester)
+}
+
+func TestWhatsNewDialogRendersQQGroupAndDismissesCleanly(t *testing.T) {
+	app := newTestApp()
+	openedURL := ""
+	app.openURL = func(u string) { openedURL = u }
+	app.SetPostUpdateState("0.3.1")
+
+	tester := mui.NewTester(app.View, 960, 640)
+	defer tester.Close()
+	tester.Advance(200 * time.Millisecond)
+
+	if !app.WhatsNewOpen.Peek() {
+		t.Fatal("expected WhatsNew dialog open after SetPostUpdateState")
+	}
+	if !tester.HasText("加入 QQ 交流群") || !tester.HasText("v0.3.1 → v"+AppVersion) {
+		t.Fatal("expected WhatsNew dialog to show version transition and QQ group panel")
+	}
+	mustClick(t, tester, "点击直接加群")
+	if openedURL != QQGroupURL {
+		t.Fatalf("openedURL = %q, want %q", openedURL, QQGroupURL)
+	}
+	mustClick(t, tester, "开始使用")
+	tester.Advance(200 * time.Millisecond)
+	if app.WhatsNewOpen.Peek() {
+		t.Fatal("expected WhatsNew dialog closed after clicking 开始使用")
+	}
 	assertNoUntracked(t, tester)
 }

@@ -435,11 +435,15 @@ func (a *App) renderUpdateDialog(c *mui.Context) {
 			})
 
 			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+				mui.Button("更新说明").Style(StAboutLinkBtn).OnClick(func() {
+					a.UpdateDialogOpen.Set(false)
+					a.OpenWhatsNew()
+				})
+				mui.Button("QQ 交流群").Style(StAboutLinkBtn).OnClick(func() {
+					a.openExternalURL(c, QQGroupURL)
+				})
 				mui.Button("产品官网").Style(StAboutLinkBtn).OnClick(func() {
 					a.openExternalURL(c, AboutProductURL)
-				})
-				mui.Button("作者主页").Style(StAboutLinkBtn).OnClick(func() {
-					a.openExternalURL(c, AboutAuthorURL)
 				})
 				mui.Button("GitHub").Style(StAboutLinkBtn).OnClick(func() {
 					a.openExternalURL(c, AboutGitHubURL)

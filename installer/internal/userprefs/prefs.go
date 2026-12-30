@@ -19,8 +19,9 @@ type Prefs struct {
 	ComfyEndpoints      map[string]string            `json:"comfyEndpoints,omitempty"`
 	ComfyLaunchers      map[string]string            `json:"comfyLaunchers,omitempty"`
 	ConfirmedModels     map[string]map[string]string `json:"confirmedModels,omitempty"`
-	CustomPSDirs        []string                     `json:"customPsDirs,omitempty"`
-	ComfySyncSeenAt     int64                        `json:"comfySyncSeenAt,omitempty"`
+	CustomPSDirs            []string                     `json:"customPsDirs,omitempty"`
+	ComfySyncSeenAt         int64                        `json:"comfySyncSeenAt,omitempty"`
+	LastSeenWhatsNewVersion string                       `json:"lastSeenWhatsNewVersion,omitempty"`
 }
 
 func prefsPath() (string, error) {

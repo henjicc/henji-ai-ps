@@ -32,6 +32,7 @@ func main() {
 
 	forceSetup := flag.Bool("setup", false, "open the installation/upgrade wizard")
 	forceManage := flag.Bool("manage", false, "open the main manager window directly")
+	showWhatsNew := flag.Bool("whats-new", false, "open the release highlights modal on startup")
 	afterInstall := flag.Bool("after-install", false, "launched immediately after installation completes")
 	afterUpdate := flag.Bool("after-update", false, "launched immediately after an in-place OTA update")
 	updatedFrom := flag.String("updated-from", "", "previous version before OTA update")
@@ -87,7 +88,7 @@ func main() {
 		return
 	}
 
-	runMainManager(devCfg, selfExe, *afterInstall, *afterUpdate, *updatedFrom, *cleanupExe)
+	runMainManager(devCfg, selfExe, *afterInstall, *afterUpdate, *showWhatsNew, *updatedFrom, *cleanupExe)
 }
 
 func runApplyOTAUpdate(targetExe, packagePath string, parentPID int, fromVersion string) int {
@@ -235,7 +236,7 @@ func runSetupWizard(existingRecord *appinstall.InstallRecord) {
 	}
 }
 
-func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, afterUpdate bool, updatedFrom, cleanupExe string) {
+func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, afterUpdate, showWhatsNew bool, updatedFrom, cleanupExe string) {
 	var lockMu sync.Mutex
 	releaseLock, ok := acquireSingleInstanceWithHandoff(ui.AppTitle, afterUpdate || afterInstall)
 	if !ok {
@@ -291,6 +292,8 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 	app.ReacquireSingleInstance = reacquireCurrentLock
 	if afterUpdate {
 		app.SetPostUpdateState(updatedFrom)
+	} else if showWhatsNew {
+		app.OpenWhatsNew()
 	}
 
 	mygo.App.WhenReady(func() {

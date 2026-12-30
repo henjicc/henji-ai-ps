@@ -35,7 +35,7 @@ const (
 )
 
 // AppVersion defaults to the repository version and can be overridden via -ldflags on release builds.
-var AppVersion = "0.3.1"
+var AppVersion = "0.4.0"
 
 type DownloadItem struct {
 	ID           string
@@ -161,6 +161,7 @@ type App struct {
 	PluginUpdate       *mui.Signal[*updater.CheckResult]
 	NodeUpdate         *mui.Signal[*updater.CheckResult]
 	UpdateDialogOpen   *mui.Signal[bool]
+	WhatsNewOpen       *mui.Signal[bool]
 	UpdateToastOpen    *mui.Signal[bool]
 	DismissedPluginVer string
 	DismissedNodeVer   string
@@ -324,6 +325,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		PluginUpdate:           mui.NewSignal[*updater.CheckResult](nil),
 		NodeUpdate:             mui.NewSignal[*updater.CheckResult](nil),
 		UpdateDialogOpen:       mui.NewSignal(false),
+		WhatsNewOpen:           mui.NewSignal(false),
 		UpdateToastOpen:        mui.NewSignal(false),
 		UpdateChecking:         mui.NewSignal(false),
 		UpdateDownloading:      mui.NewSignal(false),
@@ -351,6 +353,9 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 			app.ActiveTab.Set("home")
 		} else {
 			app.ActiveTab.Set("ps")
+		}
+		if app.ShouldShowWhatsNewOnStartup() {
+			app.WhatsNewOpen.Set(true)
 		}
 	} else {
 		app.RefreshWorkflowMatches()
@@ -402,6 +407,7 @@ func BuildRestartNotice(psUpdated, psRunning, comfyUpdated, comfyRunning bool) s
 func (a *App) SetPostUpdateState(fromVersion string) {
 	a.AfterUpdate = true
 	a.UpdatedFrom = strings.TrimSpace(fromVersion)
+	a.WhatsNewOpen.Set(true)
 }
 
 func cleanPSDir(dir string) string {
@@ -1097,6 +1103,7 @@ func (a *App) View() {
 	a.renderComfyPickerDialog(c)
 	a.renderDevSourceDialog(c)
 	a.renderUpdateDialog(c)
+	a.renderWhatsNewDialog(c)
 	a.renderResetDialog(c)
 	a.renderExtInstallDialog(c)
 	a.renderExtUninstallDialog(c)
@@ -1107,7 +1114,7 @@ func (a *App) View() {
 	if a.AfterUpdate {
 		a.postUpdateToastOnce.Do(func() {
 			c.Post(func() {
-				c.Toast("已更新至 v" + AppVersion)
+				a.WhatsNewOpen.Set(true)
 			})
 		})
 	}
