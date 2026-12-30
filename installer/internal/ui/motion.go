@@ -53,8 +53,8 @@ var (
 		Flip:         true,
 	}
 	trToast = &mui.Transition{
-		Animation:    mui.Animation{Duration: 160 * time.Millisecond, Ease: mui.EaseOut},
-		ExitDuration: 120 * time.Millisecond,
+		Animation:    mui.Animation{Duration: 200 * time.Millisecond, Ease: mui.EaseOut},
+		ExitDuration: 150 * time.Millisecond,
 		ExitEase:     mui.EaseIn,
 		Opacity:      true,
 		Pose:         true,
@@ -77,13 +77,6 @@ var (
 	trFloatingCard = &mui.Transition{
 		Animation:    mui.Animation{Duration: 170 * time.Millisecond, Ease: mui.EaseOut},
 		ExitDuration: 120 * time.Millisecond,
-		ExitEase:     mui.EaseIn,
-		Opacity:      true,
-		Pose:         true,
-	}
-	trTopNotice = &mui.Transition{
-		Animation:    mui.Animation{Duration: 190 * time.Millisecond, Ease: mui.EaseOut},
-		ExitDuration: 130 * time.Millisecond,
 		ExitEase:     mui.EaseIn,
 		Opacity:      true,
 		Pose:         true,
@@ -176,11 +169,6 @@ var (
 		s.Enter(s.Opacity(0), s.Y(10), s.Scale(0.97)),
 		s.Exit(s.Opacity(0), s.Y(6), s.Scale(0.98)),
 	)
-	stTopNoticeAnim = s.Of(
-		mui.Animate(trTopNotice),
-		s.Enter(s.Opacity(0), s.Y(-14), s.Scale(0.97)),
-		s.Exit(s.Opacity(0), s.Y(-10), s.Scale(0.98)),
-	)
 )
 
 // AnimatedDialog renders a modal dialog over a softly fading backdrop with
@@ -209,39 +197,52 @@ func styleContextMenu(m *mui.Menu) {
 	m.SeparatorStyle(s.Background(ColDivider), s.Margin(4, 6))
 }
 
-// renderToastViewport mounts a bottom-centered animated toast stack whose
-// wrapper passes pointer events through so left/right footer controls stay clickable.
+// renderToastViewport mounts a unified top-centered animated notification stack directly
+// below the top bar. Both quick feedback toasts and persistent/long-stay important notices
+// slide down cleanly from the top and slide back up on dismiss without shifting page layout.
 func renderToastViewport() {
 	mui.ToastViewportBase(func(v mui.Element) {
 		v.Style(
 			s.AlignSelf(s.Center),
-			s.Margin(s.AutoMargin, 0, 14, 0),
-			s.Gap(6),
+			s.Margin(TopBarHeight+10, 0, 0, 0),
+			s.Gap(8),
 			s.Align(s.Center),
 		).PassThrough(true)
 	}, func(t mui.ToastParts) {
-		bg := s.Hex("#232530")
-		border := ColBorderStrong
+		bg := s.Hex("#1A1B21")
+		border := s.RGBA(255, 255, 255, 0.12)
 		dotCol := ColLink
-		if t.Type == "error" {
-			bg = s.Hex("#2D1D21")
-			border = s.RGBA(220, 90, 94, 0.5)
+		switch t.Type {
+		case "error":
+			bg = s.Hex("#26181B")
+			border = s.RGBA(220, 90, 94, 0.45)
 			dotCol = ColDanger
+		case "warning":
+			border = s.RGBA(242, 187, 85, 0.34)
+			dotCol = ColWarning
+		case "success":
+			border = s.RGBA(111, 207, 151, 0.28)
+			dotCol = ColSuccess
+		}
+		showClose := t.Timeout < 0 || t.Timeout >= 6*time.Second || t.Action != ""
+		padRight := float32(14)
+		if showClose {
+			padRight = 10
 		}
 		t.Root.Style(
 			s.Direction(s.Horizontal),
 			s.Align(s.Center),
-			s.Gap(8),
-			s.Padding(7, 13),
-			s.Radius(8),
-			s.MaxWidth(440),
+			s.Gap(9),
+			s.Padding(9, padRight, 9, 14),
+			s.Radius(11),
+			s.MaxWidth(620),
 			s.Background(bg),
 			s.BorderWidth(1),
 			s.BorderColor(border),
-			s.Shadow(toastShadows),
+			s.Shadow(floatingCardShadows),
 			mui.Animate(trToast),
-			s.Enter(s.Opacity(0), s.Y(8), s.Scale(0.97)),
-			s.Exit(s.Opacity(0), s.Y(4), s.Scale(0.98)),
+			s.Enter(s.Opacity(0), s.Y(-16), s.Scale(0.96)),
+			s.Exit(s.Opacity(0), s.Y(-12), s.Scale(0.97)),
 		)
 		renderDot(dotCol)
 		mui.Column().Style(s.Gap(2)).Children(func() {
@@ -251,9 +252,20 @@ func renderToastViewport() {
 			}
 		})
 		if t.Action != "" {
-			t.ActionButton().Style(StBtnCardSecondary, s.Height(22), s.Padding(0, 8), s.FontSize(11)).Children(func() {
-				mui.Text(t.Action).Style(s.FontSize(11), s.TextColor(ColText))
+			btnStyle := StBtnCardSecondary
+			if t.Type == "warning" {
+				btnStyle = StBtnCardPrimary
+			}
+			t.ActionButton().Style(btnStyle, s.Height(26), s.Padding(0, 11), s.NoShrink(true)).Children(func() {
+				mui.Text(t.Action).Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
 			})
+		}
+		if showClose {
+			t.CloseButton().Label("关闭提示").Tooltip("关闭提示").
+				Style(StBtnIcon, s.Width(24), s.Height(24), s.Radius(6)).
+				Children(func() {
+					mui.Icon(svgClose).Style(s.Width(13), s.Height(13))
+				})
 		}
 	})
 }

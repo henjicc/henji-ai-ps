@@ -189,7 +189,7 @@ func TestTopNoticeOverlayPersistentManualCloseAndAutoDismiss(t *testing.T) {
 	tester := mui.NewTester(app.View, 960, 640)
 	defer tester.Close()
 
-	// 1. Persistent actionable notice stays visible and closes when user clicks close button.
+	// 1. Persistent actionable notice stays visible and closes cleanly with exit animation when clicked.
 	app.ShowTopNotice(nil, TopNotice{
 		Kind:       "warning",
 		Message:    "插件已更新，重启 Photoshop 后生效",
@@ -198,32 +198,32 @@ func TestTopNoticeOverlayPersistentManualCloseAndAutoDismiss(t *testing.T) {
 	})
 	tester.Advance(250 * time.Millisecond)
 	if !tester.HasText("插件已更新，重启 Photoshop 后生效") || !tester.HasText("重启 Photoshop") {
-		t.Fatal("expected persistent top notice with restart action")
+		t.Fatal("expected persistent top toast with restart action")
 	}
 	mustClick(t, tester, "关闭提示")
-	tester.Advance(200 * time.Millisecond)
-	if app.TopNotice.Peek() != nil {
-		t.Fatal("expected persistent top notice cleared after manual close")
+	tester.Advance(250 * time.Millisecond)
+	if tester.HasText("插件已更新，重启 Photoshop 后生效") {
+		t.Fatal("expected persistent top toast dismissed after clicking 关闭提示")
 	}
 
-	// 2. Non-persistent informational notice auto-dismisses after AutoHideDur.
+	// 2. Non-persistent informational notice auto-dismisses cleanly after AutoHideDur.
 	app.ShowTopNotice(nil, TopNotice{
 		Kind:        "success",
 		Message:     "已安装，打开 Photoshop「文件 → 自动 → 痕迹 AI」即可使用",
 		Persistent:  false,
-		AutoHideDur: 40 * time.Millisecond,
+		AutoHideDur: 50 * time.Millisecond,
 	})
-	tester.Frame()
-	if app.TopNotice.Peek() == nil {
-		t.Fatal("expected timed top notice visible immediately")
+	tester.Advance(10 * time.Millisecond)
+	if !tester.HasText("已安装，打开 Photoshop「文件 → 自动 → 痕迹 AI」即可使用") {
+		t.Fatal("expected timed top toast visible immediately")
 	}
-	deadline := time.Now().Add(time.Second)
-	for app.TopNotice.Peek() != nil && time.Now().Before(deadline) {
-		time.Sleep(15 * time.Millisecond)
-		tester.Frame()
+	deadline := time.Now().Add(2 * time.Second)
+	for tester.HasText("已安装，打开 Photoshop「文件 → 自动 → 痕迹 AI」即可使用") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+		tester.Advance(50 * time.Millisecond)
 	}
-	if app.TopNotice.Peek() != nil {
-		t.Fatal("expected timed top notice to auto-dismiss")
+	if tester.HasText("已安装，打开 Photoshop「文件 → 自动 → 痕迹 AI」即可使用") {
+		t.Fatal("expected timed top toast to auto-dismiss with exit animation")
 	}
 	assertNoUntracked(t, tester)
 }

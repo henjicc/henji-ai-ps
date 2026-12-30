@@ -55,8 +55,7 @@ type DownloadItem struct {
 }
 
 type TopNotice struct {
-	ID          uint64
-	Kind        string // "success" | "warning" | "info"
+	Kind        string // "success" | "warning" | "info" | "error"
 	Message     string
 	ActionKind  string // "" | "restart_ps"
 	Persistent  bool   // true: stays until user acts or closes; false: auto-dismisses after AutoHideDur
@@ -83,7 +82,6 @@ type App struct {
 
 	ActiveTab      *mui.Signal[string] // "home" (one-shot first-run) | "ps" | "comfy" | "services" (alias: "models")
 	ComfySection   *mui.Signal[string] // "connect" | "wf:<id>"
-	TopNotice      *mui.Signal[*TopNotice]
 	QueueOpen      *mui.Signal[bool]
 	DevDialogOpen  *mui.Signal[bool]
 	ComfyGuideOpen *mui.Signal[bool]
@@ -220,8 +218,6 @@ type App struct {
 	dlUI                *mui.Context
 	dlSyncPending       atomic.Bool
 	comfyProbeSeq       atomic.Uint64
-	topNoticeSeq        atomic.Uint64
-	topNoticeTimer      *time.Timer
 	comfySkillCopying   atomic.Bool
 	cachedModelIndexKey string
 	cachedModelIndex    map[string][]matcher.LocalWeight
@@ -267,7 +263,6 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		SyncStore:              syncStore,
 		ActiveTab:              mui.NewSignal("ps"),
 		ComfySection:           mui.NewSignal("connect"),
-		TopNotice:              mui.NewSignalFunc[*TopNotice](nil, nil),
 		ServiceSection:         mui.NewSignal("prov:apimart"),
 		ServiceSubTab:          mui.NewSignal("image"),
 		ServiceOtherModelsOpen: mui.NewSignal(false),
@@ -1123,7 +1118,6 @@ func (a *App) View() {
 	a.renderExtUninstallDialog(c)
 	a.renderExtSkillDialog(c)
 	a.renderUpdateFloatingCard(c)
-	a.renderTopNoticeOverlay(c)
 	renderToastViewport()
 
 	if a.AfterUpdate {
@@ -1456,118 +1450,56 @@ func (a *App) upsertPSInstance(inst psdetect.PSInstance) {
 	a.PsInstances.Set(list)
 }
 
-// ShowTopNotice displays a sleek top-down floating notification banner without shifting page layout.
-// Persistent notices stay until manually dismissed or resolved; non-persistent notices stay for
-// AutoHideDur (default 7s) and can also be closed manually at any time.
+const topNoticeToastID = "henji-top-notice"
+
+// ShowTopNotice emits a unified top-down animated toast (either persistent with manual close
+// or long-stay auto-dismissing) through the single top ToastViewport.
 func (a *App) ShowTopNotice(c *mui.Context, n TopNotice) {
+	ctx := c
+	if ctx == nil {
+		a.mu.Lock()
+		ctx = a.dlUI
+		a.mu.Unlock()
+	}
+	if ctx == nil {
+		return
+	}
+	// On the first-run onboarding page, the footer already carries the primary restart/open button.
+	if a.ActiveTab.Peek() == "home" && n.ActionKind == "restart_ps" {
+		return
+	}
 	msg := strings.TrimSpace(n.Message)
 	if msg == "" {
 		a.DismissTopNotice()
 		return
 	}
-	seq := a.topNoticeSeq.Add(1)
-	n.ID = seq
-	n.Message = msg
-	if !n.Persistent && n.AutoHideDur <= 0 {
-		n.AutoHideDur = 7 * time.Second
+	timeout := n.AutoHideDur
+	if n.Persistent {
+		timeout = -1
+	} else if timeout <= 0 {
+		timeout = 7 * time.Second
 	}
-
-	a.mu.Lock()
-	if a.topNoticeTimer != nil {
-		a.topNoticeTimer.Stop()
-		a.topNoticeTimer = nil
+	t := mui.Toast{
+		ID:      topNoticeToastID,
+		Title:   msg,
+		Type:    n.Kind,
+		Timeout: timeout,
 	}
-	if !n.Persistent {
-		dur := n.AutoHideDur
-		a.topNoticeTimer = time.AfterFunc(dur, func() {
-			postUI(c, func() {
-				if a.topNoticeSeq.Load() == seq {
-					a.TopNotice.Set(nil)
-				}
-			})
-		})
+	if n.ActionKind == "restart_ps" {
+		t.Action = "重启 Photoshop"
+		t.OnAction = func() { a.restartPhotoshop(ctx) }
 	}
-	a.mu.Unlock()
-
-	cp := n
-	a.TopNotice.Set(&cp)
+	ctx.AddToast(t)
 }
 
-// DismissTopNotice closes the active top floating notice immediately.
+// DismissTopNotice closes the active important top notice immediately (with exit animation).
 func (a *App) DismissTopNotice() {
-	a.topNoticeSeq.Add(1)
 	a.mu.Lock()
-	if a.topNoticeTimer != nil {
-		a.topNoticeTimer.Stop()
-		a.topNoticeTimer = nil
-	}
+	ctx := a.dlUI
 	a.mu.Unlock()
-	a.TopNotice.Set(nil)
-}
-
-func (a *App) renderTopNoticeOverlay(c *mui.Context) {
-	mui.Show(func() bool {
-		return a.TopNotice.Get() != nil && a.ActiveTab.Get() != "home"
-	}, func() {
-		mui.Overlay(func() {
-			mui.Box().PassThrough(true).Style(
-				s.Position(s.Absolute),
-				s.Left(0), s.Right(0), s.Top(TopBarHeight+10),
-				s.Align(s.Center),
-				s.Justify(s.Center),
-			).Children(func() {
-				mui.Dynamic(func() {
-					n := a.TopNotice.Get()
-					if n == nil {
-						return
-					}
-					dotCol := ColSuccess
-					borderCol := s.RGBA(255, 255, 255, 0.12)
-					if n.Kind == "warning" {
-						dotCol = ColWarning
-						borderCol = s.RGBA(242, 187, 85, 0.32)
-					} else if n.Kind == "info" {
-						dotCol = ColLink
-						borderCol = s.RGBA(90, 169, 255, 0.28)
-					}
-
-					mui.Row().Style(
-						s.Align(s.Center),
-						s.Gap(10),
-						s.Padding(9, 10, 9, 14),
-						s.MaxWidth(640),
-						s.Radius(11),
-						s.Background(s.Hex("#191A1F")),
-						s.BorderWidth(1),
-						s.BorderColor(borderCol),
-						s.Shadow(floatingCardShadows),
-						stTopNoticeAnim,
-					).Children(func() {
-						renderDot(dotCol)
-						mui.Text(n.Message).Style(
-							s.FontSize(12),
-							s.FontWeight(s.Medium),
-							s.TextColor(ColText),
-							s.MaxLines(2),
-						)
-						if n.ActionKind == "restart_ps" {
-							mui.PrimaryButton(func() string {
-								if a.PsRestarting.Get() {
-									return "正在重启…"
-								}
-								return "重启 Photoshop"
-							}).Style(StBtnCardPrimary, s.Height(26), s.Padding(0, 11), s.NoShrink(true)).
-								Disabled(a.PsRestarting).
-								OnClick(func() { a.restartPhotoshop(c) })
-						}
-						renderIconButton(svgClose, "关闭提示", s.Of(StBtnIcon, s.Width(24), s.Height(24), s.Radius(6)), func() {
-							a.DismissTopNotice()
-						})
-					})
-				})
-			})
-		})
-	})
+	if ctx != nil {
+		ctx.CloseToast(topNoticeToastID)
+	}
 }
 
 func formatBytesGB(b int64) string {
