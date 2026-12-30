@@ -81,6 +81,13 @@ var (
 		Opacity:      true,
 		Pose:         true,
 	}
+	trTopNotice = &mui.Transition{
+		Animation:    mui.Animation{Duration: 190 * time.Millisecond, Ease: mui.EaseOut},
+		ExitDuration: 130 * time.Millisecond,
+		ExitEase:     mui.EaseIn,
+		Opacity:      true,
+		Pose:         true,
+	}
 )
 
 var (
@@ -168,6 +175,11 @@ var (
 		mui.Animate(trFloatingCard),
 		s.Enter(s.Opacity(0), s.Y(10), s.Scale(0.97)),
 		s.Exit(s.Opacity(0), s.Y(6), s.Scale(0.98)),
+	)
+	stTopNoticeAnim = s.Of(
+		mui.Animate(trTopNotice),
+		s.Enter(s.Opacity(0), s.Y(-14), s.Scale(0.97)),
+		s.Exit(s.Opacity(0), s.Y(-10), s.Scale(0.98)),
 	)
 )
 

@@ -183,3 +183,47 @@ func TestWhatsNewDialogRendersQQGroupAndDismissesCleanly(t *testing.T) {
 	}
 	assertNoUntracked(t, tester)
 }
+
+func TestTopNoticeOverlayPersistentManualCloseAndAutoDismiss(t *testing.T) {
+	app := newTestApp()
+	tester := mui.NewTester(app.View, 960, 640)
+	defer tester.Close()
+
+	// 1. Persistent actionable notice stays visible and closes when user clicks close button.
+	app.ShowTopNotice(nil, TopNotice{
+		Kind:       "warning",
+		Message:    "插件已更新，重启 Photoshop 后生效",
+		ActionKind: "restart_ps",
+		Persistent: true,
+	})
+	tester.Advance(250 * time.Millisecond)
+	if !tester.HasText("插件已更新，重启 Photoshop 后生效") || !tester.HasText("重启 Photoshop") {
+		t.Fatal("expected persistent top notice with restart action")
+	}
+	mustClick(t, tester, "关闭提示")
+	tester.Advance(200 * time.Millisecond)
+	if app.TopNotice.Peek() != nil {
+		t.Fatal("expected persistent top notice cleared after manual close")
+	}
+
+	// 2. Non-persistent informational notice auto-dismisses after AutoHideDur.
+	app.ShowTopNotice(nil, TopNotice{
+		Kind:        "success",
+		Message:     "已安装，打开 Photoshop「文件 → 自动 → 痕迹 AI」即可使用",
+		Persistent:  false,
+		AutoHideDur: 40 * time.Millisecond,
+	})
+	tester.Frame()
+	if app.TopNotice.Peek() == nil {
+		t.Fatal("expected timed top notice visible immediately")
+	}
+	deadline := time.Now().Add(time.Second)
+	for app.TopNotice.Peek() != nil && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+		tester.Frame()
+	}
+	if app.TopNotice.Peek() != nil {
+		t.Fatal("expected timed top notice to auto-dismiss")
+	}
+	assertNoUntracked(t, tester)
+}

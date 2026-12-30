@@ -205,19 +205,6 @@ func (a *App) renderComfyConnectPane(c *mui.Context) {
 				})
 			})
 
-			mui.Show(func() bool {
-				return a.ComfyRestartNotice.Get() != "" && a.ComfyInstance.Get() != nil
-			}, func() {
-				mui.Row().Style(StNoticeSubtle, s.Background(s.RGBA(111, 207, 151, 0.08)), s.Align(s.Center), stBannerAnim).Children(func() {
-					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-						renderDot(ColSuccess)
-						mui.Text(func() string {
-							return a.ComfyRestartNotice.Get()
-						}).Style(s.FontSize(11), s.TextColor(ColTextMuted))
-					})
-				})
-			})
-
 			mui.Dynamic(func() {
 				inst := a.ComfyInstance.Get()
 				if inst == nil {
@@ -1057,7 +1044,16 @@ func (a *App) runInstallComfyNode(c *mui.Context, inst *comfydetect.ComfyInstanc
 			notice := BuildRestartNotice(false, false, true, comfyRunning)
 			a.ComfyRestartNotice.Set(notice)
 			a.ComfyStatusMsg.Set("")
-			c.Toast("节点安装完成")
+			kind := "success"
+			if comfyRunning {
+				kind = "warning"
+			}
+			a.ShowTopNotice(c, TopNotice{
+				Kind:        kind,
+				Message:     notice,
+				Persistent:  comfyRunning,
+				AutoHideDur: 8 * time.Second,
+			})
 			if then != nil {
 				then(nil)
 			}

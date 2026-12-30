@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -210,49 +211,6 @@ func (a *App) renderPSModule(c *mui.Context) {
 			})
 
 			a.renderPSPreflight(c)
-
-			mui.Show(func() bool {
-				return (a.PsRestartNotice.Get() != "" || a.PsInstallDone.Get() || a.PsPendingRestart.Get()) && len(a.PsInstances.Get()) > 0
-			}, func() {
-				mui.Row().Style(s.Dynamic(func() s.Attr {
-					bg := s.RGBA(111, 207, 151, 0.08)
-					if a.PsPendingRestart.Get() {
-						bg = s.RGBA(242, 187, 85, 0.1)
-					}
-					return s.Of(StNoticeSubtle, s.Background(bg), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10), stBannerAnim)
-				})).Children(func() {
-					mui.Row().Style(s.Align(s.Center), s.Gap(6), s.Grow(1), s.Width(0)).Children(func() {
-						mui.Dynamic(func() {
-							if a.PsPendingRestart.Get() {
-								renderDot(ColWarning)
-							} else {
-								renderDot(ColSuccess)
-							}
-						})
-						mui.Text(func() string {
-							if msg := a.PsRestartNotice.Get(); msg != "" {
-								return msg
-							}
-							return BuildRestartNotice(true, a.PsPendingRestart.Get(), false, false)
-						}).Style(s.FontSize(11), s.TextColor(func() s.Color {
-							if a.PsPendingRestart.Get() {
-								return ColWarningText
-							}
-							return ColTextMuted
-						}))
-					})
-					mui.Show(a.PsPendingRestart, func() {
-						mui.Button(func() string {
-							if a.PsRestarting.Get() {
-								return "正在重启…"
-							}
-							return "重启 Photoshop"
-						}).Style(StBtnCardPrimary).
-							Disabled(a.PsRestarting).
-							OnClick(func() { a.restartPhotoshop(c) })
-					})
-				})
-			})
 
 			mui.Dynamic(func() {
 				list := a.PsInstances.Get()
@@ -966,7 +924,6 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 		if len(plan.Actions) > 0 {
 			_, err = execFn(plan, payload, requireAdmin)
 		}
-		var migNotice string
 		if err == nil && hasCompanion {
 			if len(payload.CompanionBytes) > 0 || strings.TrimSpace(payload.CompanionExePath) != "" || a.deployCompanion != nil {
 				if _, cerr := deployCompFn(payload); cerr != nil {
@@ -974,9 +931,8 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 				}
 			}
 			if err == nil {
-				if mig, merr := migrateFn(); merr == nil {
-					migNotice = mig.Notice()
-				}
+				// Silent background migration of legacy UXP workflows/credentials (no verbose inline banner clutter).
+				_, _ = migrateFn()
 			}
 		}
 		c.Post(func() {
@@ -1012,33 +968,37 @@ func (a *App) runPSDeploy(c *mui.Context, targets []psdetect.PSInstance, mode ps
 				a.PsPendingRestart.Set(false)
 			}
 			notice := BuildRestartNotice(true, anyRunning, false, false)
+			needRestartAction := didPSPluginChange && anyRunning
 			if hasCompanion && !hasUXP {
-				if !didPSPluginChange {
-					notice = "悬浮窗已更新，在 Photoshop 中重新打开「文件 → 自动 → 痕迹 AI」即可"
-				} else if anyRunning {
-					notice = "已更新，重启 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"
-				} else if mode == psDeployUpdate {
-					notice = "已更新，启动 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"
-				} else {
-					notice = "已安装，启动 Photoshop 后从「文件 → 自动 → 痕迹 AI」打开"
+				switch {
+				case !didPSPluginChange:
+					notice = "悬浮窗已更新，重新打开「文件 → 自动 → 痕迹 AI」即可"
+				case anyRunning:
+					notice = "插件已更新，重启 Photoshop 后生效"
+				case mode == psDeployUpdate:
+					notice = "已更新，打开 Photoshop「文件 → 自动 → 痕迹 AI」即可使用"
+				default:
+					notice = "已安装，打开 Photoshop「文件 → 自动 → 痕迹 AI」即可使用"
 				}
-			}
-			if migNotice != "" {
-				notice += "；" + migNotice
 			}
 			a.PsRestartNotice.Set(notice)
 			a.PsInstallDone.Set(true)
 			a.PsStatusMessage.Set("")
-			switch mode {
-			case psDeployUpdate:
-				c.Toast("插件已更新")
-			case psDeployReinstall:
-				c.Toast("插件已重新安装")
-			case psDeployMixed:
-				c.Toast("安装与更新完成")
-			default:
-				c.Toast("安装成功")
+			topKind := "success"
+			if needRestartAction {
+				topKind = "warning"
 			}
+			actionKind := ""
+			if needRestartAction {
+				actionKind = "restart_ps"
+			}
+			a.ShowTopNotice(c, TopNotice{
+				Kind:        topKind,
+				Message:     notice,
+				ActionKind:  actionKind,
+				Persistent:  needRestartAction,
+				AutoHideDur: 8 * time.Second,
+			})
 			if then != nil {
 				then(nil)
 			}

@@ -93,6 +93,7 @@ func (a *App) resetManagerMemoryState() {
 	a.PsStatusMessage.Set("")
 	a.PsInstallDone.Set(false)
 	a.PsRestartNotice.Set("")
+	a.DismissTopNotice()
 	a.FuzzyConfirmed = map[string]map[string]string{}
 	a.FuzzyDraft = map[string]*mui.Signal[string]{}
 	a.ComfyInstance.Set(nil)

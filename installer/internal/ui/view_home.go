@@ -753,12 +753,17 @@ func (a *App) restartPhotoshop(c *mui.Context) {
 		c.Post(func() {
 			a.PsPendingRestart.Set(false)
 			a.PsRestarting.Set(false)
-			a.PsRestartNotice.Set("Photoshop 已重启，可在菜单「文件 → 自动 → 痕迹 AI」中打开")
+			msg := "Photoshop 已重启，可在「文件 → 自动 → 痕迹 AI」中打开"
+			a.PsRestartNotice.Set(msg)
 			a.RefreshPS()
 			if launchErr != nil {
 				c.Toast("重启后打开 Photoshop 失败：" + launchErr.Error())
 			} else {
-				c.Toast("Photoshop 已重启")
+				a.ShowTopNotice(c, TopNotice{
+					Kind:        "success",
+					Message:     msg,
+					AutoHideDur: 6 * time.Second,
+				})
 			}
 		})
 	}()
