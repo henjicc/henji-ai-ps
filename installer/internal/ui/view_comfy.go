@@ -31,45 +31,43 @@ func (a *App) renderComfyModule(c *mui.Context) {
 			s.NoShrink(true),
 		).Children(func() {
 			mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
-				mui.Column().Style(s.Width(s.Fill), s.Padding(12, 10), s.Gap(2)).Children(func() {
+				mui.Column().Style(s.Width(s.Fill), s.Padding(14, 10, 12, 10), s.Gap(2)).Children(func() {
 					renderRailSectionLabel("连接", nil)
 
-					mui.Dynamic(func() {
-						tab := a.ActiveTab.Get()
-						sec := a.ComfySection.Get()
-						isConnect := tab != "models" && !strings.HasPrefix(sec, "wf:")
-						inst := a.ComfyInstance.Get()
-						rowBg := s.Transparent
-						textCol := ColTextMuted
-						if isConnect {
-							rowBg = ColRailItemAct
-							textCol = ColText
-						}
-						mui.ButtonBase().Label("连接与环境").
-							Style(
-								s.Width(s.Fill),
-								s.Height(36),
-								s.Padding(0, 10),
-								s.Radius(8),
-								s.Align(s.Center),
-								s.Justify(s.SpaceBetween),
-								s.Gap(8),
-								s.Background(rowBg),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(ColRailItemHover)),
-								mui.Animate(trControl),
-							).
-							OnClick(func() {
-								a.ComfySection.Set("connect")
-								if a.ActiveTab.Peek() == "models" {
-									a.ActiveTab.Set("comfy")
-								}
-							}).
-							Children(func() {
-								mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0)).Children(func() {
-									mui.Icon(svgLink).Style(s.Width(14), s.Height(14), s.TextColor(textCol), s.NoShrink(true))
-									mui.Text("连接与环境").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textCol), s.NoWrap(true))
-								})
+					isConnectFn := func() bool {
+						return a.ActiveTab.Get() != "models" && !strings.HasPrefix(a.ComfySection.Get(), "wf:")
+					}
+					mui.ButtonBase().Key("comfy-rail-connect").Label("连接与环境").
+						Style(s.Dynamic(func() s.Attr {
+							base := StRailItemBase
+							if isConnectFn() {
+								base = StRailItemActive
+							}
+							return s.Of(base, s.Height(36), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))
+						})).
+						OnClick(func() {
+							a.ComfySection.Set("connect")
+							if a.ActiveTab.Peek() == "models" {
+								a.ActiveTab.Set("comfy")
+							}
+						}).
+						Children(func() {
+							mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0)).Children(func() {
+								mui.Icon(svgLink).Style(s.Width(14), s.Height(14), s.NoShrink(true), s.TextColor(func() s.Color {
+									if isConnectFn() {
+										return ColText
+									}
+									return ColTextMuted
+								}))
+								mui.Text("连接与环境").Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true), s.TextColor(func() s.Color {
+									if isConnectFn() {
+										return ColText
+									}
+									return ColTextMuted
+								}))
+							})
+							mui.Dynamic(func() {
+								inst := a.ComfyInstance.Get()
 								switch {
 								case inst != nil && inst.BridgeAvailable:
 									renderDot(ColSuccess)
@@ -79,66 +77,59 @@ func (a *App) renderComfyModule(c *mui.Context) {
 									mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.2)))
 								}
 							})
-					})
+						})
 
 					mui.Box().Style(s.Height(10))
 					renderRailSectionLabel("工作流", nil)
 
-					mui.Dynamic(func() {
-						tab := a.ActiveTab.Get()
-						sec := a.ComfySection.Get()
-						selID := a.SelectedWfID.Get()
-						pubMap := a.PublishedWfs.Get()
-						readinessMap := a.WorkflowReadiness.Get()
-						comfyInst := a.ComfyInstance.Get()
-
-						for _, wf := range a.ManifestData.Workflows {
-							item := wf
-							active := (tab == "models" && item.ID == selID) || sec == "wf:"+item.ID
-							rowBg := s.Transparent
-							titleCol := ColTextMuted
-							if active {
-								rowBg = ColRailItemAct
-								titleCol = ColText
-							}
-							r := readinessMap[item.ID]
-							rowEl := mui.Column().
-								Style(
-									s.Width(s.Fill),
-									s.Padding(8, 10),
-									s.Gap(3),
-									s.Radius(8),
-									s.Background(rowBg),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(ColRailItemHover)),
-									mui.Animate(trControl),
-								).
-								OnClick(func() {
-									a.SelectWorkflow(item.ID)
-									a.ComfySection.Set("wf:" + item.ID)
-									if a.ActiveTab.Peek() == "models" {
-										a.ActiveTab.Set("comfy")
-									}
-								})
-							rowEl.PopoverMenu(func(m *mui.Menu) {
-								a.buildWorkflowContextMenu(c, m, item)
-							})
-							rowEl.Children(func() {
-								mui.Text(item.Name).
-									Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(titleCol), s.NoWrap(true)).
-									TooltipTruncated()
-
-								mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
-									subMeta := fmt.Sprintf("%dG", item.MinVramGB)
-									if len(item.Tags) > 0 {
-										subMeta = fmt.Sprintf("%s · %dG", item.Tags[0], item.MinVramGB)
-									}
-									mui.Text(subMeta).Style(StMeta)
-									a.renderWorkflowListStatus(item, comfyInst, pubMap[item.ID], r)
-								})
-							})
+					// Mount workflows statically so switching never unmounts/remounts rail items!
+					for _, wf := range a.ManifestData.Workflows {
+						item := wf
+						isWfActive := func() bool {
+							tab := a.ActiveTab.Get()
+							sec := a.ComfySection.Get()
+							return (tab == "models" && item.ID == a.SelectedWfID.Get()) || sec == "wf:"+item.ID
 						}
-					})
+						rowEl := mui.Column().Key("comfy-rail-wf-"+item.ID).
+							Style(s.Dynamic(func() s.Attr {
+								base := StRailItemBase
+								if isWfActive() {
+									base = StRailItemActive
+								}
+								return s.Of(base, s.Padding(8, 10), s.Gap(3))
+							})).
+							OnClick(func() {
+								a.SelectWorkflow(item.ID)
+								a.ComfySection.Set("wf:" + item.ID)
+								if a.ActiveTab.Peek() == "models" {
+									a.ActiveTab.Set("comfy")
+								}
+							})
+						rowEl.PopoverMenu(func(m *mui.Menu) {
+							a.buildWorkflowContextMenu(c, m, item)
+						})
+						rowEl.Children(func() {
+							mui.Text(item.Name).
+								Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true), s.TextColor(func() s.Color {
+									if isWfActive() {
+										return ColText
+									}
+									return ColTextMuted
+								})).
+								TooltipTruncated()
+
+							mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+								subMeta := fmt.Sprintf("%dG", item.MinVramGB)
+								if len(item.Tags) > 0 {
+									subMeta = fmt.Sprintf("%s · %dG", item.Tags[0], item.MinVramGB)
+								}
+								mui.Text(subMeta).Style(StMeta)
+								mui.Dynamic(func() {
+									a.renderWorkflowListStatus(item, a.ComfyInstance.Get(), a.PublishedWfs.Get()[item.ID], a.WorkflowReadiness.Get()[item.ID])
+								})
+							})
+						})
+					}
 				})
 			})
 
@@ -158,6 +149,7 @@ func (a *App) renderComfyModule(c *mui.Context) {
 						s.FontSize(11), s.FontWeight(s.Medium),
 						s.Cursor(s.CursorPointer),
 						s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+						s.Pressed(s.Background(ColSoftBtnBg), s.TextColor(ColText)),
 						mui.Animate(trControl),
 					).
 					OnClick(func() { a.ComfyGuideOpen.Set(true) }).

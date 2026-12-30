@@ -380,6 +380,7 @@ func (a *App) renderPSQuickJumpCard(title, subtitle string, icon *mui.SVG, onCli
 			s.Gap(10),
 			s.Cursor(s.CursorPointer),
 			s.Hover(s.Background(ColGroupHover)),
+			s.Pressed(s.Background(ColSoftBtnBg)),
 			mui.Animate(trSurface),
 		).
 		OnClick(onClick).
@@ -452,7 +453,7 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 		cardStyle = s.Of(cardStyle, s.Hover(s.Background(bgHover), s.BorderColor(borderHover)))
 	}
 
-	cardEl := mui.Row().Style(cardStyle)
+	cardEl := mui.Row().Key("ps-card-" + inst.ID).Style(cardStyle)
 
 	cardEl.PopoverMenu(func(m *mui.Menu) {
 		a.buildPSCardContextMenu(c, m, inst)
@@ -548,6 +549,8 @@ func (a *App) renderPSCard(c *mui.Context, inst psdetect.PSInstance) {
 					s.Align(s.Center),
 					s.Gap(12),
 					s.Background(s.Transparent),
+					s.Hover(s.Background(s.Transparent)),
+					s.Pressed(s.Background(s.Transparent)),
 					s.BorderWidth(0),
 					s.Cursor(s.CursorPointer),
 				).

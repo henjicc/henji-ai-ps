@@ -62,9 +62,12 @@ var (
 	ColSoftBtnHover  = s.RGBA(255, 255, 255, 0.112)
 	ColPillTrack     = s.RGBA(255, 255, 255, 0.04)
 	ColPillActive    = s.RGBA(255, 255, 255, 0.108)
-	ColRailItemHover = s.RGBA(255, 255, 255, 0.048)
-	ColRailItemAct   = s.RGBA(255, 255, 255, 0.088)
-	ColDangerBg      = s.RGBA(220, 90, 94, 0.15)
+	ColRailItemHover    = s.RGBA(255, 255, 255, 0.05)
+	ColRailItemPressed  = s.RGBA(255, 255, 255, 0.075)
+	ColRailItemAct      = s.RGBA(255, 255, 255, 0.095)
+	ColRailItemActHover = s.RGBA(255, 255, 255, 0.115)
+	ColSoftBtnPressed   = s.RGBA(255, 255, 255, 0.135)
+	ColDangerBg         = s.RGBA(220, 90, 94, 0.15)
 )
 
 // BuildDarkTheme builds the calm low-glare flat dark MyGo theme.
@@ -74,7 +77,7 @@ func BuildDarkTheme() *mui.Theme {
 	t.Background = ColCanvas
 	t.Surface = ColCard
 	t.SurfaceHover = ColCardHover
-	t.SurfacePressed = s.Hex("#101013")
+	t.SurfacePressed = s.Hex("#202026")
 	t.Border = ColBorder
 	t.BorderStrong = ColBorderStrong
 	t.Text = ColText
@@ -226,6 +229,7 @@ var (
 		s.TextColor(ColText),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSoftBtnHover)),
+		s.Pressed(s.Background(ColSoftBtnPressed)),
 		s.Disabled(
 			s.Background(ColGroup),
 			s.TextColor(ColTextSubtle),
@@ -244,6 +248,7 @@ var (
 		s.TextColor(ColTextMuted),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+		s.Pressed(s.Background(ColSoftBtnBg), s.TextColor(ColText)),
 		s.Disabled(
 			s.Background(s.Transparent),
 			s.TextColor(ColTextSubtle),
@@ -263,6 +268,7 @@ var (
 		s.TextColor(ColText),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSoftBtnHover)),
+		s.Pressed(s.Background(ColSoftBtnPressed)),
 		s.Disabled(
 			s.Background(ColGroup),
 			s.TextColor(ColTextSubtle),
@@ -322,6 +328,7 @@ var (
 		s.TextColor(ColText),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSoftBtnHover)),
+		s.Pressed(s.Background(ColSoftBtnPressed)),
 		s.Disabled(
 			s.Background(ColGroup),
 			s.TextColor(ColTextSubtle),
@@ -341,6 +348,7 @@ var (
 		s.TextColor(ColTextMuted),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColDangerBg), s.TextColor(ColDangerText)),
+		s.Pressed(s.Background(s.RGBA(220, 90, 94, 0.22)), s.TextColor(ColDangerText)),
 		s.Disabled(
 			s.Background(ColGroup),
 			s.TextColor(ColTextSubtle),
@@ -359,6 +367,7 @@ var (
 		s.TextColor(ColTextMuted),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColDangerBg), s.TextColor(ColDangerText)),
+		s.Pressed(s.Background(s.RGBA(220, 90, 94, 0.22)), s.TextColor(ColDangerText)),
 		s.Disabled(
 			s.Background(s.Transparent),
 			s.TextColor(ColTextSubtle),
@@ -439,10 +448,11 @@ var (
 		s.TextColor(ColTextMuted),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+		s.Pressed(s.Background(ColSoftBtnBg), s.TextColor(ColText)),
 		s.Disabled(s.Background(s.Transparent), s.TextColor(ColTextSubtle), s.Opacity(0.4), s.Cursor(s.CursorDefault)),
 		mui.Animate(trControl),
 	)
-	StBtnIconDanger = s.Of(StBtnIcon, s.Hover(s.Background(ColDangerBg), s.TextColor(ColDangerText)))
+	StBtnIconDanger = s.Of(StBtnIcon, s.Hover(s.Background(ColDangerBg), s.TextColor(ColDangerText)), s.Pressed(s.Background(s.RGBA(220, 90, 94, 0.22)), s.TextColor(ColDangerText)))
 
 	StTopTabPill = s.Of(
 		s.Align(s.Center),
@@ -463,13 +473,16 @@ var (
 		s.FontWeight(s.Medium),
 		s.NoWrap(true),
 		s.Cursor(s.CursorPointer),
-		s.Hover(s.TextColor(ColText)),
+		s.Hover(s.Background(ColRailItemHover), s.TextColor(ColText)),
+		s.Pressed(s.Background(ColRailItemPressed), s.TextColor(ColText)),
 		mui.Animate(trControl),
 	)
 	StTopTabActive = s.Of(
 		StTopTab,
 		s.Background(ColPillActive),
 		s.TextColor(ColText),
+		s.Hover(s.Background(ColPillActive), s.TextColor(ColText)),
+		s.Pressed(s.Background(ColPillActive), s.TextColor(ColText)),
 	)
 	StTopUtil = s.Of(
 		s.Height(30),
@@ -481,6 +494,7 @@ var (
 		s.TextColor(ColTextMuted),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+		s.Pressed(s.Background(ColSoftBtnBg), s.TextColor(ColText)),
 		mui.Animate(trControl),
 	)
 	StAboutLinkBtn = s.Of(
@@ -493,6 +507,7 @@ var (
 		s.TextColor(ColLink),
 		s.Cursor(s.CursorPointer),
 		s.Hover(s.Background(ColSoftBtnHover)),
+		s.Pressed(s.Background(ColSoftBtnPressed)),
 		mui.Animate(trControl),
 	)
 
@@ -501,9 +516,38 @@ var (
 	StSegItem  = s.Of(
 		s.Height(26), s.Padding(0, 12), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
 		s.Background(s.Transparent), s.TextColor(ColTextMuted), s.FontSize(12), s.NoWrap(true),
-		s.Cursor(s.CursorPointer), s.Hover(s.TextColor(ColText)), mui.Animate(trControl),
+		s.Cursor(s.CursorPointer),
+		s.Hover(s.Background(ColRailItemHover), s.TextColor(ColText)),
+		s.Pressed(s.Background(ColRailItemPressed), s.TextColor(ColText)),
+		mui.Animate(trControl),
 	)
-	StSegItemActive = s.Of(StSegItem, s.Background(ColPillActive), s.TextColor(ColText), s.FontWeight(s.Medium))
+	StSegItemActive = s.Of(
+		StSegItem,
+		s.Background(ColPillActive),
+		s.TextColor(ColText),
+		s.FontWeight(s.Medium),
+		s.Hover(s.Background(ColPillActive), s.TextColor(ColText)),
+		s.Pressed(s.Background(ColPillActive), s.TextColor(ColText)),
+	)
+
+	StRailItemBase = s.Of(
+		s.Width(s.Fill),
+		s.Radius(8),
+		s.Cursor(s.CursorPointer),
+		s.Background(s.Transparent),
+		s.Hover(s.Background(ColRailItemHover)),
+		s.Pressed(s.Background(ColRailItemPressed)),
+		mui.Animate(trControl),
+	)
+	StRailItemActive = s.Of(
+		s.Width(s.Fill),
+		s.Radius(8),
+		s.Cursor(s.CursorPointer),
+		s.Background(ColRailItemAct),
+		s.Hover(s.Background(ColRailItemActHover)),
+		s.Pressed(s.Background(ColRailItemActHover)),
+		mui.Animate(trControl),
+	)
 )
 
 var (
@@ -677,6 +721,8 @@ func renderSwitch(checked bool, disabled bool, label string, onToggle func()) {
 		s.Align(s.Center),
 		s.Justify(justify),
 		s.Background(trackBg),
+		s.Hover(s.Background(trackBg)),
+		s.Pressed(s.Background(trackBg)),
 		s.Cursor(s.CursorPointer),
 		s.NoShrink(true),
 		s.Disabled(s.Opacity(0.45), s.Cursor(s.CursorDefault)),
@@ -753,6 +799,7 @@ func renderFlatSecretInput(sig *mui.Signal[string], reveal *mui.Signal[bool], pl
 				s.TextColor(ColTextMuted),
 				s.Cursor(s.CursorPointer),
 				s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+				s.Pressed(s.Background(ColSoftBtnBg), s.TextColor(ColText)),
 				mui.Animate(trControl),
 			).
 			OnClick(func() {

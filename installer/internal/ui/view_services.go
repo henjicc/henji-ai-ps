@@ -232,61 +232,53 @@ func (a *App) renderServicesModule(c *mui.Context) {
 			s.NoShrink(true),
 		).Children(func() {
 			mui.ScrollView().Style(s.Width(s.Fill), s.Grow(1), s.Height(0)).Children(func() {
-				mui.Column().Style(s.Width(s.Fill), s.Padding(12, 10), s.Gap(2)).Children(func() {
+				mui.Column().Style(s.Width(s.Fill), s.Padding(14, 10, 12, 10), s.Gap(2)).Children(func() {
 					renderRailSectionLabel("云端服务", nil)
 
-					mui.Dynamic(func() {
-						activeSec := a.ServiceSection.Get()
-						snaps := a.ServiceProvidersSnap.Get()
-						for _, prov := range companionsync.CloudProviders() {
-							p := prov
-							secID := "prov:" + p.ID
-							active := activeSec == secID
-							snap, hasSnap := snaps[p.ID]
-							if !hasSnap {
-								snap.Enabled = p.DefaultEnabled
-							}
-							rowBg := s.Transparent
-							textCol := ColTextMuted
-							if active {
-								rowBg = ColRailItemAct
-								textCol = ColText
-							}
-							mui.ButtonBase().Label(p.Name).
-								Style(
-									s.Width(s.Fill),
-									s.Height(34),
-									s.Padding(0, 10),
-									s.Radius(8),
-									s.Align(s.Center),
-									s.Justify(s.SpaceBetween),
-									s.Gap(8),
-									s.Background(rowBg),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(ColRailItemHover)),
-									mui.Animate(trControl),
-								).
-								OnClick(func() { a.selectServiceSection(secID) }).
-								Children(func() {
-									mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0)).Children(func() {
-										if ic := providerIconSVG(p.ID); ic != nil {
-											mui.Image(ic).Style(s.Width(17), s.Height(17), s.NoShrink(true))
-										}
-										mui.Text(p.Name).Style(
-											s.FontSize(12),
-											s.FontWeight(s.Medium),
-											s.TextColor(textCol),
-											s.NoWrap(true),
-										).TooltipTruncated()
-									})
+					// Mount built-in cloud providers statically (no outer Dynamic teardown on click!)
+					for _, prov := range companionsync.CloudProviders() {
+						p := prov
+						secID := "prov:" + p.ID
+						mui.ButtonBase().Key("svc-rail-"+p.ID).Label(p.Name).
+							Style(s.Dynamic(func() s.Attr {
+								base := StRailItemBase
+								if a.ServiceSection.Get() == secID {
+									base = StRailItemActive
+								}
+								return s.Of(base, s.Height(34), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))
+							})).
+							OnClick(func() { a.selectServiceSection(secID) }).
+							Children(func() {
+								mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0)).Children(func() {
+									if ic := providerIconSVG(p.ID); ic != nil {
+										mui.Image(ic).Style(s.Width(17), s.Height(17), s.NoShrink(true))
+									}
+									mui.Text(p.Name).Style(
+										s.FontSize(12),
+										s.FontWeight(s.Medium),
+										s.TextColor(func() s.Color {
+											if a.ServiceSection.Get() == secID {
+												return ColText
+											}
+											return ColTextMuted
+										}),
+										s.NoWrap(true),
+									).TooltipTruncated()
+								})
+								mui.Dynamic(func() {
+									snaps := a.ServiceProvidersSnap.Get()
+									snap, hasSnap := snaps[p.ID]
+									if !hasSnap {
+										snap.Enabled = p.DefaultEnabled
+									}
 									if snap.Enabled && snap.HasKey {
 										renderDot(ColSuccess)
 									} else if !snap.Enabled {
 										mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.14)))
 									}
 								})
-						}
-					})
+							})
+					}
 
 					mui.Box().Style(s.Height(10))
 
@@ -298,6 +290,7 @@ func (a *App) renderServicesModule(c *mui.Context) {
 								s.Background(s.Transparent), s.TextColor(ColTextMuted),
 								s.Cursor(s.CursorPointer),
 								s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+								s.Pressed(s.Background(ColSoftBtnBg), s.TextColor(ColText)),
 								mui.Animate(trControl),
 							).
 							OnClick(func() { a.browseExtensionArchive(c) }).
@@ -307,21 +300,16 @@ func (a *App) renderServicesModule(c *mui.Context) {
 					})
 
 					mui.Dynamic(func() {
-						activeSec := a.ServiceSection.Get()
 						exts := a.Extensions.Get()
 						if len(exts) == 0 {
-							mui.ButtonBase().Label("导入 .hjps 扩展").
+							mui.ButtonBase().Key("svc-rail-empty-ext").Label("导入 .hjps 扩展").
 								Style(
-									s.Width(s.Fill),
+									StRailItemBase,
 									s.Padding(8, 10),
-									s.Radius(8),
 									s.Align(s.Center),
 									s.Gap(8),
-									s.Background(s.Transparent),
 									s.TextColor(ColTextSubtle),
-									s.Cursor(s.CursorPointer),
 									s.Hover(s.Background(ColRailItemHover), s.TextColor(ColTextMuted)),
-									mui.Animate(trControl),
 								).
 								OnClick(func() { a.browseExtensionArchive(c) }).
 								Children(func() {
@@ -333,33 +321,28 @@ func (a *App) renderServicesModule(c *mui.Context) {
 						for _, ext := range exts {
 							item := ext
 							secID := "ext:" + item.Manifest.ID
-							active := activeSec == secID
-							rowBg := s.Transparent
-							textCol := ColTextMuted
-							if active {
-								rowBg = ColRailItemAct
-								textCol = ColText
-							}
-							mui.ButtonBase().Label(item.Manifest.Name).
-								Style(
-									s.Width(s.Fill),
-									s.Height(34),
-									s.Padding(0, 10),
-									s.Radius(8),
-									s.Align(s.Center),
-									s.Justify(s.SpaceBetween),
-									s.Gap(8),
-									s.Background(rowBg),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(ColRailItemHover)),
-									mui.Animate(trControl),
-								).
+							mui.ButtonBase().Key("svc-rail-ext-"+item.Manifest.ID).Label(item.Manifest.Name).
+								Style(s.Dynamic(func() s.Attr {
+									base := StRailItemBase
+									if a.ServiceSection.Get() == secID {
+										base = StRailItemActive
+									}
+									return s.Of(base, s.Height(34), s.Padding(0, 10), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8))
+								})).
 								OnClick(func() { a.selectServiceSection(secID) }).
 								Children(func() {
 									mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
 										mui.Icon(svgPuzzle).Style(s.Width(15), s.Height(15), s.TextColor(ColLink), s.NoShrink(true))
 										mui.Text(item.Manifest.Name).Style(
-											s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(textCol), s.NoWrap(true),
+											s.FontSize(12),
+											s.FontWeight(s.Medium),
+											s.TextColor(func() s.Color {
+												if a.ServiceSection.Get() == secID {
+													return ColText
+												}
+												return ColTextMuted
+											}),
+											s.NoWrap(true),
 										).TooltipTruncated()
 									})
 									if item.Enabled {
@@ -387,7 +370,9 @@ func (a *App) renderServicesModule(c *mui.Context) {
 						s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
 						s.Background(ColSoftBtnBg), s.TextColor(ColText),
 						s.FontSize(11), s.FontWeight(s.Medium),
-						s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSoftBtnHover)),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ColSoftBtnHover)),
+						s.Pressed(s.Background(ColSoftBtnPressed)),
 						mui.Animate(trControl),
 					).
 					OnClick(func() { a.browseExtensionArchive(c) }).
@@ -401,7 +386,9 @@ func (a *App) renderServicesModule(c *mui.Context) {
 						s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
 						s.Background(s.Transparent), s.TextColor(ColTextMuted),
 						s.FontSize(11), s.FontWeight(s.Medium),
-						s.Cursor(s.CursorPointer), s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+						s.Cursor(s.CursorPointer),
+						s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
+						s.Pressed(s.Background(ColSoftBtnBg), s.TextColor(ColText)),
 						mui.Animate(trControl),
 					).
 					OnClick(func() { a.ExtSkillDialogOpen.Set(true) }).
@@ -412,11 +399,10 @@ func (a *App) renderServicesModule(c *mui.Context) {
 			})
 		})
 
-		// Right detail pane
+		// Right detail pane (keyed strictly by ServiceSection so typing/toggling never tears down the input)
 		mui.ScrollView().Style(s.Grow(1), s.Width(0), s.Height(s.Fill)).Children(func() {
 			mui.Column().Style(s.Width(s.Fill), s.Padding(28, 34), s.Gap(20)).Children(func() {
-				mui.Dynamic(func() {
-					sec := a.ServiceSection.Get()
+				mui.DynamicOn(a.ServiceSection.Get, func(sec string) {
 					if strings.HasPrefix(sec, "ext:") {
 						extID := strings.TrimPrefix(sec, "ext:")
 						a.renderExtensionDetail(c, extID)
@@ -439,13 +425,7 @@ func (a *App) renderServicesModule(c *mui.Context) {
 }
 
 func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.CloudProviderSpec) {
-	snaps := a.ServiceProvidersSnap.Get()
-	snap, ok := snaps[spec.ID]
-	if !ok {
-		snap.Enabled = spec.DefaultEnabled
-	}
-
-	// 1. Provider Header: 42x42 icon tile + Name + directly underneath "获取 API KEY" with balanced 12x12 external-link icon + right Switch
+	// 1. Provider Header: stably mounted; only the right switch reacts to ServiceProvidersSnap.
 	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(14)).Children(func() {
 		mui.Row().Style(s.Align(s.Center), s.Gap(13)).Children(func() {
 			mui.Box().Style(
@@ -472,6 +452,7 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 							s.TextColor(ColLink),
 							s.Cursor(s.CursorPointer),
 							s.Hover(s.TextColor(s.Hex("#82BEFF"))),
+							s.Pressed(s.TextColor(s.Hex("#82BEFF"))),
 							mui.Animate(trControl),
 						).
 						OnClick(func() { a.openExternalURL(c, spec.PortalURL) }).
@@ -483,18 +464,27 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 			})
 		})
 
-		renderSwitch(snap.Enabled, false, "启用 "+spec.Name, func() {
-			a.toggleCloudProvider(c, spec.ID, !snap.Enabled)
+		mui.Dynamic(func() {
+			snaps := a.ServiceProvidersSnap.Get()
+			snap, ok := snaps[spec.ID]
+			if !ok {
+				snap.Enabled = spec.DefaultEnabled
+			}
+			renderSwitch(snap.Enabled, false, "启用 "+spec.Name, func() {
+				a.toggleCloudProvider(c, spec.ID, !snap.Enabled)
+			})
 		})
 	})
 
-	// 2. Flat single-layer API Key input DIRECTLY on canvas (zero outer card wrapping!)
+	// 2. Flat single-layer API Key input DIRECTLY on canvas (stably mounted so typing never rebuilds the field!)
 	mui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			mui.Text("API Key").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
-			if snap.HasKey {
-				renderStatusInline(ColSuccess, "已配置")
-			}
+			mui.Dynamic(func() {
+				if a.ServiceProvidersSnap.Get()[spec.ID].HasKey {
+					renderStatusInline(ColSuccess, "已配置")
+				}
+			})
 		})
 		renderFlatSecretInput(
 			a.ServiceAPIKeyDraft,
@@ -504,18 +494,21 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 		)
 	})
 
-	// 3. Models Segmented Switch + Bulk All On / All Off
-	subTab := a.ServiceSubTab.Get()
+	// 3. Models Segmented Switch + Bulk All On / All Off (stably mounted!)
 	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 		mui.Row().Style(StSegTrack).Children(func() {
 			renderSeg := func(id, label string) {
-				st := StSegItem
-				if subTab == id {
-					st = StSegItemActive
-				}
-				mui.ButtonBase().Label(label).Style(st).OnClick(func() {
-					a.ServiceSubTab.Set(id)
-				}).Children(func() { mui.Text(label) })
+				mui.ButtonBase().Key("svc-seg-"+id).Label(label).
+					Style(s.Dynamic(func() s.Attr {
+						if a.ServiceSubTab.Get() == id {
+							return StSegItemActive
+						}
+						return StSegItem
+					})).
+					OnClick(func() {
+						a.ServiceSubTab.Set(id)
+					}).
+					Children(func() { mui.Text(label) })
 			}
 			renderSeg("image", "图像模型")
 			renderSeg("llm", "润色模型")
@@ -523,14 +516,14 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 
 		mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 			mui.Button("全开").Style(StBtnGhost).OnClick(func() {
-				if subTab == "llm" {
+				if a.ServiceSubTab.Peek() == "llm" {
 					a.setAllProviderLLMModels(c, spec.ID, true)
 				} else {
 					a.setAllProviderImageModels(c, spec.ID, true)
 				}
 			})
 			mui.Button("全关").Style(StBtnGhost).OnClick(func() {
-				if subTab == "llm" {
+				if a.ServiceSubTab.Peek() == "llm" {
 					a.setAllProviderLLMModels(c, spec.ID, false)
 				} else {
 					a.setAllProviderImageModels(c, spec.ID, false)
@@ -539,109 +532,119 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 		})
 	})
 
-	// 4. Single-layer soft group surface for models
-	if subTab == "llm" {
-		disabledLLMs := a.ServiceDisabledLLMs.Get()
+	// 4. Single-layer soft group surface for models (only this section reacts to subtab / model toggles)
+	mui.Dynamic(func() {
+		subTab := a.ServiceSubTab.Get()
+		if subTab == "llm" {
+			disabledLLMs := a.ServiceDisabledLLMs.Get()
+			mui.Column().Style(StGroupSurface).Children(func() {
+				for i, m := range spec.LLMModels {
+					model := m
+					if i > 0 {
+						renderGroupDivider()
+					}
+					key := companionsync.LLMModelStorageKey(spec.ID, model.ID)
+					isOn := !disabledLLMs[key]
+					mui.Row().Key("llm-row-"+model.ID).Style(
+						s.Width(s.Fill), s.Height(44), s.Padding(0, 16),
+						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+					).Children(func() {
+						mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+							mui.Text(model.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
+							if model.Recommended {
+								mui.Text("推荐").Style(StTagMuted)
+							}
+						})
+						renderSwitch(isOn, false, model.Label, func() {
+							a.toggleLLMModel(c, spec.ID, model.ID, !isOn)
+						})
+					})
+				}
+			})
+			return
+		}
+
+		hiddenMap := a.ServiceHiddenImages.Get()
+		var primaryModels, legacyModels []companionsync.ImageModelSpec
+		for _, m := range spec.ImageModels {
+			if m.DefaultHidden {
+				legacyModels = append(legacyModels, m)
+			} else {
+				primaryModels = append(primaryModels, m)
+			}
+		}
+
 		mui.Column().Style(StGroupSurface).Children(func() {
-			for i, m := range spec.LLMModels {
+			for i, m := range primaryModels {
 				model := m
 				if i > 0 {
 					renderGroupDivider()
 				}
-				key := companionsync.LLMModelStorageKey(spec.ID, model.ID)
-				isOn := !disabledLLMs[key]
-				mui.Row().Style(
+				isOn := !hiddenMap[model.ID]
+				mui.Row().Key("img-row-"+model.ID).Style(
 					s.Width(s.Fill), s.Height(44), s.Padding(0, 16),
 					s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
 				).Children(func() {
-					mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
-						mui.Text(model.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
-						if model.Recommended {
-							mui.Text("推荐").Style(StTagMuted)
-						}
-					})
-					renderSwitch(isOn, false, model.Label, func() {
-						a.toggleLLMModel(c, spec.ID, model.ID, !isOn)
+					mui.Text(model.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
+					renderSwitch(isOn, false, model.Name, func() {
+						a.toggleImageModel(c, model.ID, !isOn)
 					})
 				})
 			}
 		})
-		return
-	}
 
-	hiddenMap := a.ServiceHiddenImages.Get()
-	var primaryModels, legacyModels []companionsync.ImageModelSpec
-	for _, m := range spec.ImageModels {
-		if m.DefaultHidden {
-			legacyModels = append(legacyModels, m)
-		} else {
-			primaryModels = append(primaryModels, m)
-		}
-	}
-
-	mui.Column().Style(StGroupSurface).Children(func() {
-		for i, m := range primaryModels {
-			model := m
-			if i > 0 {
-				renderGroupDivider()
-			}
-			isOn := !hiddenMap[model.ID]
-			mui.Row().Style(
-				s.Width(s.Fill), s.Height(44), s.Padding(0, 16),
-				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
-			).Children(func() {
-				mui.Text(model.Name).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
-				renderSwitch(isOn, false, model.Name, func() {
-					a.toggleImageModel(c, model.ID, !isOn)
-				})
+		if len(legacyModels) > 0 {
+			open := a.ServiceOtherModelsOpen.Get()
+			mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+				mui.ButtonBase().Label(fmt.Sprintf("其他模型 (%d)", len(legacyModels))).
+					Style(
+						s.Align(s.Center), s.Gap(6), s.Padding(4, 2),
+						s.Background(s.Transparent), s.TextColor(ColTextSubtle),
+						s.Cursor(s.CursorPointer), s.Hover(s.TextColor(ColTextMuted)),
+						s.Pressed(s.TextColor(ColText)),
+						mui.Animate(trControl),
+					).
+					OnClick(func() { a.ServiceOtherModelsOpen.Set(!open) }).
+					Children(func() {
+						ic := svgChevronRight
+						if open {
+							ic = svgChevronDown
+						}
+						mui.Icon(ic).Style(s.Width(13), s.Height(13))
+						mui.Text(fmt.Sprintf("其他模型 (%d)", len(legacyModels))).Style(s.FontSize(11), s.FontWeight(s.Medium))
+					})
+				if open {
+					mui.Column().Style(StGroupSurface).Children(func() {
+						for i, m := range legacyModels {
+							model := m
+							if i > 0 {
+								renderGroupDivider()
+							}
+							isOn := !hiddenMap[model.ID]
+							mui.Row().Key("img-legacy-"+model.ID).Style(
+								s.Width(s.Fill), s.Height(42), s.Padding(0, 16),
+								s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+							).Children(func() {
+								mui.Text(model.Name).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.NoWrap(true)).TooltipTruncated()
+								renderSwitch(isOn, false, model.Name, func() {
+									a.toggleImageModel(c, model.ID, !isOn)
+								})
+							})
+						}
+					})
+				}
 			})
 		}
 	})
-
-	if len(legacyModels) > 0 {
-		open := a.ServiceOtherModelsOpen.Get()
-		mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-			mui.ButtonBase().Label(fmt.Sprintf("其他模型 (%d)", len(legacyModels))).
-				Style(
-					s.Align(s.Center), s.Gap(6), s.Padding(4, 2),
-					s.Background(s.Transparent), s.TextColor(ColTextSubtle),
-					s.Cursor(s.CursorPointer), s.Hover(s.TextColor(ColTextMuted)),
-					mui.Animate(trControl),
-				).
-				OnClick(func() { a.ServiceOtherModelsOpen.Set(!open) }).
-				Children(func() {
-					ic := svgChevronRight
-					if open {
-						ic = svgChevronDown
-					}
-					mui.Icon(ic).Style(s.Width(13), s.Height(13))
-					mui.Text(fmt.Sprintf("其他模型 (%d)", len(legacyModels))).Style(s.FontSize(11), s.FontWeight(s.Medium))
-				})
-			if open {
-				mui.Column().Style(StGroupSurface).Children(func() {
-					for i, m := range legacyModels {
-						model := m
-						if i > 0 {
-							renderGroupDivider()
-						}
-						isOn := !hiddenMap[model.ID]
-						mui.Row().Style(
-							s.Width(s.Fill), s.Height(42), s.Padding(0, 16),
-							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
-						).Children(func() {
-							mui.Text(model.Name).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.NoWrap(true)).TooltipTruncated()
-							renderSwitch(isOn, false, model.Name, func() {
-								a.toggleImageModel(c, model.ID, !isOn)
-							})
-						})
-					}
-				})
-			}
-		})
-	}
 }
 
 func (a *App) renderExtensionDetail(c *mui.Context, extID string) {
+	mui.Dynamic(func() {
+		a.renderExtensionDetailBody(c, extID)
+	})
+}
+
+func (a *App) renderExtensionDetailBody(c *mui.Context, extID string) {
 	var found *companionsync.InstalledExtension
 	for _, ext := range a.Extensions.Get() {
 		if ext.Manifest.ID == extID {
