@@ -337,20 +337,21 @@ func (a *App) renderPSModule(c *mui.Context) {
 
 	// 3. Calm footer — only show real status/up-to-date indicator on the left and batch CTA on the right.
 	mui.Row().Style(StModuleFooter).Children(func() {
-		mui.Dynamic(func() {
-			if msg := a.PsStatusMessage.Get(); msg != "" {
-				mui.Text(msg).Style(StMeta)
-				return
-			}
-			sum := a.selectedPSStats()
-			if sum.AllCompatibleUpToDate() {
-				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					renderDot(ColSuccess)
-					mui.Text("均为最新版本").Style(StMeta)
-				})
-				return
-			}
-			mui.Box()
+		mui.Box().Style(s.Grow(1), s.Width(0), s.Align(s.Start)).Children(func() {
+			mui.Dynamic(func() {
+				if msg := a.PsStatusMessage.Get(); msg != "" {
+					mui.Text(msg).Style(StMeta, s.Width(s.Fill), s.MaxLines(2)).TooltipTruncated()
+					return
+				}
+				sum := a.selectedPSStats()
+				if sum.AllCompatibleUpToDate() {
+					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+						renderDot(ColSuccess)
+						mui.Text("均为最新版本").Style(StMeta)
+					})
+					return
+				}
+			})
 		})
 
 		mui.Dynamic(func() {
