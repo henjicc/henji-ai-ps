@@ -595,6 +595,29 @@ export function setShowPriceEstimate(enabled: boolean): void {
   local().setItem(SHOW_PRICE_ESTIMATE_KEY, enabled ? "true" : "false");
 }
 
+export type PromptPresetClickAction = "replace" | "insert";
+
+const PROMPT_PRESET_CLICK_ACTION_KEY = "prompt_preset_click_action";
+
+export function normalizePromptPresetClickAction(
+  value: unknown,
+): PromptPresetClickAction {
+  return value === "insert" ? "insert" : "replace";
+}
+
+export function getPromptPresetClickAction(): PromptPresetClickAction {
+  return normalizePromptPresetClickAction(
+    local().getItem(PROMPT_PRESET_CLICK_ACTION_KEY),
+  );
+}
+
+export function setPromptPresetClickAction(action: unknown): void {
+  local().setItem(
+    PROMPT_PRESET_CLICK_ACTION_KEY,
+    normalizePromptPresetClickAction(action),
+  );
+}
+
 const SHOW_COMFY_TELEMETRY_KEY = "show_comfy_telemetry";
 
 export function getShowComfyTelemetry(): boolean {

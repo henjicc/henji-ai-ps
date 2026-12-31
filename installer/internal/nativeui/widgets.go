@@ -195,6 +195,7 @@ func PsIconButton(a *AppState, icon IconName, title string, size float32, active
 	)
 	if title != "" {
 		btn.Tooltip(title)
+		btn.Label(title)
 	}
 	btn.Children(func() {
 		if svg := a.Icons.Get(icon); svg != nil {

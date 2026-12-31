@@ -7,6 +7,8 @@ import (
 
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/promptpresets"
 )
 
 // PromptMentionItem represents one selectable row in the production `@` mention picker
@@ -41,6 +43,8 @@ type PromptEditorConfig struct {
 	OnRevertOptimize func()
 	Optimizing       func() bool
 	CanRevert        func() bool
+	RevertPrompt     *ui.Signal[string]
+	HasRevert        *ui.Signal[bool]
 	StreamPreview    func() *PromptOptStreamPayload
 }
 
@@ -59,6 +63,18 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 	mentionQuery := ui.NewSignal("")
 	mentionIdx := ui.NewSignal(0)
 	focusedSig := ui.NewSignal(false)
+	presetOpen := ui.NewSignal(false)
+
+	revertPrompt := cfg.RevertPrompt
+	if revertPrompt == nil {
+		revertPrompt = ui.NewSignal("")
+	}
+	hasRevert := cfg.HasRevert
+	if hasRevert == nil {
+		hasRevert = ui.NewSignal(false)
+	}
+
+	var savedSel PromptSelection
 
 	layersSig := ui.NewSignalFunc[[]DocumentLayerSummary](nil, nil)
 	layersLoading := ui.NewSignal(false)
@@ -195,6 +211,97 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 	}
 
 	var area *ui.TextAreaElement
+	var (
+		pendingCaretValid  bool
+		pendingCaret       int
+		pendingKeepUserSel bool
+		userEditPending    bool
+		userEditValue      string
+		valueWatchMounted  bool
+	)
+
+	captureSelection := func() {
+		if area == nil {
+			return
+		}
+		sa, sb := area.TextSelection()
+		savedSel = PromptSelection{HasSelection: true, StartRune: sa, EndRune: sb}
+	}
+
+	applyProgrammaticSelection := func(text string, caret int, keepUserSel bool) {
+		endRune := utf8.RuneCountInString(text)
+		if caret < 0 {
+			caret = 0
+		} else if caret > endRune {
+			caret = endRune
+		}
+		if area != nil {
+			area.SetTextSelection(caret, caret)
+		}
+		if keepUserSel {
+			savedSel = PromptSelection{HasSelection: true, StartRune: caret, EndRune: caret}
+		} else {
+			savedSel = PromptSelection{}
+		}
+	}
+
+	// MyGo TextArea updates its internal rope asynchronously in a signal Effect
+	// after event handlers flush; deferring SetTextSelection until that Effect
+	// runs prevents the caret from being clamped to the previous text length.
+	setProgrammaticPrompt := func(next string, caret int, keepUserSel bool) {
+		userEditPending = false
+		if next == cfg.Value.Peek() {
+			pendingCaretValid = false
+			applyProgrammaticSelection(next, caret, keepUserSel)
+			return
+		}
+		pendingCaretValid = true
+		pendingCaret = caret
+		pendingKeepUserSel = keepUserSel
+		cfg.Value.Set(next)
+	}
+
+	doRevert := func() {
+		if hasRevert.Peek() {
+			prev := revertPrompt.Peek()
+			hasRevert.Set(false)
+			setProgrammaticPrompt(prev, utf8.RuneCountInString(prev), false)
+			return
+		}
+		if cfg.HasRevert == nil && cfg.CanRevert != nil && cfg.CanRevert() && cfg.OnRevertOptimize != nil {
+			cfg.OnRevertOptimize()
+		}
+	}
+
+	applyPreset := func(preset promptpresets.Preset, action string) {
+		if cfg.Optimizing != nil && cfg.Optimizing() {
+			return
+		}
+		before := cfg.Value.Peek()
+		if action == "insert" {
+			next, caret := ApplyPresetInsert(before, savedSel, preset.Content)
+			if next != before {
+				revertPrompt.Set(before)
+				hasRevert.Set(true)
+			}
+			setProgrammaticPrompt(next, caret, savedSel.HasSelection)
+		} else {
+			if strings.TrimSpace(before) != "" && before != preset.Content {
+				revertPrompt.Set(before)
+				hasRevert.Set(true)
+			}
+			endRune := utf8.RuneCountInString(preset.Content)
+			setProgrammaticPrompt(preset.Content, endRune, false)
+		}
+		if missing := FindMissingImageMentions(preset.Content, knownLabels()); len(missing) > 0 {
+			sep := "、"
+			if a.Lang() == "en" {
+				sep = ", "
+			}
+			a.PushToast("info", a.T("prompt_preset_missing_refs", "refs", strings.Join(missing, sep)))
+		}
+		presetOpen.Set(false)
+	}
 
 	insertMentionLabel := func(start, end int, label string) {
 		if area == nil || label == "" {
@@ -202,8 +309,11 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 		}
 		insert := "@" + label + " "
 		area.ReplaceText(start, end, insert)
-		newCaret := start + utf8.RuneCountInString(insert)
-		area.SetTextSelection(newCaret, newCaret)
+		sa, sb := area.TextSelection()
+		savedSel = PromptSelection{HasSelection: true, StartRune: sa, EndRune: sb}
+		if hasRevert.Peek() {
+			hasRevert.Set(false)
+		}
 		if cfg.OnUserEdit != nil {
 			cfg.OnUserEdit()
 		}
@@ -339,7 +449,12 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 						if sa == sb {
 							if ds, de, ok := AtomicMentionDeleteRange(k.Text(), sa, knownLabels()); ok {
 								area.ReplaceText(ds, de, "")
-								area.SetTextSelection(ds, ds)
+								if focusedSig.Peek() {
+									captureSelection()
+								}
+								if hasRevert.Peek() {
+									hasRevert.Set(false)
+								}
 								if cfg.OnUserEdit != nil {
 									cfg.OnUserEdit()
 								}
@@ -367,20 +482,72 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 				s.Padding(0),
 			)
 			area.OnFocus(func(on bool) {
+				wasFocused := focusedSig.Peek()
 				focusedSig.Set(on)
-				if !on {
+				if on {
+					captureSelection()
+				} else {
+					if wasFocused {
+						captureSelection()
+					}
 					mentionOpen.Set(false)
 				}
 				a.OnTextInputFocusChange(on)
 			})
 			area.OnPointer(func(ev ui.PointerEvent) {
 				if ev.Kind == ui.PointerPress {
+					if presetOpen.Peek() {
+						presetOpen.Set(false)
+					}
 					a.ActivateTextInput()
+					captureSelection()
+				} else if ev.Kind == ui.PointerRelease && focusedSig.Peek() {
+					captureSelection()
+				}
+			})
+			area.OnKeyUp(func(ui.KeyEvent) bool {
+				if focusedSig.Peek() {
+					captureSelection()
+				}
+				return false
+			})
+			area.OnChange(func() {
+				userEditPending = true
+				userEditValue = cfg.Value.Peek()
+				if focusedSig.Peek() {
+					captureSelection()
+				}
+				if hasRevert.Peek() {
+					hasRevert.Set(false)
+				}
+				if cfg.OnUserEdit != nil {
+					cfg.OnUserEdit()
 				}
 			})
 
-			ui.Effect(func() {
-				_ = cfg.Value.Get()
+			// Registered after ui.TextArea(cfg.Value) so TextArea's own Effect updates
+			// its internal rope first; any programmatic write (preset replace/insert,
+			// revert, or external prompt optimization) then places the caret cleanly.
+			ui.Watch(cfg.Value.Get, func(cur, _ string) {
+				if !valueWatchMounted {
+					valueWatchMounted = true
+					syncMention()
+					return
+				}
+				isUserEdit := userEditPending && cur == userEditValue
+				userEditPending = false
+				if !isUserEdit {
+					caret := utf8.RuneCountInString(cur)
+					keepUserSel := false
+					if pendingCaretValid {
+						caret = pendingCaret
+						keepUserSel = pendingKeepUserSel
+						pendingCaretValid = false
+					}
+					applyProgrammaticSelection(cur, caret, keepUserSel)
+				} else {
+					pendingCaretValid = false
+				}
 				syncMention()
 			})
 
@@ -403,9 +570,22 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 					}
 
 					ui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
-						if cfg.CanRevert != nil && cfg.CanRevert() && cfg.OnRevertOptimize != nil {
-							PsIconButton(a, IconUndo, a.T("btn_revert_prompt"), 22, false, cfg.OnRevertOptimize)
+						canRevert := hasRevert.Get() || (cfg.CanRevert != nil && cfg.CanRevert() && cfg.OnRevertOptimize != nil)
+						if canRevert {
+							PsIconButton(a, IconUndo, a.T("btn_revert_prompt"), 22, false, doRevert)
 						}
+						presetBtn := PsIconButton(a, IconBookmark, a.T("btn_prompt_presets"), 22, presetOpen.Get(), func() {
+							if focusedSig.Peek() {
+								captureSelection()
+							}
+							mentionOpen.Set(false)
+							presetOpen.Set(!presetOpen.Peek())
+						})
+						presetBtn.OnPointer(func(ev ui.PointerEvent) {
+							if ev.Kind == ui.PointerPress && focusedSig.Peek() {
+								captureSelection()
+							}
+						})
 						isOpt := cfg.Optimizing != nil && cfg.Optimizing()
 						if isOpt {
 							PsButton(a, ButtonOptions{
@@ -582,6 +762,12 @@ func RenderPromptEditor(a *AppState, cfg PromptEditorConfig) {
 			Offset:     4,
 			EdgeMargin: FloatingMargin + 4,
 			MatchWidth: true,
+		})
+
+		renderPromptPresetsPopover(a, shell, presetOpen, presetPopoverOptions{
+			CurrentPrompt: cfg.Value.Peek,
+			Optimizing:    cfg.Optimizing,
+			OnApply:       applyPreset,
 		})
 	})
 }

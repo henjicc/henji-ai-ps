@@ -52,6 +52,7 @@ export const KNOWN_LOCAL_STORAGE_STATIC_KEYS = [
   "erase_model_id",
   "comfyui_config",
   "show_price_estimate",
+  "prompt_preset_click_action",
   "show_comfy_telemetry",
   "prompt_optimization_config",
   "llm_provider_base_urls",

@@ -1987,7 +1987,8 @@ func renderDefaultsTabBody(a *AppState, sc *SettingsController, snap *HostSnapsh
 			a.SelectSettingsTab(SettingsTabProviders)
 		})
 		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(10, 10, 12, 10), s.Gap(9), s.Shrink(0),
+			s.Width(s.Fill), s.Padding(10, 10, 12, 10), s.Gap(9),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
 		).Children(func() {
 			cfg := st.PromptOptimization.Config
 			if uni != nil {
@@ -2073,6 +2074,23 @@ func renderDefaultsTabBody(a *AppState, sc *SettingsController, snap *HostSnapsh
 
 			PsCheckbox(a, cfg.IncludeVisualContext, a.T("prompt_opt_checkbox_visual"), false, func(v bool) {
 				a.RPC("promptOpt.saveConfig", map[string]any{"includeVisualContext": v}, nil, func(error) { sc.reloadUnified(a) })
+			})
+		})
+
+		// Prompt Presets section
+		renderInspectorHeader(a, a.T("settings_section_prompt_presets"), "", "", nil)
+		ui.Column().Style(
+			s.Width(s.Fill), s.Padding(10, 10, 12, 10), s.Gap(8), s.Shrink(0),
+		).Children(func() {
+			clickAction := NormalizePromptPresetClickAction(st.PromptPresetClickAction)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(a.T("label_prompt_preset_click_action")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				PsRadioButtons(a, []RadioOption{
+					{Value: "replace", Label: a.T("option_prompt_preset_replace")},
+					{Value: "insert", Label: a.T("option_prompt_preset_insert")},
+				}, clickAction, false, func(v string) {
+					a.RPC("settings.setPromptPresetClickAction", map[string]any{"action": v}, nil, nil)
+				})
 			})
 		})
 	})

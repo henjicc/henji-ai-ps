@@ -50,9 +50,14 @@ const (
 	IconArrowUpRight  IconName = "arrow-up-right"
 	IconClipboard     IconName = "clipboard"
 	IconCloud         IconName = "cloud"
-	IconCpu           IconName = "cpu"
-	IconComfy         IconName = "comfy"
-	IconRotateCcw     IconName = "rotate-ccw"
+	IconCpu            IconName = "cpu"
+	IconComfy          IconName = "comfy"
+	IconRotateCcw      IconName = "rotate-ccw"
+	IconBookmark       IconName = "bookmark"
+	IconMoreHorizontal IconName = "more-horizontal"
+	IconPin            IconName = "pin"
+	IconEdit           IconName = "edit"
+	IconReplace        IconName = "replace"
 )
 
 var iconPaths = map[IconName]string{
@@ -93,8 +98,13 @@ var iconPaths = map[IconName]string{
 	IconArrowUpRight:  `<line x1="7" y1="17" x2="17" y2="7"/><polyline points="7 7 17 7 17 17"/>`,
 	IconClipboard:     `<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/>`,
 	IconCloud:         `<path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"/>`,
-	IconCpu:           `<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>`,
-	IconRotateCcw:     `<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>`,
+	IconCpu:            `<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><line x1="9" y1="1" x2="9" y2="4"/><line x1="15" y1="1" x2="15" y2="4"/><line x1="9" y1="20" x2="9" y2="23"/><line x1="15" y1="20" x2="15" y2="23"/>`,
+	IconRotateCcw:      `<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>`,
+	IconBookmark:       `<path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/>`,
+	IconMoreHorizontal: `<circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/>`,
+	IconPin:            `<line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>`,
+	IconEdit:           `<path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>`,
+	IconReplace:        `<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>`,
 }
 
 // IconSet caches parsed *ui.SVG objects for UI chrome icons, the Henji brand mark,

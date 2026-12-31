@@ -44,12 +44,14 @@ import {
   getLlmProviderBaseUrl,
   getMaskMode,
   getPromptOptimizationConfig,
+  getPromptPresetClickAction,
   getProviderConfig,
   getProviders,
   getUnifiedProviderApiKey,
   isLlmModelEnabled,
   isLlmProviderEnabled,
   isProviderEnabled,
+  normalizePromptPresetClickAction,
   removeCustomLlmModel,
   saveApiKey,
   saveLlmApiKey,
@@ -58,6 +60,7 @@ import {
   setDefaultModel,
   setLlmModelEnabled,
   setLlmProviderBaseUrl,
+  setPromptPresetClickAction,
   setLlmProviderEnabled,
   setMaskMode,
   setProviderEnabled,
@@ -249,5 +252,26 @@ describe("provider settings", () => {
     expect(isLlmModelEnabled("custom", "gpt-4o-mini")).toBe(false);
     removeCustomLlmModel("custom", "gpt-4o-mini");
     expect(getCustomLlmModels("custom")).toHaveLength(0);
+  });
+
+  it("defaults prompt preset click action to replace and normalizes invalid values", () => {
+    expect(getPromptPresetClickAction()).toBe("replace");
+
+    setPromptPresetClickAction("insert");
+    expect(getPromptPresetClickAction()).toBe("insert");
+    expect(localItems.get("prompt_preset_click_action")).toBe("insert");
+
+    setPromptPresetClickAction("replace");
+    expect(getPromptPresetClickAction()).toBe("replace");
+
+    // Invalid stored value or setter input falls back to replace
+    localItems.set("prompt_preset_click_action", "append");
+    expect(getPromptPresetClickAction()).toBe("replace");
+
+    setPromptPresetClickAction("invalid-mode");
+    expect(localItems.get("prompt_preset_click_action")).toBe("replace");
+    expect(normalizePromptPresetClickAction(null)).toBe("replace");
+    expect(normalizePromptPresetClickAction(123)).toBe("replace");
+    expect(normalizePromptPresetClickAction("INSERT")).toBe("replace");
   });
 });

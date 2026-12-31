@@ -32,6 +32,7 @@ import {
   setLlmProviderBaseUrl,
   setLlmProviderEnabled,
   setMaskMode,
+  setPromptPresetClickAction,
   setProviderEnabled,
   setShowComfyTelemetry,
   setShowPriceEstimate,
@@ -244,6 +245,11 @@ export const settingsRpcHandlers: RpcHandlers = {
   },
   "settings.setShowPriceEstimate": async (args) => {
     setShowPriceEstimate(Boolean(args?.enabled));
+    scheduleSnapshotBroadcast();
+    return null;
+  },
+  "settings.setPromptPresetClickAction": async (args) => {
+    setPromptPresetClickAction(args?.action);
     scheduleSnapshotBroadcast();
     return null;
   },

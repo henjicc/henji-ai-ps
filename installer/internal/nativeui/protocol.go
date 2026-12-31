@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"strings"
 )
 
 // MainTab identifies the 3 primary views in the top tab bar.
@@ -493,6 +494,15 @@ type RecommendedPromptOptCandidate struct {
 	ModelLabel   string `json:"modelLabel"`
 }
 
+// NormalizePromptPresetClickAction normalizes persisted/snapshot click action values.
+// Any unknown or empty value falls back to "replace".
+func NormalizePromptPresetClickAction(raw string) string {
+	if strings.TrimSpace(raw) == "insert" {
+		return "insert"
+	}
+	return "replace"
+}
+
 // HostSettingsSnapshot mirrors protocol.ts HostSettingsSnapshot.
 type HostSettingsSnapshot struct {
 	Language                  string   `json:"language"`
@@ -500,6 +510,7 @@ type HostSettingsSnapshot struct {
 	AutoAlignment             bool     `json:"autoAlignment"`
 	ColorCorrection           bool     `json:"colorCorrection"`
 	ShowPriceEstimate         bool     `json:"showPriceEstimate"`
+	PromptPresetClickAction   string   `json:"promptPresetClickAction"`
 	ShowComfyTelemetry        bool     `json:"showComfyTelemetry"`
 	PersistTaskHistory        bool     `json:"persistTaskHistory"`
 	TaskHistoryRetentionHours int      `json:"taskHistoryRetentionHours"`

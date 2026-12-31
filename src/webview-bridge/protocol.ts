@@ -14,6 +14,7 @@ import type {
   ConcreteLlmProviderId,
   PromptOptimizationConfig,
 } from "../core/prompt-optimization";
+import type { PromptPresetClickAction } from "../infrastructure/storage";
 import type { LangCode } from "../i18n";
 import type { MaskMode } from "../photoshop/commands/layer";
 import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
@@ -277,6 +278,7 @@ export interface HostSettingsSnapshot {
   autoAlignment: boolean;
   colorCorrection: boolean;
   showPriceEstimate: boolean;
+  promptPresetClickAction: PromptPresetClickAction;
   showComfyTelemetry: boolean;
   persistTaskHistory: boolean;
   taskHistoryRetentionHours: number;

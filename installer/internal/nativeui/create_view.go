@@ -1109,16 +1109,10 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 					},
 					OnOptimize:       startOptimize,
 					OnCancelOptimize: cancelOptimize,
-					OnRevertOptimize: func() {
-						if cc.HasRevert.Peek() {
-							prev := cc.RevertPrompt.Peek()
-							cc.HasRevert.Set(false)
-							cc.Prompt.Set(prev)
-						}
-					},
-					Optimizing:    cc.Optimizing.Get,
-					CanRevert:     cc.HasRevert.Get,
-					StreamPreview: cc.StreamPreview.Get,
+					RevertPrompt:     cc.RevertPrompt,
+					HasRevert:        cc.HasRevert,
+					Optimizing:       cc.Optimizing.Get,
+					StreamPreview:    cc.StreamPreview.Get,
 				})
 			})
 

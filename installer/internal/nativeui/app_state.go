@@ -16,6 +16,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
 	"github.com/henjicc/henji-ai-ps/installer/internal/jsruntime"
+	"github.com/henjicc/henji-ai-ps/installer/internal/promptpresets"
 )
 
 // OnboardingTourState tracks the 3-step guided setup banner when user enters via Onboarding.
@@ -58,8 +59,10 @@ type AppState struct {
 	Host     *companion.HostService
 	Follower *follow.Follower
 	Win      *mygo.Window
-	Icons    *IconSet
-	Images   *ImageCache
+	Icons       *IconSet
+	Images      *ImageCache
+	PresetStore *promptpresets.Store
+	Presets     *ui.Signal[[]promptpresets.Preset]
 
 	uiCtxMu sync.RWMutex
 	uiCtx   *ui.Context
@@ -153,14 +156,20 @@ func NewAppState(rt *jsruntime.Runtime, host *companion.HostService, win *mygo.W
 	}
 
 	exitWithPS := false
+	var presetStore *promptpresets.Store
 	if host != nil {
 		exitWithPS = host.ExitWithPhotoshop()
+		if cfgDir := host.ConfigDir(); cfgDir != "" {
+			presetStore = promptpresets.NewStore(promptpresets.DefaultPath(cfgDir))
+		}
 	}
 	st := &AppState{
-		Host:   host,
-		Win:    win,
-		Icons:  NewIconSet(),
-		Images: NewImageCache(rt, histDir, nil),
+		Host:        host,
+		Win:         win,
+		Icons:       NewIconSet(),
+		Images:      NewImageCache(rt, histDir, nil),
+		PresetStore: presetStore,
+		Presets:     ui.NewSignalFunc[[]promptpresets.Preset](nil, nil),
 
 		Theme:                    ui.NewSignal(initTheme),
 		BridgeStatus:             ui.NewSignalFunc(initStatus, nil),
@@ -361,6 +370,35 @@ func (a *AppState) PalettePeek() PSPalette {
 	return PaletteFor(a.Theme.Peek())
 }
 
+// PromptPresetClickAction returns the normalized click action ("replace" or "insert") reactively.
+func (a *AppState) PromptPresetClickAction() string {
+	snap := a.Snapshot.Get()
+	if snap == nil {
+		return "replace"
+	}
+	return NormalizePromptPresetClickAction(snap.Settings.PromptPresetClickAction)
+}
+
+// ReloadPresets reads prompt presets from disk into a.Presets.
+// If a corrupted store file was backed up aside, a user-visible notice is toasted.
+func (a *AppState) ReloadPresets() error {
+	if a.PresetStore == nil {
+		return nil
+	}
+	res, err := a.PresetStore.Load()
+	if err != nil {
+		applog.Warn("presets", "load failed: %v", err)
+		a.PushToast("error", FormatPresetError(a, err, "prompt_preset_err_save_failed"))
+		return err
+	}
+	a.Presets.Set(res.Presets)
+	if res.BackupPath != "" {
+		applog.Warn("presets", "corrupted preset file backed up")
+		a.PushToast("info", a.T("prompt_preset_corrupt_backup"))
+	}
+	return nil
+}
+
 // Lang returns the active UI language ("zh" or "en") reactively.
 func (a *AppState) Lang() string {
 	snap := a.Snapshot.Get()
@@ -418,6 +456,76 @@ func fallbackText(key string) string {
 		return "复制"
 	case "btn_close":
 		return "关闭"
+	case "btn_delete":
+		return "删除"
+	case "btn_prompt_presets":
+		return "预设"
+	case "prompt_preset_save_current":
+		return "存为预设"
+	case "prompt_preset_search":
+		return "搜索预设"
+	case "prompt_preset_more":
+		return "更多"
+	case "prompt_preset_import":
+		return "导入"
+	case "prompt_preset_export":
+		return "导出"
+	case "prompt_preset_replace":
+		return "替换"
+	case "prompt_preset_insert":
+		return "插入"
+	case "prompt_preset_pin":
+		return "置顶"
+	case "prompt_preset_unpin":
+		return "取消置顶"
+	case "prompt_preset_edit":
+		return "编辑"
+	case "prompt_preset_name":
+		return "名称"
+	case "prompt_preset_content":
+		return "内容"
+	case "prompt_preset_name_placeholder":
+		return "留空将自动取开头"
+	case "prompt_preset_content_placeholder":
+		return "输入提示词内容"
+	case "prompt_preset_confirm_delete":
+		return "确认删除"
+	case "prompt_preset_missing_refs":
+		return "当前没有对应参考图：{refs}"
+	case "prompt_preset_import_done":
+		return "新增 {added} 条，跳过 {skipped} 条"
+	case "prompt_preset_export_done":
+		return "已导出 {count} 条预设"
+	case "prompt_preset_err_empty_content":
+		return "提示词内容不能为空"
+	case "prompt_preset_err_content_too_long":
+		return "提示词内容过长"
+	case "prompt_preset_err_name_too_long":
+		return "预设名称过长"
+	case "prompt_preset_err_file_too_large":
+		return "导入文件过大"
+	case "prompt_preset_err_invalid_format":
+		return "预设文件格式无效"
+	case "prompt_preset_err_unsupported_version":
+		return "预设文件版本过高，请更新软件后重试"
+	case "prompt_preset_err_too_many":
+		return "预设数量超出上限"
+	case "prompt_preset_err_save_failed":
+		return "保存预设失败：{reason}"
+	case "prompt_preset_err_export_failed":
+		return "导出预设失败：{reason}"
+	case "prompt_preset_err_import_failed":
+		return "导入预设失败：{reason}"
+	case "prompt_preset_corrupt_backup":
+		return "预设文件已损坏，已自动备份原文件"
+	case "settings_section_prompt_presets":
+		return "提示词预设"
+	case "label_prompt_preset_click_action":
+		return "点击预设时"
+	case "option_prompt_preset_replace":
+		return "替换"
+	case "option_prompt_preset_insert":
+		return "插入"
 	default:
 		return key
 	}
