@@ -68,6 +68,7 @@ MyGo 原生 GPU 界面 (installer/internal/nativeui/) 或 UXP WebView 界面 (sr
 - 支持异步任务的请求保存查询检查点（`checkpoint.engine` 区分 `"sdk"` 与 `"comfyui"`，缺省 `"sdk"` 向后兼容），恢复仅查询远端状态（SDK 调用 `continuePolling`、ComfyUI 查询 `/history` 与 `/queue`）。未拿到检查点的中断请求显示状态未知，不自动重新提交。
 - 动态 ComfyUI 工作流经 `ModelManager.setDynamicModels("comfyui", ...)` 注入运行期模型列表，与静态 `MODELS` 隔离；远程 ComfyUI 鉴权凭据统一走 `uxp.storage.secureStorage`，不得落明文 `localStorage` 或日志。
 - 历史索引保存上一份有效备份；图片与查询参数放在独立文件中。启动仅加载任务信息，历史图片和配准数据按需读取。结果缓存上限控制新增图片写入，不自动删除待处理结果。
+- 悬浮窗的 QuickJS 堆有固定上限，4K 结果的 data URL 可达数十 MB：判断类型只解析 data URL 头部（`src/core/media/data-url.ts`），不对整串做 `new URL()`、`trim()` 或正则；未落盘的大图不进入界面快照，落盘后改用本地历史地址并释放内存，放置、另存等操作按需从磁盘取回。快照构建失败必须能自行恢复，不得留下永久占用标记。
 - 跨会话按文档路径与尺寸关联，未保存或旧版无路径的任务由用户选择当前文档。不得仅凭文件名或 Photoshop 会话内 ID 自动恢复关联。
 - 持久化变更考虑旧数据、部分完成、重复恢复与退出条件，不以静默丢字段或重置用户数据实现兼容。错误与恢复验证见 [observability.md](observability.md) 和 [testing.md](testing.md)。
 

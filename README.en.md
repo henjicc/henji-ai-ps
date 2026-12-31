@@ -51,10 +51,11 @@ Powered by a **pure native GPU floating panel + native C++ bridge plugin**, it w
 - **Professional Retouching Toolbox**:
   - Includes **AI Outpaint** (crop-tool drag expansion, 9-point anchor grid, artboard support, and adaptive HD strip stitching), **AI Erase Brush**, **Smart Upscale**, **Layer Decomposition** (fast atomic layer-group import), and **direct SVG vector placement**.
 - **Direct Multi-Provider Cloud APIs + Streaming Prompt Polish**:
-  - Bring your own API keys for leading cloud image generation, editing, and prompt-polishing providers—zero subscriptions or markups. Supports reference-aware streaming prompt refinement with one-click undo.
+  - Bring your own API keys for leading cloud image generation, editing, and prompt-polishing providers—zero subscriptions or markups. Supports reference-aware streaming prompt refinement and importable prompt presets, both with one-click undo.
 - **Two-Way Local ComfyUI Integration (Henji Bridge v1)**:
   - Pair with our open-source node pack [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc): wire input/output nodes, save a workflow, and it appears automatically in the matching Photoshop tool (`Create / Outpaint / Erase / Upscale / Layer Decomposition`).
-  - Features VRAM-aware K-tier resolution selection, missing-model preflight checks, and automatic VRAM release.
+  - Add, remove, and switch multiple LoRAs right in the Create tab, and expose custom dropdowns, sliders, toggles, or text fields with the PS Option node.
+  - Features VRAM-aware K-tier resolution selection, preflight checks for missing models and nodes with suggested fixes, and automatic VRAM release.
 - **Windows Desktop Installer & Local Model Manager**:
   - Detects installed and portable Photoshop instances in one click for clean install, upgrade, and uninstall; discovers local ComfyUI setups, mounts existing weight folders zero-copy via `extra_model_paths.yaml`, and exports the `comfyui-control` AI agent skill.
   - Bundles 8 curated quantized acceleration workflows with resumable downloads, Ed25519 signed update manifests, and in-place self-updates.
@@ -104,7 +105,7 @@ This suite is built across three open-source repositories:
 
 - **[henji-ai-ps](https://github.com/henjicc/henji-ai-ps)** (`GPL-3.0-only`): Native GPU floating panel, alignment & color-correction engine, desktop installer & model manager, and official website.
 - **[henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge)** (`MPL-2.0`): Native C++ Photoshop bridge plugin (Windows `HenjiBridge.8li` / macOS Universal `HenjiBridge.plugin`) communicating over a low-latency local named pipe / Unix domain socket.
-- **[ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)** (`MIT`): ComfyUI V3 two-way bridge and multimedia node suite (12 nodes), installable via the desktop installer, ComfyUI Manager, or [Comfy Registry](https://registry.comfy.org/zh/publishers/henjicc/nodes/comfyui-henjicc).
+- **[ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)** (`MIT`): ComfyUI V3 two-way bridge and multimedia node suite (13 nodes), installable via the desktop installer, ComfyUI Manager, or [Comfy Registry](https://registry.comfy.org/zh/publishers/henjicc/nodes/comfyui-henjicc).
 
 ---
 

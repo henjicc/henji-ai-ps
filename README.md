@@ -51,10 +51,11 @@
 - **专业修图工具箱**：
   - 集成 **AI 扩图**（支持裁剪框外拉、九宫格锚点、多画板适配与自适应高清分条）、**AI 消除画笔**、**智能超分放大**、**一键图层拆分**（原子化整组高速导入）与 **SVG 矢量直接置入**。
 - **多云端顶尖模型直连 + 流式提示词润色**：
-  - 自带 API Key 直连多家主流云端生图、修图与润色服务商，未配置密钥的服务商自动收纳；支持附带参考画面的流式 AI 提示词润色与一键撤回，无中间加价与抽成。
+  - 自带 API Key 直连多家主流云端生图、修图与润色服务商，未配置密钥的服务商自动收纳；支持附带参考画面的流式 AI 提示词润色、可导入导出的提示词预设与一键撤回，无中间加价与抽成。
 - **ComfyUI 本地工作流双向联动（Henji Bridge v1）**：
   - 搭配开源配套节点 [ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)，在 ComfyUI 保存的工作流自动同步至 Photoshop，并按分类自动路由到对应「创作 / 扩图 / 消除 / 放大 / 图层拆分」面板。
-  - 支持显存遥测自适应 K 档分辨率、生成前缺模型中文预检与自动释放显存。
+  - 支持在创作页增删、切换多个 LoRA，并可用「PS 选项」节点为工作流添加下拉、滑块、开关与文本选项。
+  - 支持显存遥测自适应 K 档分辨率、生成前缺模型与缺节点中文预检（附解决办法）和自动释放显存。
 - **Windows 桌面安装与模型管家**：
   - 一页式自动扫描官方与便携版 Photoshop，一键安装、升级与无残留卸载；分层深度探测本机 ComfyUI，通过 `extra_model_paths.yaml` 零拷贝复用已有模型，并内置 `comfyui-control` AI 操控 Skill 导出。
   - 内置 8 套主流量化加速工作流模板与魔搭 ModelScope 优先断点续传，支持 Ed25519 签名校验与原地自动更新。
@@ -104,7 +105,7 @@
 
 - **[henji-ai-ps](https://github.com/henjicc/henji-ai-ps)**（`GPL-3.0-only`）：原生 GPU 悬浮窗核心面板、对齐校色引擎、桌面安装与模型管家及产品官网。
 - **[henji-ps-bridge](https://github.com/henjicc/henji-ps-bridge)**（`MPL-2.0`）：Photoshop C++ 原生桥接插件（Windows `HenjiBridge.8li` / macOS Universal `HenjiBridge.plugin`），通过本地命名管道 / Unix Socket 与悬浮窗低延迟通信。
-- **[ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)**（`MIT`）：ComfyUI V3 双向桥接与多媒体节点套件（12 个核心节点），支持通过安装器、ComfyUI Manager 或 [Comfy Registry](https://registry.comfy.org/zh/publishers/henjicc/nodes/comfyui-henjicc) 安装。
+- **[ComfyUI-Henjicc](https://github.com/henjicc/ComfyUI-Henjicc)**（`MIT`）：ComfyUI V3 双向桥接与多媒体节点套件（13 个核心节点），支持通过安装器、ComfyUI Manager 或 [Comfy Registry](https://registry.comfy.org/zh/publishers/henjicc/nodes/comfyui-henjicc) 安装。
 
 ---
 
