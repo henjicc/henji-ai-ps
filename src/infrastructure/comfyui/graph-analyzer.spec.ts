@@ -10,6 +10,7 @@ import {
   analyzeComfyApiPrompt,
   assessPsCompatibility,
   isUiWorkflowJson,
+  type GraphAnalyzerOverrides,
 } from "./graph-analyzer";
 
 describe("ComfyUI graph analyzer", () => {
@@ -935,10 +936,16 @@ describe("shared bridge contract", () => {
 
   it.each(contract.cases)("analyzes: $name", (entry) => {
     const prompt = entry.prompt as unknown as ComfyApiPrompt;
-    const options =
-      "objectInfo" in entry && entry.objectInfo
-        ? { objectInfo: entry.objectInfo as Record<string, unknown> }
-        : {};
+    const options: {
+      objectInfo?: Record<string, unknown>;
+      overrides?: GraphAnalyzerOverrides;
+    } = {};
+    if ("objectInfo" in entry && entry.objectInfo) {
+      options.objectInfo = entry.objectInfo as Record<string, unknown>;
+    }
+    if ("overrides" in entry && entry.overrides) {
+      options.overrides = entry.overrides as unknown as GraphAnalyzerOverrides;
+    }
     expect(assessPsCompatibility(prompt, options)).toEqual(entry.compatibility);
     if (entry.expected) {
       expect(analyzeComfyApiPrompt(prompt, options)).toMatchObject(

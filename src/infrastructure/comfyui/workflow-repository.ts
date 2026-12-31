@@ -122,6 +122,104 @@ function assertSafeFileName(fileName: string): void {
   }
 }
 
+const VALID_PARAM_TYPES = new Set([
+  "picker",
+  "segments",
+  "slider",
+  "toggle",
+  "textfield",
+  "number",
+  "lora_stack",
+]);
+
+const VALID_LORA_STACK_FORMATS = new Set(["comfy_group", "rgthree"]);
+
+function isValidLoraStackJson(raw: unknown): boolean {
+  if (typeof raw !== "string") return false;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(parsed)) return false;
+  return parsed.every(
+    (item) =>
+      isPlainObject(item) &&
+      typeof item.name === "string" &&
+      typeof item.strength === "number" &&
+      Number.isFinite(item.strength) &&
+      typeof item.enabled === "boolean",
+  );
+}
+
+function isValidParamBinding(param: unknown): boolean {
+  if (!isPlainObject(param)) return false;
+  if (typeof param.id !== "string" || !param.id.trim()) return false;
+  if (typeof param.nodeId !== "string" || !param.nodeId.trim()) return false;
+  if (typeof param.field !== "string" || !param.field.trim()) return false;
+  if (typeof param.type !== "string" || !VALID_PARAM_TYPES.has(param.type)) {
+    return false;
+  }
+  if (
+    param.placement !== undefined &&
+    param.placement !== "primary" &&
+    param.placement !== "advanced"
+  ) {
+    return false;
+  }
+  if (param.type === "lora_stack") {
+    if (
+      typeof param.format !== "string" ||
+      !VALID_LORA_STACK_FORMATS.has(param.format)
+    ) {
+      return false;
+    }
+    if (
+      param.defaultValue !== undefined &&
+      !isValidLoraStackJson(param.defaultValue)
+    ) {
+      return false;
+    }
+  }
+  if (
+    param.maxItems !== undefined &&
+    (typeof param.maxItems !== "number" ||
+      !Number.isInteger(param.maxItems) ||
+      param.maxItems < 1)
+  ) {
+    return false;
+  }
+  if (
+    param.min !== undefined &&
+    (typeof param.min !== "number" || !Number.isFinite(param.min))
+  ) {
+    return false;
+  }
+  if (
+    param.max !== undefined &&
+    (typeof param.max !== "number" || !Number.isFinite(param.max))
+  ) {
+    return false;
+  }
+  if (
+    typeof param.min === "number" &&
+    typeof param.max === "number" &&
+    param.min >= param.max
+  ) {
+    return false;
+  }
+  if (
+    param.step !== undefined &&
+    (typeof param.step !== "number" ||
+      !Number.isFinite(param.step) ||
+      param.step <= 0)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function isValidWorkflowPackage(
   value: unknown,
 ): value is HenjiWorkflowPackage {
@@ -158,6 +256,7 @@ export function isValidWorkflowPackage(
   if (
     !isPlainObject(value.binding.inputs) ||
     !Array.isArray(value.binding.params) ||
+    !value.binding.params.every(isValidParamBinding) ||
     !Array.isArray(value.binding.outputs)
   ) {
     return false;

@@ -207,14 +207,29 @@ export const comfyRpcHandlers: RpcHandlers = {
   "comfy.preflight": async (args) => {
     const rawUrl = typeof args?.baseUrl === "string" ? args.baseUrl.trim() : "";
     const rawToken = typeof args?.token === "string" ? args.token.trim() : "";
+    const userParams =
+      args?.modelParams &&
+      typeof args.modelParams === "object" &&
+      !Array.isArray(args.modelParams)
+        ? (args.modelParams as Record<string, unknown>)
+        : undefined;
+    const preflightOpts = userParams ? { userParams } : undefined;
     if (rawUrl) {
       const saved = saveComfyConfigFromHost({ baseUrl: rawUrl });
-      return runComfyWorkflowPreflight(String(args?.workflowId ?? ""), {
-        baseUrl: saved.baseUrl,
-        token: rawToken || undefined,
-      });
+      return runComfyWorkflowPreflight(
+        String(args?.workflowId ?? ""),
+        {
+          baseUrl: saved.baseUrl,
+          token: rawToken || undefined,
+        },
+        preflightOpts,
+      );
     }
-    return runComfyWorkflowPreflight(String(args?.workflowId ?? ""));
+    return runComfyWorkflowPreflight(
+      String(args?.workflowId ?? ""),
+      undefined,
+      preflightOpts,
+    );
   },
   "comfy.saveModelOverrides": async (args) => {
     const rawOverrides =

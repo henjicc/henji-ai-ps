@@ -105,6 +105,7 @@ export interface ResolvedUiControlOption {
   value: string;
   label: string;
   tooltip?: string;
+  missing?: boolean;
 }
 
 export interface ResolvedUiControl {
@@ -118,6 +119,7 @@ export interface ResolvedUiControl {
   min?: number;
   max?: number;
   step?: number;
+  maxItems?: number;
   disabled: boolean;
   disabledHint?: string;
 }
@@ -331,6 +333,7 @@ export interface HostSnapshot {
   tasks: SerializedTask[];
   activeDocumentId: number | null;
   canvasRevision: number;
+  comfyCatalogRevision?: number;
   historyHealth: {
     issue: "save" | "restore" | "partial" | null;
     cacheBytes: number;

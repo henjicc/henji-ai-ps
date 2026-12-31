@@ -1972,10 +1972,23 @@ export async function runOutpaintGeneration(
       throw new Error("Cancelled");
     }
     const modelOverrides = getComfyWorkflowModelOverrides(pkg.id);
+    const collectedOutpaintOptions = collectModelOptions(
+      targetModel.editModel,
+      controls,
+      true,
+      true,
+    );
+    const preCaptureUserParams: Record<string, unknown> = {};
+    for (const param of pkg.binding.params) {
+      if (collectedOutpaintOptions[param.id] !== undefined) {
+        preCaptureUserParams[param.id] = collectedOutpaintOptions[param.id];
+      }
+    }
     const preCaptureContext = !input.comfyUiGenerationBridge
       ? await resolveComfyPreCaptureContext(pkg, connConfig, {
           isCancelled: input.isCancelled,
           modelOverrides,
+          userParams: preCaptureUserParams,
         })
       : { preflight: undefined, telemetry: null };
     if (input.isCancelled?.()) {

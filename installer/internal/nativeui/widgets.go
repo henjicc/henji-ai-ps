@@ -580,13 +580,33 @@ func PsSliderField(a *AppState, label string, value, minV, maxV, step float64, s
 			v = maxV
 		}
 		snapped := minV + math.Round((v-minV)/step)*step
+		// Trim IEEE-754 rounding noise (e.g. 0.15000000000000013 -> 0.15).
+		snapped = math.Round(snapped*1e6) / 1e6
 		if snapped < minV {
 			snapped = minV
 		}
 		if snapped > maxV {
 			snapped = maxV
 		}
+		if snapped == 0 {
+			snapped = 0
+		}
 		return snapped
+	}
+
+	var dragging bool
+	var dragDirty bool
+	lastCommitted := clampStep(value)
+
+	commitChange := func(v float64) {
+		v = clampStep(v)
+		if v != valSig.Peek() {
+			valSig.Set(v)
+		}
+		if onChange != nil && math.Abs(v-lastCommitted) > 1e-9 {
+			lastCommitted = v
+			onChange(v)
+		}
 	}
 
 	ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
@@ -600,14 +620,36 @@ func PsSliderField(a *AppState, label string, value, minV, maxV, step float64, s
 			s.Cursor(s.CursorPointer),
 		)
 		if !disabled {
+			// Defer parent state commits until pointer release so parent ui.Dynamic
+			// rebuilds never tear down the active slider mid-drag.
+			sl.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Button != 0 {
+					return
+				}
+				switch ev.Kind {
+				case ui.PointerPress:
+					dragging = true
+					dragDirty = false
+				case ui.PointerRelease, ui.PointerCancel:
+					if dragging {
+						dragging = false
+						if dragDirty || math.Abs(valSig.Peek()-lastCommitted) > 1e-9 {
+							dragDirty = false
+							commitChange(valSig.Peek())
+						}
+					}
+				}
+			})
 			sl.OnChange(func() {
 				v := clampStep(valSig.Peek())
 				if v != valSig.Peek() {
 					valSig.Set(v)
 				}
-				if onChange != nil {
-					onChange(v)
+				if dragging {
+					dragDirty = true
+					return
 				}
+				commitChange(v)
 			})
 		}
 		sl.Draw(func(pt *ui.Painter, r ui.Rect) {
@@ -640,11 +682,7 @@ func PsSliderField(a *AppState, label string, value, minV, maxV, step float64, s
 				editing.Set(false)
 				raw := strings.TrimSpace(strings.TrimSuffix(editText.Peek(), suffix))
 				if parsed, err := strconv.ParseFloat(raw, 64); err == nil {
-					v := clampStep(parsed)
-					valSig.Set(v)
-					if onChange != nil {
-						onChange(v)
-					}
+					commitChange(parsed)
 				}
 			}
 			PsTextField(a, TextFieldOptions{
@@ -654,6 +692,11 @@ func PsSliderField(a *AppState, label string, value, minV, maxV, step float64, s
 				OnSubmit: func(string) {
 					commit()
 					a.RestorePhotoshopFocus()
+				},
+				OnBlur: func(string) {
+					if editing.Peek() {
+						commit()
+					}
 				},
 			})
 		}, func() {
@@ -740,10 +783,14 @@ func PsSelect(a *AppState, opts SelectOptions) {
 
 	selectedLabel := opts.Placeholder
 	selectedProvider := ""
+	selectedTooltip := ""
+	selectedBadge := ""
 	for _, o := range opts.Options {
 		if o.Value == opts.Value {
 			selectedLabel = o.Label
 			selectedProvider = o.ProviderID
+			selectedTooltip = o.Tooltip
+			selectedBadge = o.Badge
 			break
 		}
 	}
@@ -774,6 +821,9 @@ func PsSelect(a *AppState, opts SelectOptions) {
 	if opts.Key != "" {
 		trig.Key(opts.Key)
 	}
+	if selectedTooltip != "" {
+		trig.Tooltip(selectedTooltip)
+	}
 	if opts.Disabled {
 		trig.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
 	} else {
@@ -801,6 +851,14 @@ func PsSelect(a *AppState, opts SelectOptions) {
 				s.SingleLine(true),
 				s.TextColor(p.Text),
 			)
+			if selectedBadge != "" {
+				ui.Text(selectedBadge).Style(
+					s.FontSize(10),
+					s.SingleLine(true),
+					s.TextColor(p.Warning),
+					s.Shrink(0),
+				)
+			}
 		})
 		if svg := a.Icons.Get(IconChevronDown); svg != nil {
 			ui.Icon(svg).Style(

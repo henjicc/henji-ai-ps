@@ -102,6 +102,7 @@ type ResolvedUiControlOption struct {
 	Value   string `json:"value"`
 	Label   string `json:"label"`
 	Tooltip string `json:"tooltip,omitempty"`
+	Missing bool   `json:"missing,omitempty"`
 }
 
 // ResolvedUiControl mirrors protocol.ts ResolvedUiControl.
@@ -109,13 +110,14 @@ type ResolvedUiControl struct {
 	ID           string                    `json:"id"`
 	Label        string                    `json:"label"`
 	Tooltip      string                    `json:"tooltip,omitempty"`
-	Type         string                    `json:"type"`      // "select" | "radio" | "checkbox" | "number" | "text" | "layer"
+	Type         string                    `json:"type"`      // "picker" | "segments" | "slider" | "toggle" | "textfield" | "number" | "layer" | "lora_stack"
 	Placement    string                    `json:"placement"` // "primary" | "advanced"
 	Value        any                       `json:"value"`
 	Options      []ResolvedUiControlOption `json:"options,omitempty"`
 	Min          *float64                  `json:"min,omitempty"`
 	Max          *float64                  `json:"max,omitempty"`
 	Step         *float64                  `json:"step,omitempty"`
+	MaxItems     *int                      `json:"maxItems,omitempty"`
 	Disabled     bool                      `json:"disabled"`
 	DisabledHint string                    `json:"disabledHint,omitempty"`
 }
@@ -594,6 +596,7 @@ type HostSnapshot struct {
 	Tasks                  []SerializedTask          `json:"tasks"`
 	ActiveDocumentID       *int                      `json:"activeDocumentId"`
 	CanvasRevision         int                       `json:"canvasRevision"`
+	ComfyCatalogRevision   int                       `json:"comfyCatalogRevision,omitempty"`
 	HistoryHealth          struct {
 		Issue      string `json:"issue"`
 		CacheBytes int64  `json:"cacheBytes"`

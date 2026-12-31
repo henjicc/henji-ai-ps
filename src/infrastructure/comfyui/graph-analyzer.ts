@@ -5,6 +5,7 @@ import {
   type ComfyCropStitchConfig,
   type ComfyImageInputBinding,
   type ComfyLayerInputBinding,
+  type ComfyLoraStackItem,
   type ComfyMaskInputBinding,
   type ComfyModelRef,
   type ComfyOutputBinding,
@@ -25,9 +26,13 @@ import { canonicalWorkflowHash } from "./hash";
 
 export interface GraphAnalyzerShowNodeOverride {
   nodeId: string;
-  field: string;
+  field?: string;
   label?: string;
   placement?: "primary" | "advanced";
+  order?: number;
+  min?: number;
+  max?: number;
+  step?: number;
 }
 
 export interface GraphAnalyzerHideNodeOverride {
@@ -46,7 +51,7 @@ export interface GraphAnalyzerOutputRoleOverride {
 export interface GraphAnalyzerLayerInputOverride {
   nodeId: string;
   field?: string;
-  label: string;
+  label?: string;
   required?: boolean;
   id?: string;
 }
@@ -55,10 +60,15 @@ export interface GraphAnalyzerOverrides {
   name?: string;
   category?: ComfyWorkflowCategory;
   supportedModes?: ComfyWorkflowCategory[];
-  showNodes?: GraphAnalyzerShowNodeOverride[];
-  hideNodes?: GraphAnalyzerHideNodeOverride[];
+  showNodes?: Array<string | GraphAnalyzerShowNodeOverride>;
+  hideNodes?: Array<string | GraphAnalyzerHideNodeOverride>;
   outputRoles?: Record<string, GraphAnalyzerOutputRoleOverride>;
-  layerInputs?: GraphAnalyzerLayerInputOverride[];
+  layerInputs?:
+    | GraphAnalyzerLayerInputOverride[]
+    | Record<
+        string,
+        boolean | string | Omit<GraphAnalyzerLayerInputOverride, "nodeId">
+      >;
   cropStitch?: ComfyCropStitchConfig;
   size?: Partial<ComfySizeInputBinding>;
 }
@@ -253,6 +263,37 @@ const DENOISE_NODE_CLASSES = new Set<string>([
 const LORA_NODE_CLASSES = new Set<string>([
   "LoraLoader",
   "LoraLoaderModelOnly",
+]);
+
+export const COMFY_LORA_STACK_CLASSES = new Set<string>([
+  "LoadLoraModel",
+  "LoadLoraTextEncoder",
+]);
+
+export const RGTHREE_LORA_CLASS = "Power Lora Loader (rgthree)";
+export const COMFY_LORA_FIELD_RE = /^loras\.(\d+)\.(lora_name|strength|enabled)$/;
+export const RGTHREE_LORA_FIELD_RE = /^lora_(\d+)$/;
+
+const INTERNAL_SKIP_PARAM_FIELDS = new Set<string>([
+  "filename_prefix",
+  "media",
+  "upload",
+  "control_after_generate",
+  "output_mode",
+  "layer_name",
+  "layer_names",
+  "layer_order",
+  "svg_text",
+  "role_name",
+  "save_to_disk",
+  "vram_auto",
+  "min_megapixels",
+]);
+
+const LAYER_INPUT_CANDIDATE_CLASSES = new Set<string>([
+  "LoadImage",
+  "LoadImageOutput",
+  "LoadImageMask",
 ]);
 
 const SVG_SAVE_OUTPUT_CLASSES = new Set<string>(["SaveSVGNode", "SaveSVG"]);
@@ -570,6 +611,30 @@ function isStringPassThroughNode(classType: string): boolean {
   );
 }
 
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function readPsOptionControlKind(node: ComfyPromptNode | undefined): string {
+  if (!node || node.class_type !== "HenjiccPSOption") return "";
+  const raw = node.inputs?.control;
+  if (typeof raw === "string") return raw;
+  if (isPlainObject(raw) && typeof raw.control === "string") return raw.control;
+  return "";
+}
+
+function readPsOptionControlField(
+  node: ComfyPromptNode,
+  subField: string,
+): unknown {
+  const flatKey = `control.${subField}`;
+  if (flatKey in node.inputs) return node.inputs[flatKey];
+  if (isPlainObject(node.inputs.control) && subField in node.inputs.control) {
+    return node.inputs.control[subField];
+  }
+  return undefined;
+}
+
 function traceUpstreamStringLiteral(
   graph: GraphIndex,
   startNodeId: string,
@@ -579,6 +644,16 @@ function traceUpstreamStringLiteral(
   visited.add(startNodeId);
   const node = graph.prompt[startNodeId];
   if (!node) return null;
+
+  if (node.class_type === "HenjiccPSOption") {
+    if (readPsOptionControlKind(node) === "text") {
+      const val = readPsOptionControlField(node, "value");
+      if (typeof val === "string") {
+        return { nodeId: startNodeId, field: "control.value" };
+      }
+    }
+    return null;
+  }
 
   const candidateFields =
     node.class_type === "ComfySwitchNode"
@@ -605,7 +680,11 @@ function traceUpstreamStringLiteral(
     const link = parseLink(val);
     if (link && graph.prompt[link.sourceNodeId]) {
       const upstream = graph.prompt[link.sourceNodeId];
-      if (isStringPassThroughNode(upstream.class_type)) {
+      if (
+        isStringPassThroughNode(upstream.class_type) ||
+        (upstream.class_type === "HenjiccPSOption" &&
+          readPsOptionControlKind(upstream) === "text")
+      ) {
         const found = traceUpstreamStringLiteral(
           graph,
           link.sourceNodeId,
@@ -636,6 +715,14 @@ function traceUpstreamNumericLiteral(
   visited.add(link.sourceNodeId);
   const upstream = graph.prompt[link.sourceNodeId];
   if (!upstream) return null;
+
+  if (upstream.class_type === "HenjiccPSOption") {
+    const optVal = readPsOptionControlField(upstream, "value");
+    if (typeof optVal === "number" && Number.isFinite(optVal)) {
+      return { nodeId: link.sourceNodeId, field: "control.value" };
+    }
+    return null;
+  }
 
   const candidates = isSwitchClass(upstream.class_type)
     ? ["on_false", "on_true"]
@@ -1350,21 +1437,74 @@ function extractRequirements(graph: GraphIndex): ComfyWorkflowRequirements {
   const modelRefs: ComfyModelRef[] = [];
   const refSeen = new Set<string>();
 
+  const addRef = (classType: string, field: string, value: unknown) => {
+    if (typeof value !== "string" || value.trim().length === 0) return;
+    const key = `${classType}\0${field}\0${value}`;
+    if (refSeen.has(key)) return;
+    refSeen.add(key);
+    modelRefs.push({ classType, field, value });
+  };
+
   for (const nodeId of graph.sortedNodeIds) {
     const node = graph.prompt[nodeId];
     classSet.add(node.class_type);
 
+    if (node.class_type === RGTHREE_LORA_CLASS) {
+      for (const [field, value] of Object.entries(node.inputs)) {
+        if (!RGTHREE_LORA_FIELD_RE.test(field)) continue;
+        if (!isPlainObject(value) || value.on !== true) continue;
+        const strength = value.strength;
+        const strengthTwo = value.strengthTwo;
+        if (
+          strength === 0 &&
+          (strengthTwo === undefined || strengthTwo === null || strengthTwo === 0)
+        ) {
+          continue;
+        }
+        if (
+          typeof value.lora !== "string" ||
+          !value.lora.trim() ||
+          value.lora === "None"
+        ) {
+          continue;
+        }
+        addRef(node.class_type, `${field}.lora`, value.lora);
+      }
+      continue;
+    }
+
+    if (COMFY_LORA_STACK_CLASSES.has(node.class_type)) {
+      for (const [field, value] of Object.entries(node.inputs)) {
+        const match = /^loras\.(\d+)\.lora_name$/.exec(field);
+        if (!match) continue;
+        const idx = match[1];
+        if (node.inputs[`loras.${idx}.enabled`] === false) continue;
+        if (node.inputs[`loras.${idx}.strength`] === 0) continue;
+        addRef(node.class_type, field, value);
+      }
+      continue;
+    }
+
     for (const [field, value] of Object.entries(node.inputs)) {
+      if (LORA_NODE_CLASSES.has(node.class_type) && field === "lora_name") {
+        const sm = node.inputs.strength_model;
+        const sc =
+          node.class_type === "LoraLoader" ? node.inputs.strength_clip : 0;
+        if (
+          sm === 0 &&
+          (node.class_type === "LoraLoaderModelOnly" ||
+            sc === 0 ||
+            sc === undefined)
+        ) {
+          continue;
+        }
+      }
       const isModelField =
         MODEL_LOADER_FIELDS.has(field) ||
         (node.class_type === "ModelPatchLoader" && field === "name") ||
         /^loras\.\d+\.lora_name$/.test(field);
       if (!isModelField) continue;
-      if (typeof value !== "string" || value.trim().length === 0) continue;
-      const key = `${node.class_type}\0${field}\0${value}`;
-      if (refSeen.has(key)) continue;
-      refSeen.add(key);
-      modelRefs.push({ classType: node.class_type, field, value });
+      addRef(node.class_type, field, value);
     }
   }
 
@@ -1376,6 +1516,12 @@ function extractRequirements(graph: GraphIndex): ComfyWorkflowRequirements {
   });
 
   return { nodeClasses, modelRefs };
+}
+
+export function extractPromptRequirements(
+  prompt: ComfyApiPrompt,
+): ComfyWorkflowRequirements {
+  return extractRequirements(buildGraphIndex(prompt));
 }
 
 function collectUpstreamNodes(
@@ -1698,6 +1844,354 @@ function sanitizeParamId(nodeId: string, field: string): string {
   return `node_${safe(nodeId)}_${safe(field)}`;
 }
 
+function normalizeNodeId(nodeId: unknown): string {
+  return nodeId === null || nodeId === undefined ? "" : String(nodeId).trim();
+}
+
+function normalizeShowEntry(
+  entry: string | GraphAnalyzerShowNodeOverride,
+): GraphAnalyzerShowNodeOverride | null {
+  if (typeof entry === "string" || typeof entry === "number") {
+    const nodeId = normalizeNodeId(entry);
+    return nodeId ? { nodeId } : null;
+  }
+  if (isPlainObject(entry)) {
+    const nodeId = normalizeNodeId(entry.nodeId);
+    if (!nodeId) return null;
+    let min = isFiniteNumber(entry.min) ? entry.min : undefined;
+    let max = isFiniteNumber(entry.max) ? entry.max : undefined;
+    if (min !== undefined && max !== undefined && min >= max) {
+      min = undefined;
+      max = undefined;
+    }
+    const step =
+      isFiniteNumber(entry.step) && entry.step > 0 ? entry.step : undefined;
+    const order = isFiniteNumber(entry.order) ? entry.order : undefined;
+    return {
+      nodeId,
+      ...(typeof entry.field === "string" && entry.field.trim()
+        ? { field: entry.field.trim() }
+        : {}),
+      ...(typeof entry.label === "string" && entry.label.trim()
+        ? { label: entry.label.trim() }
+        : {}),
+      ...(entry.placement === "primary" || entry.placement === "advanced"
+        ? { placement: entry.placement }
+        : {}),
+      ...(order !== undefined ? { order } : {}),
+      ...(min !== undefined ? { min } : {}),
+      ...(max !== undefined ? { max } : {}),
+      ...(step !== undefined ? { step } : {}),
+    };
+  }
+  return null;
+}
+
+function normalizeHideEntry(
+  entry: string | GraphAnalyzerHideNodeOverride,
+): GraphAnalyzerHideNodeOverride | null {
+  if (typeof entry === "string" || typeof entry === "number") {
+    const nodeId = normalizeNodeId(entry);
+    return nodeId ? { nodeId } : null;
+  }
+  if (isPlainObject(entry)) {
+    const nodeId = normalizeNodeId(entry.nodeId);
+    if (!nodeId) return null;
+    return {
+      nodeId,
+      ...(typeof entry.field === "string" && entry.field.trim()
+        ? { field: entry.field.trim() }
+        : {}),
+    };
+  }
+  return null;
+}
+
+function collectExposableNodeFields(
+  nodeId: string,
+  node: ComfyPromptNode,
+  boundSpecialFields: Set<string>,
+): string[] {
+  if (
+    COMFY_LORA_STACK_CLASSES.has(node.class_type) ||
+    node.class_type === RGTHREE_LORA_CLASS ||
+    node.class_type === "HenjiccPSOption"
+  ) {
+    return [];
+  }
+  const fields: string[] = [];
+  for (const [field, value] of Object.entries(node.inputs)) {
+    if (parseLink(value)) continue;
+    if (
+      typeof value !== "string" &&
+      typeof value !== "number" &&
+      typeof value !== "boolean"
+    ) {
+      continue;
+    }
+    if (boundSpecialFields.has(fieldKey(nodeId, field))) continue;
+    if (MODEL_LOADER_FIELDS.has(field)) continue;
+    if (INTERNAL_SKIP_PARAM_FIELDS.has(field) || field.startsWith("output_mode.")) {
+      continue;
+    }
+    if (LAYER_INPUT_CANDIDATE_CLASSES.has(node.class_type) && field === "image") {
+      continue;
+    }
+    fields.push(field);
+  }
+  return fields;
+}
+
+function computeLoraStrengthRange(strengths: number[]): {
+  min: number;
+  max: number;
+  step: number;
+} {
+  let min = -2;
+  let max = 2;
+  for (const s of strengths) {
+    if (isFiniteNumber(s)) {
+      if (s < min) min = s;
+      if (s > max) max = s;
+    }
+  }
+  return { min, max, step: 0.05 };
+}
+
+function parseComfyGroupLoraRows(
+  node: ComfyPromptNode,
+): ComfyLoraStackItem[] | null {
+  if (parseLink(node.inputs.loras)) return null;
+  const rowsByIdx = new Map<number, Record<string, unknown>>();
+  for (const [field, value] of Object.entries(node.inputs)) {
+    const match = COMFY_LORA_FIELD_RE.exec(field);
+    if (!match) continue;
+    if (parseLink(value)) return null;
+    const idx = Number(match[1]);
+    const prop = match[2];
+    if (!rowsByIdx.has(idx)) rowsByIdx.set(idx, {});
+    rowsByIdx.get(idx)![prop] = value;
+  }
+  const sortedIndices = Array.from(rowsByIdx.keys()).sort((a, b) => a - b);
+  const items: ComfyLoraStackItem[] = [];
+  for (const idx of sortedIndices) {
+    const row = rowsByIdx.get(idx)!;
+    const name = typeof row.lora_name === "string" ? row.lora_name : "";
+    if (!name.trim()) continue;
+    items.push({
+      name,
+      strength: isFiniteNumber(row.strength) ? row.strength : 1,
+      enabled: typeof row.enabled === "boolean" ? row.enabled : true,
+    });
+  }
+  return items;
+}
+
+function parseRgthreeLoraRows(
+  node: ComfyPromptNode,
+): ComfyLoraStackItem[] | null {
+  const entries: Array<{ idx: number; value: Record<string, unknown> }> = [];
+  for (const [field, value] of Object.entries(node.inputs)) {
+    const match = RGTHREE_LORA_FIELD_RE.exec(field);
+    if (!match) continue;
+    if (parseLink(value)) return null;
+    if (!isPlainObject(value) || typeof value.lora !== "string") continue;
+    entries.push({ idx: Number(match[1]), value });
+  }
+  entries.sort((a, b) => a.idx - b.idx);
+  const items: ComfyLoraStackItem[] = [];
+  for (const { value } of entries) {
+    const lora = value.lora as string;
+    if (!lora.trim() || lora === "None") continue;
+    items.push({
+      name: lora,
+      strength: isFiniteNumber(value.strength) ? value.strength : 1,
+      enabled: Boolean(value.on),
+    });
+  }
+  return items;
+}
+
+function parseOptionChoices(
+  raw: unknown,
+): Array<{ value: string; label: string }> {
+  if (typeof raw !== "string") return [];
+  const options: Array<{ value: string; label: string }> = [];
+  const seenValues = new Set<string>();
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.indexOf("=");
+    let optLabel: string;
+    let optValue: string;
+    if (eqIdx >= 0) {
+      const lhs = trimmed.slice(0, eqIdx).trim();
+      const rhs = trimmed.slice(eqIdx + 1).trim();
+      if (rhs) {
+        optLabel = lhs || rhs;
+        optValue = rhs;
+      } else if (lhs) {
+        optLabel = lhs;
+        optValue = lhs;
+      } else {
+        continue;
+      }
+    } else {
+      optLabel = trimmed;
+      optValue = trimmed;
+    }
+    if (seenValues.has(optValue)) continue;
+    seenValues.add(optValue);
+    options.push({ value: optValue, label: optLabel });
+  }
+  return options;
+}
+
+function buildParamFromPsOptionNode(
+  nodeId: string,
+  node: ComfyPromptNode,
+): ComfyParamBinding | null {
+  const kind = readPsOptionControlKind(node);
+  const rawValue = readPsOptionControlField(node, "value");
+  if (parseLink(rawValue)) return null;
+
+  const rawLabel =
+    typeof node.inputs.label === "string" ? node.inputs.label.trim() : "";
+  const label = rawLabel || node._meta?.title?.trim() || `Option ${nodeId}`;
+  const placement: "primary" | "advanced" =
+    node.inputs.placement === "advanced" ? "advanced" : "primary";
+  const field = "control.value";
+  const id = sanitizeParamId(nodeId, field);
+
+  if (kind === "dropdown") {
+    const choicesRaw = readPsOptionControlField(node, "choices");
+    const options = parseOptionChoices(choicesRaw);
+    const rawStr = typeof rawValue === "string" ? rawValue : "";
+    const defaultValue = rawStr.length > 0 ? rawStr : (options[0]?.value ?? "");
+    if (defaultValue && !options.some((opt) => opt.value === defaultValue)) {
+      options.push({ value: defaultValue, label: defaultValue });
+    }
+    return {
+      id,
+      nodeId,
+      field,
+      label,
+      placement,
+      type: "picker",
+      defaultValue,
+      options,
+    };
+  }
+
+  if (kind === "slider") {
+    const isInteger = Boolean(readPsOptionControlField(node, "integer"));
+    const rawMin = readPsOptionControlField(node, "min");
+    const rawMax = readPsOptionControlField(node, "max");
+    const rawStep = readPsOptionControlField(node, "step");
+    const min = isFiniteNumber(rawMin) ? rawMin : 0;
+    const max = isFiniteNumber(rawMax) ? rawMax : 1;
+    const baseStep =
+      isFiniteNumber(rawStep) && rawStep > 0 ? rawStep : isInteger ? 1 : 0.05;
+    const step = isInteger ? Math.max(1, Math.round(baseStep)) : baseStep;
+    const baseVal = isFiniteNumber(rawValue) ? rawValue : min;
+    const defaultValue = isInteger ? Math.round(baseVal) : baseVal;
+    if (min < max) {
+      return {
+        id,
+        nodeId,
+        field,
+        label,
+        placement,
+        type: "slider",
+        defaultValue,
+        min,
+        max,
+        step,
+      };
+    }
+    return {
+      id,
+      nodeId,
+      field,
+      label,
+      placement,
+      type: "number",
+      defaultValue,
+    };
+  }
+
+  if (kind === "toggle") {
+    return {
+      id,
+      nodeId,
+      field,
+      label,
+      placement,
+      type: "toggle",
+      defaultValue: Boolean(rawValue),
+    };
+  }
+
+  if (kind === "text") {
+    return {
+      id,
+      nodeId,
+      field,
+      label,
+      placement,
+      type: "textfield",
+      defaultValue: typeof rawValue === "string" ? rawValue : "",
+    };
+  }
+
+  return null;
+}
+
+function applyShowRuleToParam(
+  param: ComfyParamBinding,
+  rule: GraphAnalyzerShowNodeOverride,
+): ComfyParamBinding {
+  const next: ComfyParamBinding = {
+    ...param,
+    ...(rule.label ? { label: rule.label } : {}),
+    ...(rule.placement ? { placement: rule.placement } : {}),
+  };
+
+  const isNumeric = next.type === "slider" || next.type === "number";
+  if (isNumeric) {
+    const candMin = rule.min !== undefined ? rule.min : next.min;
+    const candMax = rule.max !== undefined ? rule.max : next.max;
+    const rangeValid =
+      candMin === undefined || candMax === undefined || candMin < candMax;
+    if (rangeValid) {
+      if (rule.min !== undefined) next.min = rule.min;
+      if (rule.max !== undefined) next.max = rule.max;
+    }
+    if (rule.step !== undefined && rule.step > 0) {
+      next.step = rule.step;
+    }
+    if (
+      next.type === "number" &&
+      next.min !== undefined &&
+      next.max !== undefined &&
+      next.min < next.max
+    ) {
+      next.type = "slider";
+      if (next.step === undefined) {
+        next.step =
+          typeof next.defaultValue === "number" &&
+          Number.isInteger(next.defaultValue) &&
+          Number.isInteger(next.min) &&
+          Number.isInteger(next.max)
+            ? 1
+            : 0.05;
+      }
+    }
+  }
+
+  return next;
+}
+
 function inferCuratedParams(
   graph: GraphIndex,
   category: ComfyWorkflowCategory,
@@ -1751,67 +2245,139 @@ function inferCuratedParams(
     });
   }
 
-  // 2. LoRA picker + strength_model
-  const loraNodes = graph.sortedNodeIds.filter((id) =>
-    LORA_NODE_CLASSES.has(graph.prompt[id].class_type),
-  );
-  for (const nodeId of loraNodes) {
-    const node = graph.prompt[nodeId];
-    const prefix =
-      loraNodes.length > 1 ? `${node._meta?.title || "LoRA"} (${nodeId})` : "LoRA";
+  // 2. LoRA nodes: standard LoraLoader/LoraLoaderModelOnly + ComfyUI stack + rgthree Power Lora Loader
+  type LoraEntry =
+    | { nodeId: string; node: ComfyPromptNode; kind: "single" }
+    | {
+        nodeId: string;
+        node: ComfyPromptNode;
+        kind: "comfy_group" | "rgthree";
+        rows: ComfyLoraStackItem[];
+      };
 
-    if (typeof node.inputs.lora_name === "string") {
-      const spec = extractObjectInfoFieldSpec(
-        objectInfo,
-        node.class_type,
-        "lora_name",
-      );
-      const optionValues = new Set(spec?.options ?? []);
-      if (node.inputs.lora_name.length > 0) {
-        optionValues.add(node.inputs.lora_name);
+  const loraEntries: LoraEntry[] = [];
+  for (const nodeId of graph.sortedNodeIds) {
+    const node = graph.prompt[nodeId];
+    if (LORA_NODE_CLASSES.has(node.class_type)) {
+      const hasName = typeof node.inputs.lora_name === "string";
+      const hasStrength = isFiniteNumber(node.inputs.strength_model);
+      if (hasName || hasStrength) {
+        loraEntries.push({ nodeId, node, kind: "single" });
       }
+    } else if (COMFY_LORA_STACK_CLASSES.has(node.class_type)) {
+      const rows = parseComfyGroupLoraRows(node);
+      if (rows !== null) {
+        loraEntries.push({ nodeId, node, kind: "comfy_group", rows });
+      }
+    } else if (node.class_type === RGTHREE_LORA_CLASS) {
+      const rows = parseRgthreeLoraRows(node);
+      if (rows !== null) {
+        loraEntries.push({ nodeId, node, kind: "rgthree", rows });
+      }
+    }
+  }
+
+  const loraTitleCounts = new Map<string, number>();
+  if (loraEntries.length > 1) {
+    for (const entry of loraEntries) {
+      const baseTitle = entry.node._meta?.title?.trim() || "LoRA";
+      loraTitleCounts.set(baseTitle, (loraTitleCounts.get(baseTitle) ?? 0) + 1);
+    }
+  }
+  const loraTitleSeq = new Map<string, number>();
+
+  for (const entry of loraEntries) {
+    const { nodeId, node } = entry;
+    let prefix = "LoRA";
+    if (loraEntries.length > 1) {
+      const baseTitle = node._meta?.title?.trim() || "LoRA";
+      if ((loraTitleCounts.get(baseTitle) ?? 0) > 1) {
+        const seq = (loraTitleSeq.get(baseTitle) ?? 0) + 1;
+        loraTitleSeq.set(baseTitle, seq);
+        prefix = `${baseTitle} ${seq}`;
+      } else {
+        prefix = baseTitle;
+      }
+    }
+
+    if (entry.kind === "single") {
+      if (typeof node.inputs.lora_name === "string") {
+        const spec = extractObjectInfoFieldSpec(
+          objectInfo,
+          node.class_type,
+          "lora_name",
+        );
+        const optionValues = new Set(spec?.options ?? []);
+        if (node.inputs.lora_name.length > 0) {
+          optionValues.add(node.inputs.lora_name);
+        }
+        addParam({
+          id: sanitizeParamId(nodeId, "lora_name"),
+          nodeId,
+          field: "lora_name",
+          label: prefix,
+          placement: "primary",
+          type: "picker",
+          defaultValue: node.inputs.lora_name,
+          options: Array.from(optionValues).map((value) => ({
+            value,
+            label: value,
+          })),
+          dynamicEnum: {
+            classType: node.class_type,
+            inputName: "lora_name",
+          },
+        });
+      }
+
+      if (isFiniteNumber(node.inputs.strength_model)) {
+        const range = computeLoraStrengthRange([node.inputs.strength_model]);
+        addParam({
+          id: sanitizeParamId(nodeId, "strength_model"),
+          nodeId,
+          field: "strength_model",
+          label: loraEntries.length > 1 ? `${prefix} Strength` : "LoRA Strength",
+          placement: "primary",
+          type: "slider",
+          defaultValue: node.inputs.strength_model,
+          min: range.min,
+          max: range.max,
+          step: range.step,
+        });
+      }
+    } else {
+      const range = computeLoraStrengthRange(entry.rows.map((r) => r.strength));
       addParam({
-        id: sanitizeParamId(nodeId, "lora_name"),
+        id: sanitizeParamId(nodeId, "loras"),
         nodeId,
-        field: "lora_name",
+        field: "loras",
         label: prefix,
-        placement: "advanced",
-        type: "picker",
-        defaultValue: node.inputs.lora_name,
-        options: Array.from(optionValues).map((value) => ({
-          value,
-          label: value,
-        })),
+        placement: "primary",
+        type: "lora_stack",
+        format: entry.kind,
+        defaultValue: JSON.stringify(entry.rows),
+        min: range.min,
+        max: range.max,
+        step: range.step,
+        ...(entry.kind === "comfy_group" ? { maxItems: 20 } : {}),
         dynamicEnum: {
-          classType: node.class_type,
+          classType: "LoraLoaderModelOnly",
           inputName: "lora_name",
         },
       });
     }
-
-    if (
-      typeof node.inputs.strength_model === "number" &&
-      Number.isFinite(node.inputs.strength_model)
-    ) {
-      addParam({
-        id: sanitizeParamId(nodeId, "strength_model"),
-        nodeId,
-        field: "strength_model",
-        label:
-          loraNodes.length > 1
-            ? `${prefix} Strength`
-            : "LoRA Strength",
-        placement: "advanced",
-        type: "slider",
-        defaultValue: node.inputs.strength_model,
-        min: -2,
-        max: 2,
-        step: 0.05,
-      });
-    }
   }
 
-  // 3. Primitive* nodes connected to non-prompt / non-size / non-seed fields.
+  // 3. Explicit HenjiccPSOption nodes (skip if already bound as prompt/seed/size source)
+  for (const nodeId of graph.sortedNodeIds) {
+    const node = graph.prompt[nodeId];
+    if (node.class_type !== "HenjiccPSOption") continue;
+    if (boundSpecialFields.has(fieldKey(nodeId, "control.value"))) continue;
+    const param = buildParamFromPsOptionNode(nodeId, node);
+    if (param) addParam(param);
+  }
+
+  // 4. Primitive* nodes connected to non-prompt / non-size / non-seed fields.
   // "a:b" ids are constants inside a subgraph; the workflow author did not surface them.
   for (const nodeId of graph.sortedNodeIds) {
     if (nodeId.includes(":")) continue;
@@ -1858,43 +2424,125 @@ function inferCuratedParams(
     if (param) addParam(param);
   }
 
-  // 4. Apply user hideNodes overrides
-  const hidden = overrides?.hideNodes ?? [];
+  // 5. Apply user hideNodes overrides (supports both node ID strings and { nodeId, field })
+  const hideRules = (overrides?.hideNodes ?? [])
+    .map(normalizeHideEntry)
+    .filter((r): r is GraphAnalyzerHideNodeOverride => r !== null);
   const filtered = params.filter((param) => {
-    return !hidden.some(
+    return !hideRules.some(
       (rule) =>
         rule.nodeId === param.nodeId &&
         (rule.field === undefined || rule.field === param.field),
     );
   });
 
-  // 5. Apply user showNodes overrides
-  for (const rule of overrides?.showNodes ?? []) {
+  // 6. Apply user showNodes overrides (supports label, placement, order, min, max, step)
+  const showRules = (overrides?.showNodes ?? [])
+    .map(normalizeShowEntry)
+    .filter((r): r is GraphAnalyzerShowNodeOverride => r !== null);
+  const paramOrders = new Map<string, number>();
+
+  for (const rule of showRules) {
     const node = graph.prompt[rule.nodeId];
-    if (!node || !(rule.field in node.inputs)) continue;
-    const existingIdx = filtered.findIndex(
-      (p) => p.nodeId === rule.nodeId && p.field === rule.field,
-    );
-    if (existingIdx >= 0) {
-      filtered[existingIdx] = {
-        ...filtered[existingIdx],
-        ...(rule.label ? { label: rule.label } : {}),
-        ...(rule.placement ? { placement: rule.placement } : {}),
-      };
-      continue;
+    if (!node) continue;
+
+    if (rule.field) {
+      const existingIdx = filtered.findIndex(
+        (p) => p.nodeId === rule.nodeId && p.field === rule.field,
+      );
+      if (existingIdx >= 0) {
+        filtered[existingIdx] = applyShowRuleToParam(filtered[existingIdx], rule);
+        if (rule.order !== undefined) {
+          paramOrders.set(fieldKey(rule.nodeId, rule.field), rule.order);
+        }
+        continue;
+      }
+      if (!(rule.field in node.inputs)) continue;
+      const label =
+        rule.label ||
+        `${node._meta?.title?.trim() || node.class_type}: ${rule.field}`;
+      const created = buildParamFromNodeField(
+        rule.nodeId,
+        node,
+        rule.field,
+        rule.placement ?? "advanced",
+        label,
+        objectInfo,
+      );
+      if (created) {
+        filtered.push(applyShowRuleToParam(created, rule));
+        if (rule.order !== undefined) {
+          paramOrders.set(fieldKey(rule.nodeId, rule.field), rule.order);
+        }
+      }
+    } else {
+      let matchedExisting = false;
+      for (let i = 0; i < filtered.length; i += 1) {
+        if (filtered[i].nodeId !== rule.nodeId) continue;
+        matchedExisting = true;
+        if (rule.placement || rule.order !== undefined) {
+          filtered[i] = applyShowRuleToParam(filtered[i], {
+            ...rule,
+            label: undefined,
+          });
+          if (rule.order !== undefined) {
+            paramOrders.set(
+              fieldKey(filtered[i].nodeId, filtered[i].field),
+              rule.order,
+            );
+          }
+        }
+      }
+      const fields = collectExposableNodeFields(
+        rule.nodeId,
+        node,
+        boundSpecialFields,
+      );
+      for (const field of fields) {
+        if (
+          hideRules.some((h) => h.nodeId === rule.nodeId && h.field === field)
+        ) {
+          continue;
+        }
+        if (
+          filtered.some((p) => p.nodeId === rule.nodeId && p.field === field)
+        ) {
+          continue;
+        }
+        const label = `${node._meta?.title?.trim() || node.class_type}: ${field}`;
+        const created = buildParamFromNodeField(
+          rule.nodeId,
+          node,
+          field,
+          rule.placement ?? "advanced",
+          label,
+          objectInfo,
+        );
+        if (created) {
+          filtered.push(
+            applyShowRuleToParam(created, { ...rule, label: undefined }),
+          );
+          if (rule.order !== undefined) {
+            paramOrders.set(fieldKey(rule.nodeId, field), rule.order);
+          }
+        }
+      }
+      if (!matchedExisting && fields.length === 0) continue;
     }
-    const label =
-      rule.label ||
-      `${node._meta?.title?.trim() || node.class_type}: ${rule.field}`;
-    const created = buildParamFromNodeField(
-      rule.nodeId,
-      node,
-      rule.field,
-      rule.placement ?? "advanced",
-      label,
-      objectInfo,
-    );
-    if (created) filtered.push(created);
+  }
+
+  // 7. Sort params: ordered entries come first ascending by order; unordered keep original order.
+  if (paramOrders.size > 0) {
+    filtered.sort((a, b) => {
+      const ordA = paramOrders.get(fieldKey(a.nodeId, a.field));
+      const ordB = paramOrders.get(fieldKey(b.nodeId, b.field));
+      const hasA = ordA !== undefined;
+      const hasB = ordB !== undefined;
+      if (hasA && hasB) return ordA - ordB;
+      if (hasA) return -1;
+      if (hasB) return 1;
+      return 0;
+    });
   }
 
   return filtered;
@@ -2055,15 +2703,51 @@ function inferSupportedModes(
   return undefined;
 }
 
+function normalizeLayerInputOverrides(
+  raw: GraphAnalyzerOverrides["layerInputs"],
+): GraphAnalyzerLayerInputOverride[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  const result: GraphAnalyzerLayerInputOverride[] = [];
+  for (const [nodeId, spec] of Object.entries(raw)) {
+    const id = normalizeNodeId(nodeId);
+    if (!id) continue;
+    if (spec === true) {
+      result.push({ nodeId: id, field: "image", required: true });
+    } else if (typeof spec === "string" && spec.trim()) {
+      result.push({ nodeId: id, label: spec.trim(), field: "image", required: true });
+    } else if (isPlainObject(spec)) {
+      result.push({
+        nodeId: id,
+        ...(typeof spec.id === "string" && spec.id.trim() ? { id: spec.id.trim() } : {}),
+        ...(typeof spec.label === "string" && spec.label.trim()
+          ? { label: spec.label.trim() }
+          : {}),
+        field:
+          typeof spec.field === "string" && spec.field.trim()
+            ? spec.field.trim()
+            : "image",
+        required: typeof spec.required === "boolean" ? spec.required : true,
+      });
+    }
+  }
+  return result;
+}
+
 function hasCustomOverrides(overrides?: GraphAnalyzerOverrides): boolean {
   if (!overrides) return false;
+  const layerInputsCount = Array.isArray(overrides.layerInputs)
+    ? overrides.layerInputs.length
+    : isPlainObject(overrides.layerInputs)
+      ? Object.keys(overrides.layerInputs).length
+      : 0;
   return Boolean(
     overrides.category ||
       (overrides.supportedModes && overrides.supportedModes.length > 0) ||
       (overrides.showNodes && overrides.showNodes.length > 0) ||
       (overrides.hideNodes && overrides.hideNodes.length > 0) ||
       (overrides.outputRoles && Object.keys(overrides.outputRoles).length > 0) ||
-      (overrides.layerInputs && overrides.layerInputs.length > 0) ||
+      layerInputsCount > 0 ||
       overrides.cropStitch ||
       overrides.size,
   );
@@ -2113,6 +2797,8 @@ export function analyzeComfyApiPrompt(
       hasContractNodes = true;
     } else if (cls === "HenjiccOutput") {
       contractOutputIds.push(nodeId);
+      hasContractNodes = true;
+    } else if (cls === "HenjiccPSOption") {
       hasContractNodes = true;
     }
   }
@@ -2339,14 +3025,19 @@ export function analyzeComfyApiPrompt(
   }
 
   // User layer input overrides
-  for (const layerOverride of overrides?.layerInputs ?? []) {
-    if (!graph.prompt[layerOverride.nodeId] || layerNodeIds.has(layerOverride.nodeId)) {
+  for (const layerOverride of normalizeLayerInputOverrides(overrides?.layerInputs)) {
+    const targetNode = graph.prompt[layerOverride.nodeId];
+    if (!targetNode || layerNodeIds.has(layerOverride.nodeId)) {
       continue;
     }
+    const label =
+      layerOverride.label?.trim() ||
+      targetNode._meta?.title?.trim() ||
+      `Layer ${layerOverride.nodeId}`;
     registerLayer(
       layerOverride.nodeId,
       layerOverride.field ?? "image",
-      layerOverride.label,
+      label,
       layerOverride.required ?? true,
       layerOverride.id,
     );

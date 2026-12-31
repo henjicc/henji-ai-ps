@@ -48,17 +48,25 @@ function normalizeByDefinition(
       value = resolved;
     } else if (control.type === "toggle") {
       value = Boolean(value);
-    } else if (control.type === "textfield" || control.type === "layer") {
+    } else if (
+      control.type === "textfield" ||
+      control.type === "layer" ||
+      control.type === "lora_stack"
+    ) {
       value = value === undefined || value === null ? "" : String(value);
     } else {
       const options = resolveModelUiControlOptions(control, values, context);
-      if (
+      const strVal =
+        value === undefined || value === null ? "" : String(value);
+      if (control.preserveUnknownValue && strVal.length > 0) {
+        value = strVal;
+      } else if (
         options.length > 0 &&
-        !options.some((option) => option.value === String(value))
+        !options.some((option) => option.value === strVal)
       ) {
         value = options[0].value;
       } else if (options.length === 0) {
-        value = value === undefined || value === null ? "" : String(value);
+        value = strVal;
       }
     }
     values[control.id] = value;

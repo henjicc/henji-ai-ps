@@ -10,6 +10,7 @@ import {
 import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
 import { ComfyClientError, ComfyUiClient, type ComfyFetch } from "./client";
 import {
+  buildEffectivePackageForPreflight,
   collectOutputsFromHistory,
   ComfyUiGenerationBridge,
   compileRuntimePrompt,
@@ -1067,6 +1068,284 @@ describe("ComfyUiGenerationBridge", () => {
       ).rejects.toMatchObject({ code: "cancelled" });
     } finally {
       resetComfyUiRuntimeForTests();
+    }
+  });
+
+  it("writes back comfy_group lora_stack (add/delete/reorder/clear/clamp/bad JSON/linked) and HenjiccPSOption integer sliders", () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "UNETLoader", inputs: { unet_name: "base.safetensors" } },
+        "2": {
+          class_type: "LoadLoraModel",
+          inputs: {
+            model: ["1", 0],
+            "loras.0.lora_name": "a.safetensors",
+            "loras.0.strength": 0.6,
+            "loras.0.enabled": true,
+            "loras.1.lora_name": "b.safetensors",
+            "loras.1.strength": 0.4,
+            "loras.1.enabled": true,
+          },
+        },
+        "3": {
+          class_type: "HenjiccPSOption",
+          inputs: {
+            label: "Steps",
+            placement: "advanced",
+            control: "slider",
+            "control.value": 20,
+            "control.min": 10,
+            "control.max": 50,
+            "control.step": 2,
+            "control.integer": true,
+          },
+        },
+        "4": { class_type: "SaveImage", inputs: { images: ["2", 0] } },
+      },
+      { id: "wf_comfy_group", name: "Comfy Group LoRA" },
+    );
+
+    // 1. Reorder + delete + clamp strength + integer slider rounding
+    const reordered = compileRuntimePrompt({
+      workflow: pkg,
+      payload: {
+        _comfyParams: {
+          node_2_loras: JSON.stringify([
+            { name: "c.safetensors", strength: 5.5, enabled: true },
+          ]),
+          node_3_control_value: 24.7,
+        },
+      },
+    });
+    expect(reordered["2"].inputs["loras.0.lora_name"]).toBe("c.safetensors");
+    expect(reordered["2"].inputs["loras.0.strength"]).toBe(2);
+    expect(reordered["2"].inputs["loras.0.enabled"]).toBe(true);
+    expect(reordered["2"].inputs["loras.1.lora_name"]).toBeUndefined();
+    expect(reordered["2"].inputs["loras.1.strength"]).toBeUndefined();
+    expect(reordered["2"].inputs["loras.1.enabled"]).toBeUndefined();
+    expect(reordered["3"].inputs["control.value"]).toBe(25);
+
+    // 2. Clear all rows -> keeps 1 disabled row with fallback name
+    const cleared = compileRuntimePrompt({
+      workflow: pkg,
+      payload: {
+        _comfyParams: {
+          node_2_loras: "[]",
+        },
+      },
+    });
+    expect(cleared["2"].inputs["loras.0.lora_name"]).toBe("a.safetensors");
+    expect(cleared["2"].inputs["loras.0.enabled"]).toBe(false);
+    expect(cleared["2"].inputs["loras.1.lora_name"]).toBeUndefined();
+
+    // 3. Invalid JSON -> falls back cleanly to workflow default rows
+    const badJson = compileRuntimePrompt({
+      workflow: pkg,
+      payload: {
+        _comfyParams: {
+          node_2_loras: "{not valid json",
+        },
+      },
+    });
+    expect(badJson["2"].inputs["loras.0.lora_name"]).toBe("a.safetensors");
+    expect(badJson["2"].inputs["loras.1.lora_name"]).toBe("b.safetensors");
+  });
+
+  it("writes back rgthree lora_stack (1-indexed, preserves strengthTwo only on unmodified rows, clears old rows, falls back on bad JSON)", () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "CheckpointLoaderSimple", inputs: { ckpt_name: "sdxl.safetensors" } },
+        "2": {
+          class_type: "Power Lora Loader (rgthree)",
+          inputs: {
+            model: ["1", 0],
+            clip: ["1", 1],
+            lora_1: { on: true, lora: "char\\hero.safetensors", strength: 0.8, strengthTwo: 0.65 },
+            lora_2: { on: false, lora: "style\\ink.safetensors", strength: 0.5, strengthTwo: 0.3 },
+          },
+        },
+        "3": { class_type: "SaveImage", inputs: { images: ["2", 0] } },
+      },
+      { id: "wf_rgthree", name: "rgthree LoRA" },
+    );
+
+    // Reorder: move ink first (unmodified strength -> preserves strengthTwo), edit hero strength (drops stale strengthTwo), add new row
+    const updated = compileRuntimePrompt({
+      workflow: pkg,
+      payload: {
+        _comfyParams: {
+          node_2_loras: JSON.stringify([
+            { name: "style\\ink.safetensors", strength: 0.5, enabled: true },
+            { name: "char\\hero.safetensors", strength: 1.2, enabled: true },
+            { name: "fx\\glow.safetensors", strength: 0.4, enabled: true },
+          ]),
+        },
+      },
+    });
+    expect(updated["2"].inputs["lora_1"]).toEqual({
+      on: true,
+      lora: "style\\ink.safetensors",
+      strength: 0.5,
+      strengthTwo: 0.3,
+    });
+    expect(updated["2"].inputs["lora_2"]).toEqual({
+      on: true,
+      lora: "char\\hero.safetensors",
+      strength: 1.2,
+    });
+    expect(updated["2"].inputs["lora_3"]).toEqual({
+      on: true,
+      lora: "fx\\glow.safetensors",
+      strength: 0.4,
+    });
+
+    // Clear all rows -> removes all lora_N keys
+    const cleared = compileRuntimePrompt({
+      workflow: pkg,
+      payload: { _comfyParams: { node_2_loras: "[]" } },
+    });
+    expect(cleared["2"].inputs["lora_1"]).toBeUndefined();
+    expect(cleared["2"].inputs["lora_2"]).toBeUndefined();
+
+    // Invalid JSON -> falls back to workflow default and keeps original strengthTwo
+    const badJson = compileRuntimePrompt({
+      workflow: pkg,
+      payload: { _comfyParams: { node_2_loras: "not-json" } },
+    });
+    expect(badJson["2"].inputs["lora_1"]).toEqual({
+      on: true,
+      lora: "char\\hero.safetensors",
+      strength: 0.8,
+      strengthTwo: 0.65,
+    });
+  });
+
+  it("evaluates preflight against user's current LoRA selections (both lora_stack and single LoRA)", async () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "UNETLoader", inputs: { unet_name: "base.safetensors" } },
+        "2": {
+          class_type: "LoadLoraModel",
+          inputs: {
+            model: ["1", 0],
+            "loras.0.lora_name": "missing_stack.safetensors",
+            "loras.0.strength": 0.8,
+            "loras.0.enabled": true,
+          },
+        },
+        "3": {
+          class_type: "LoraLoaderModelOnly",
+          inputs: {
+            model: ["2", 0],
+            lora_name: "missing_single.safetensors",
+            strength_model: 0.6,
+          },
+        },
+        "4": { class_type: "SaveImage", inputs: { images: ["3", 0] } },
+      },
+      { id: "wf_preflight_lora", name: "Preflight LoRA" },
+    );
+
+    // 1. Default missing LoRAs appear in effective requirements
+    expect(
+      buildEffectivePackageForPreflight(pkg).effectivePkg.requirements.modelRefs.map(
+        (r) => r.value,
+      ),
+    ).toEqual([
+      "missing_stack.safetensors",
+      "missing_single.safetensors",
+      "base.safetensors",
+    ]);
+
+    // 2. Switching single LoRA to existing + disabling missing stack row removes both missing refs
+    const effective = buildEffectivePackageForPreflight(pkg, {
+      userParams: {
+        node_2_loras: JSON.stringify([
+          { name: "missing_stack.safetensors", strength: 0.8, enabled: false },
+        ]),
+        node_3_lora_name: "existing.safetensors",
+      },
+    }).effectivePkg;
+    expect(effective.requirements.modelRefs.map((r) => r.value)).toEqual([
+      "existing.safetensors",
+      "base.safetensors",
+    ]);
+
+    // 3. End-to-end runComfyWorkflowPreflight passes when user switches both to existing files
+    const storage = createMemoryWorkflowFileStorage();
+    const repo = new ComfyWorkflowRepository({ storage });
+    await repo.upsert(pkg, { source: "synced" });
+
+    const client = new ComfyUiClient({
+      fetchImpl: async (url) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname === "/henjicc/ps/capabilities") {
+          return new Response("Not Found", { status: 404 });
+        }
+        if (pathname === "/system_stats") {
+          return jsonResponse({ system: { comfyui_version: "0.3.0" } });
+        }
+        if (pathname.startsWith("/object_info")) {
+          return jsonResponse({
+            UNETLoader: { input: { required: { unet_name: [["base.safetensors"]] } } },
+            LoadLoraModel: { input: { required: {} } },
+            LoraLoaderModelOnly: {
+              input: { required: { lora_name: [["existing.safetensors"]] } },
+            },
+            SaveImage: { input: { required: {} } },
+          });
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const prevStorage = uxp.storage;
+    const memStore = new Map<string, string>();
+    uxp.storage = {
+      localStorage: {
+        getItem: (k: string) => memStore.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          memStore.set(k, v);
+        },
+        removeItem: (k: string) => {
+          memStore.delete(k);
+        },
+      },
+    } as unknown as typeof uxp.storage;
+
+    try {
+      configureComfyUiRuntimeForTests({ client, repository: repo });
+
+      // Without user changes: blocked on both missing LoRAs
+      const blocked = await runComfyWorkflowPreflight("wf_preflight_lora", {
+        baseUrl: "http://127.0.0.1:8188",
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.missingModels.map((m) => m.requested).sort()).toEqual([
+        "missing_single.safetensors",
+        "missing_stack.safetensors",
+      ]);
+
+      // With user switching stack to existing + disabling single via strength=0: passes!
+      const passed = await runComfyWorkflowPreflight(
+        "wf_preflight_lora",
+        { baseUrl: "http://127.0.0.1:8188" },
+        {
+          userParams: {
+            node_2_loras: JSON.stringify([
+              { name: "existing.safetensors", strength: 0.7, enabled: true },
+              { name: "still_missing.safetensors", strength: 0.5, enabled: false },
+            ]),
+            node_3_lora_name: "missing_single.safetensors",
+            node_3_strength_model: 0,
+          },
+        },
+      );
+      expect(passed.ok).toBe(true);
+      expect(passed.missingModels).toEqual([]);
+    } finally {
+      resetComfyUiRuntimeForTests();
+      uxp.storage = prevStorage;
     }
   });
 });

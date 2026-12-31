@@ -458,6 +458,16 @@ func fallbackText(key string) string {
 		return "关闭"
 	case "btn_delete":
 		return "删除"
+	case "comfy_lora_add":
+		return "添加 LoRA"
+	case "comfy_lora_strength":
+		return "强度"
+	case "comfy_lora_not_found":
+		return "未找到"
+	case "comfy_lora_empty_options":
+		return "当前无可用 LoRA"
+	case "placeholder_search":
+		return "搜索..."
 	case "btn_prompt_presets":
 		return "预设"
 	case "prompt_preset_save_current":

@@ -12,10 +12,21 @@ import { extractComfyWorkflowId } from "./workflow-to-model";
 export const comfyWorkflowCache: {
   records: ComfyWorkflowRecord[];
   objectInfo: Record<string, unknown>;
+  catalogRevision: number;
 } = {
   records: [],
   objectInfo: {},
+  catalogRevision: 0,
 };
+
+export function bumpComfyCatalogRevision(): number {
+  comfyWorkflowCache.catalogRevision += 1;
+  return comfyWorkflowCache.catalogRevision;
+}
+
+export function getComfyCatalogRevision(): number {
+  return comfyWorkflowCache.catalogRevision;
+}
 
 export function getComfyObjectInfoCache(): Record<string, unknown> {
   return comfyWorkflowCache.objectInfo;

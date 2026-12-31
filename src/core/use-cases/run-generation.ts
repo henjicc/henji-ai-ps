@@ -1090,12 +1090,19 @@ async function runComfyUiGeneration(
   if (hasNoDocument && needsCanvasCapture) throw new Error(t("error_no_doc"));
 
   const modelOverrides = getComfyWorkflowModelOverrides(pkg.id);
+  const preCaptureUserParams: Record<string, unknown> = {};
+  for (const param of pkg.binding.params) {
+    if (collectedPreCapture[param.id] !== undefined) {
+      preCaptureUserParams[param.id] = collectedPreCapture[param.id];
+    }
+  }
   throwIfCancelled(isCancelled);
   const preCaptureContext =
     pkg.category !== "upscale" && !input.comfyUiGenerationBridge
       ? await resolveComfyPreCaptureContext(pkg, connConfig, {
           isCancelled,
           modelOverrides,
+          userParams: preCaptureUserParams,
         })
       : { preflight: undefined, telemetry: null };
   throwIfCancelled(isCancelled);

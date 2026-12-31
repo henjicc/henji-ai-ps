@@ -566,11 +566,12 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 
 		if d.curModelID != "" && cc.ControlsModelID.Peek() == d.curModelID {
 			ctrlBytes, _ := json.Marshal(controlsVal)
-			resolveKey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%s|%v|%s",
+			resolveKey := fmt.Sprintf("%s|%s|%v|%v|%d|%d|%s|%v|%s|%d",
 				d.curModelID, string(ctrlBytes), d.effectiveIsEdit, d.hasImageInputs,
 				len(d.refs)+boolToInt(d.fullCanvasRefActive), d.countVal,
 				d.snap.Settings.Language, d.snap.Settings.ShowPriceEstimate,
 				strings.Join(d.snap.Settings.RatioPresets, ","),
+				d.snap.ComfyCatalogRevision,
 			)
 			if resolveKey != cc.lastResolveKey {
 				cc.lastResolveKey = resolveKey
@@ -778,6 +779,19 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		})
 	}
 
+	preflightModelParams := func() map[string]any {
+		merged := map[string]any{}
+		if uis := cc.UIState.Peek(); uis != nil {
+			for k, v := range uis.NormalizedModelParams {
+				merged[k] = v
+			}
+		}
+		for k, v := range cc.Controls.Peek().ModelParams {
+			merged[k] = v
+		}
+		return merged
+	}
+
 	handleGenerate := func() {
 		d := computeCreateDerived(a, cc, active, false)
 		applog.Info("ui", "handleGenerate clicked model=%q preflightBusy=%v submitting=%v", d.curModelID, cc.PreflightBusy.Peek(), cc.Submitting.Peek())
@@ -788,7 +802,11 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 			wfID := strings.TrimPrefix(d.curModelID, "comfyui:")
 			cc.PreflightBusy.Set(true)
 			var pre ComfyPreflightResult
-			a.RPC("comfy.preflight", map[string]any{"workflowId": wfID}, &pre, func(err error) {
+			preflightArgs := map[string]any{"workflowId": wfID}
+			if mp := preflightModelParams(); len(mp) > 0 {
+				preflightArgs["modelParams"] = mp
+			}
+			a.RPC("comfy.preflight", preflightArgs, &pre, func(err error) {
 				cc.PreflightBusy.Set(false)
 				if err != nil {
 					a.PushToast("error", err.Error())
@@ -1215,7 +1233,11 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 								return
 							}
 							var recheck ComfyPreflightResult
-							a.RPC("comfy.preflight", map[string]any{"workflowId": wfID}, &recheck, func(err2 error) {
+							recheckArgs := map[string]any{"workflowId": wfID}
+							if mp := preflightModelParams(); len(mp) > 0 {
+								recheckArgs["modelParams"] = mp
+							}
+							a.RPC("comfy.preflight", recheckArgs, &recheck, func(err2 error) {
 								cc.PreflightBusy.Set(false)
 								if err2 != nil {
 									a.PushToast("error", err2.Error())
@@ -1773,8 +1795,17 @@ func renderModelControls(
 				})
 			case "picker":
 				opts := make([]SelectOption, 0, len(ctrl.Options))
+				notFoundLabel := a.T("comfy_lora_not_found")
 				for _, o := range ctrl.Options {
-					opts = append(opts, SelectOption{Value: o.Value, Label: o.Label, Tooltip: o.Tooltip})
+					badge := ""
+					tip := o.Tooltip
+					if o.Missing {
+						badge = notFoundLabel
+						if tip == "" {
+							tip = o.Value
+						}
+					}
+					opts = append(opts, SelectOption{Value: o.Value, Label: o.Label, Tooltip: tip, Badge: badge})
 				}
 				valStr := fmt.Sprintf("%v", ctrl.Value)
 				if len(opts) == 0 && valStr != "" {
@@ -1783,12 +1814,16 @@ func renderModelControls(
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Text(ctrl.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 					PsSelect(a, SelectOptions{
-						Value:    valStr,
-						Options:  opts,
-						Disabled: ctrl.Disabled,
-						OnChange: func(v string) { patchParam(ctrl.ID, v) },
+						Value:             valStr,
+						Options:           opts,
+						Searchable:        len(opts) > 12,
+						SearchPlaceholder: a.T("placeholder_search"),
+						Disabled:          ctrl.Disabled,
+						OnChange:          func(v string) { patchParam(ctrl.ID, v) },
 					})
 				})
+			case "lora_stack":
+				renderLoraStackControl(a, ctrl, patchParam)
 			case "segments":
 				opts := make([]RadioOption, 0, len(ctrl.Options))
 				for _, o := range ctrl.Options {

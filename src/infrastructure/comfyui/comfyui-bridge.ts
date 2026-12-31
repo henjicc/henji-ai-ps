@@ -5,11 +5,14 @@ import {
   type ComfyBlendMode,
   type ComfyCapabilities,
   type ComfyLiveTaskState,
+  type ComfyLoraStackItem,
   type ComfyOutputArtifact,
   type ComfyOutputBinding,
   type ComfyOutputRole,
+  type ComfyParamBinding,
   type ComfyPostProcessMode,
   type ComfyPreflightResult,
+  type ComfyPromptNode,
   type ComfySizeInputBinding,
   type HenjiWorkflowPackage,
 } from "../../core/types/comfyui";
@@ -26,6 +29,12 @@ import {
   type ComfyRemoteFileRef,
   type ComfyUploadMedia,
 } from "./client";
+import {
+  COMFY_LORA_FIELD_RE,
+  extractPromptRequirements,
+  RGTHREE_LORA_CLASS,
+  RGTHREE_LORA_FIELD_RE,
+} from "./graph-analyzer";
 import { computeComfyEndpointFingerprint } from "./hash";
 import { toComfyModelId } from "./workflow-to-model";
 
@@ -140,28 +149,373 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function applyModelOverridesForPreflight(
+function isPromptLink(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length !== 2) return false;
+  const [rawNodeId, rawSlot] = value;
+  return (
+    (typeof rawNodeId === "string" || typeof rawNodeId === "number") &&
+    typeof rawSlot === "number" &&
+    Number.isInteger(rawSlot) &&
+    rawSlot >= 0
+  );
+}
+
+export function parseLoraStackItems(raw: unknown): ComfyLoraStackItem[] | null {
+  if (typeof raw !== "string") return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const items: ComfyLoraStackItem[] = [];
+  for (const entry of parsed) {
+    if (
+      !isPlainObject(entry) ||
+      typeof entry.name !== "string" ||
+      typeof entry.strength !== "number" ||
+      !Number.isFinite(entry.strength) ||
+      typeof entry.enabled !== "boolean"
+    ) {
+      return null;
+    }
+    items.push({
+      name: entry.name,
+      strength: entry.strength,
+      enabled: entry.enabled,
+    });
+  }
+  return items;
+}
+
+function clampParamNumber(value: number, param: ComfyParamBinding): number {
+  let clamped = value;
+  if (param.min !== undefined) clamped = Math.max(param.min, clamped);
+  if (param.max !== undefined) clamped = Math.min(param.max, clamped);
+  return clamped;
+}
+
+function isPsOptionIntegerSlider(
+  node: ComfyPromptNode,
+  field: string,
+): boolean {
+  if (node.class_type !== "HenjiccPSOption" || field !== "control.value") {
+    return false;
+  }
+  if ("control.integer" in node.inputs) {
+    return Boolean(node.inputs["control.integer"]);
+  }
+  if (isPlainObject(node.inputs.control)) {
+    return Boolean(node.inputs.control.integer);
+  }
+  return false;
+}
+
+function writeLoraStackToNode(
+  node: ComfyPromptNode,
+  param: ComfyParamBinding,
+  raw: unknown,
+  options: {
+    pathRemaps?: Record<string, string>;
+  } = {},
+): void {
+  const format = param.format;
+  if (format !== "comfy_group" && format !== "rgthree") return;
+
+  let items = parseLoraStackItems(raw);
+  if (items === null) {
+    items = parseLoraStackItems(param.defaultValue);
+  }
+  if (items === null) {
+    return;
+  }
+
+  if (param.maxItems !== undefined && param.maxItems > 0) {
+    items = items.slice(0, param.maxItems);
+  }
+
+  const remaps = options.pathRemaps;
+
+  if (format === "comfy_group") {
+    if (isPromptLink(node.inputs.loras)) return;
+
+    const linkedIndices = new Set<number>();
+    const existingNamesByIdx: Array<{ idx: number; name: string }> = [];
+    const existingKeys: string[] = [];
+
+    for (const [key, val] of Object.entries(node.inputs)) {
+      const match = COMFY_LORA_FIELD_RE.exec(key);
+      if (!match) continue;
+      const idx = Number(match[1]);
+      const prop = match[2];
+      existingKeys.push(key);
+      if (isPromptLink(val)) {
+        linkedIndices.add(idx);
+      } else if (
+        prop === "lora_name" &&
+        typeof val === "string" &&
+        val.trim().length > 0
+      ) {
+        existingNamesByIdx.push({ idx, name: val });
+      }
+    }
+    existingNamesByIdx.sort((a, b) => a.idx - b.idx);
+
+    const defaultItems = parseLoraStackItems(param.defaultValue) ?? [];
+    const fallbackName =
+      existingNamesByIdx[0]?.name ??
+      defaultItems.find((it) => it.name.trim().length > 0)?.name ??
+      param.options?.find((opt) => opt.value.trim().length > 0)?.value ??
+      "";
+
+    for (const key of existingKeys) {
+      const match = COMFY_LORA_FIELD_RE.exec(key);
+      if (!match) continue;
+      const idx = Number(match[1]);
+      if (linkedIndices.has(idx) || isPromptLink(node.inputs[key])) continue;
+      delete node.inputs[key];
+    }
+
+    const nextFreeIdx = (start: number): number => {
+      let idx = start;
+      while (linkedIndices.has(idx)) idx += 1;
+      return idx;
+    };
+
+    const validItems = items.filter((it) => it.name.trim().length > 0);
+    if (validItems.length === 0) {
+      const idx = nextFreeIdx(0);
+      node.inputs[`loras.${idx}.lora_name`] = remaps?.[fallbackName] ?? fallbackName;
+      node.inputs[`loras.${idx}.strength`] = clampParamNumber(0, param);
+      node.inputs[`loras.${idx}.enabled`] = false;
+      return;
+    }
+
+    let slot = 0;
+    for (const item of validItems) {
+      const idx = nextFreeIdx(slot);
+      slot = idx + 1;
+      node.inputs[`loras.${idx}.lora_name`] = remaps?.[item.name] ?? item.name;
+      node.inputs[`loras.${idx}.strength`] = clampParamNumber(item.strength, param);
+      node.inputs[`loras.${idx}.enabled`] = item.enabled;
+    }
+    return;
+  }
+
+  // format === "rgthree"
+  const origEntries: Array<{
+    idx: number;
+    lora: string;
+    strength: number;
+    strengthTwo?: number;
+  }> = [];
+  const linkedKeys = new Set<string>();
+  const existingKeys: string[] = [];
+
+  for (const [key, val] of Object.entries(node.inputs)) {
+    const match = RGTHREE_LORA_FIELD_RE.exec(key);
+    if (!match) continue;
+    existingKeys.push(key);
+    if (isPromptLink(val)) {
+      linkedKeys.add(key);
+      continue;
+    }
+    if (isPlainObject(val) && typeof val.lora === "string") {
+      origEntries.push({
+        idx: Number(match[1]),
+        lora: val.lora,
+        strength:
+          typeof val.strength === "number" && Number.isFinite(val.strength)
+            ? val.strength
+            : 1,
+        ...(typeof val.strengthTwo === "number" &&
+        Number.isFinite(val.strengthTwo)
+          ? { strengthTwo: val.strengthTwo }
+          : {}),
+      });
+    }
+  }
+  origEntries.sort((a, b) => a.idx - b.idx);
+
+  for (const key of existingKeys) {
+    if (linkedKeys.has(key)) continue;
+    delete node.inputs[key];
+  }
+
+  const validItems = items.filter(
+    (it) => it.name.trim().length > 0 && it.name !== "None",
+  );
+  const usedOrig = new Set<number>();
+  let slot = 1;
+  for (const item of validItems) {
+    while (linkedKeys.has(`lora_${slot}`)) {
+      slot += 1;
+    }
+    const clampedStrength = clampParamNumber(item.strength, param);
+    const mappedName = remaps?.[item.name] ?? item.name;
+
+    let preservedStrengthTwo: number | undefined;
+    for (let j = 0; j < origEntries.length; j += 1) {
+      if (usedOrig.has(j)) continue;
+      const orig = origEntries[j];
+      if (
+        (orig.lora === item.name || orig.lora === mappedName) &&
+        Math.abs(orig.strength - clampedStrength) < 1e-9
+      ) {
+        usedOrig.add(j);
+        preservedStrengthTwo = orig.strengthTwo;
+        break;
+      }
+    }
+
+    node.inputs[`lora_${slot}`] = {
+      on: item.enabled,
+      lora: mappedName,
+      strength: clampedStrength,
+      ...(preservedStrengthTwo !== undefined
+        ? { strengthTwo: preservedStrengthTwo }
+        : {}),
+    };
+    slot += 1;
+  }
+}
+
+export function applyUserParamsToPrompt(
+  prompt: ComfyApiPrompt,
+  params: readonly ComfyParamBinding[],
+  userParams: Record<string, unknown>,
+  options: {
+    modelOverrides?: Record<string, string>;
+    pathRemaps?: Record<string, string>;
+  } = {},
+): void {
+  const { modelOverrides, pathRemaps } = options;
+  for (const param of params) {
+    const raw = userParams[param.id];
+    if (raw === undefined) continue;
+    const node = prompt[param.nodeId];
+    if (!node) continue;
+
+    if (param.type === "lora_stack") {
+      writeLoraStackToNode(node, param, raw, { pathRemaps });
+      continue;
+    }
+
+    const useNestedPsOption =
+      node.class_type === "HenjiccPSOption" &&
+      param.field === "control.value" &&
+      !("control.value" in node.inputs) &&
+      isPlainObject(node.inputs.control);
+
+    const existingVal = useNestedPsOption
+      ? (node.inputs.control as Record<string, unknown>).value
+      : node.inputs[param.field];
+    if (isPromptLink(existingVal)) continue;
+
+    const writeField = (val: unknown) => {
+      if (useNestedPsOption) {
+        (node.inputs.control as Record<string, unknown>).value = val;
+      } else {
+        node.inputs[param.field] = val;
+      }
+    };
+
+    if (param.type === "toggle") {
+      writeField(Boolean(raw));
+    } else if (param.type === "slider" || param.type === "number") {
+      const num = Number(raw);
+      if (Number.isFinite(num)) {
+        let clamped = clampParamNumber(num, param);
+        if (isPsOptionIntegerSlider(node, param.field)) {
+          clamped = Math.round(clamped);
+        }
+        writeField(clamped);
+      }
+    } else {
+      let strVal = String(raw);
+      const ovKey = comfyModelOverrideKey(node.class_type, param.field, strVal);
+      if (modelOverrides?.[ovKey]) {
+        strVal = modelOverrides[ovKey];
+      }
+      if (pathRemaps?.[strVal] !== undefined) {
+        strVal = pathRemaps[strVal];
+      }
+      writeField(strVal);
+    }
+  }
+}
+
+export function buildEffectivePackageForPreflight(
   workflow: HenjiWorkflowPackage,
-  overrides: Record<string, string>,
-): HenjiWorkflowPackage {
+  options: {
+    modelOverrides?: Record<string, string>;
+    userParams?: Record<string, unknown>;
+  } = {},
+): {
+  effectivePkg: HenjiWorkflowPackage;
+  originalRequestedByEffectiveKey: Map<string, string>;
+} {
+  const overrides = options.modelOverrides;
+  const userParams = options.userParams;
+  const hasOverrides = Boolean(overrides && Object.keys(overrides).length > 0);
+  const hasUserParams = Boolean(
+    userParams && Object.keys(userParams).length > 0,
+  );
+  const originalRequestedByEffectiveKey = new Map<string, string>();
+  if (!hasOverrides && !hasUserParams) {
+    return { effectivePkg: workflow, originalRequestedByEffectiveKey };
+  }
+
   const cloned = JSON.parse(JSON.stringify(workflow)) as HenjiWorkflowPackage;
-  for (const node of Object.values(cloned.prompt)) {
-    for (const [field, value] of Object.entries(node.inputs)) {
-      if (typeof value !== "string") continue;
-      const key = comfyModelOverrideKey(node.class_type, field, value);
-      if (overrides[key]) {
-        node.inputs[field] = overrides[key];
+
+  if (hasOverrides && overrides) {
+    for (const node of Object.values(cloned.prompt)) {
+      if (node.class_type === RGTHREE_LORA_CLASS) {
+        for (const [field, value] of Object.entries(node.inputs)) {
+          if (!RGTHREE_LORA_FIELD_RE.test(field) || !isPlainObject(value)) continue;
+          if (typeof value.lora !== "string") continue;
+          const key = comfyModelOverrideKey(
+            node.class_type,
+            `${field}.lora`,
+            value.lora,
+          );
+          if (overrides[key]) {
+            originalRequestedByEffectiveKey.set(
+              comfyModelOverrideKey(
+                node.class_type,
+                `${field}.lora`,
+                overrides[key],
+              ),
+              value.lora,
+            );
+            value.lora = overrides[key];
+          }
+        }
+        continue;
+      }
+      for (const [field, value] of Object.entries(node.inputs)) {
+        if (typeof value !== "string") continue;
+        const key = comfyModelOverrideKey(node.class_type, field, value);
+        if (overrides[key]) {
+          originalRequestedByEffectiveKey.set(
+            comfyModelOverrideKey(node.class_type, field, overrides[key]),
+            value,
+          );
+          node.inputs[field] = overrides[key];
+        }
       }
     }
   }
-  cloned.requirements = {
-    ...cloned.requirements,
-    modelRefs: cloned.requirements.modelRefs.map((ref) => {
-      const key = comfyModelOverrideKey(ref.classType, ref.field, ref.value);
-      return overrides[key] ? { ...ref, value: overrides[key] } : ref;
-    }),
-  };
-  return cloned;
+
+  if (hasUserParams && userParams) {
+    applyUserParamsToPrompt(cloned.prompt, cloned.binding.params, userParams, {
+      modelOverrides: overrides,
+    });
+  }
+
+  cloned.requirements = extractPromptRequirements(cloned.prompt);
+  return { effectivePkg: cloned, originalRequestedByEffectiveKey };
 }
 
 export function formatPreflightBlockMessage(preflight: ComfyPreflightResult): string {
@@ -370,13 +724,21 @@ export function compileRuntimePrompt(
     }
   }
 
-  // 1. Apply preflight pathRemaps across all string inputs
+  // 1. Apply preflight pathRemaps across all string inputs (including rgthree lora_N.lora)
   const remaps = input.preflight?.pathRemaps;
   if (remaps && Object.keys(remaps).length > 0) {
     for (const node of Object.values(compiled)) {
       for (const [field, value] of Object.entries(node.inputs)) {
         if (typeof value === "string" && remaps[value] !== undefined) {
           node.inputs[field] = remaps[value];
+        } else if (
+          node.class_type === RGTHREE_LORA_CLASS &&
+          RGTHREE_LORA_FIELD_RE.test(field) &&
+          isPlainObject(value) &&
+          typeof value.lora === "string" &&
+          remaps[value.lora] !== undefined
+        ) {
+          value.lora = remaps[value.lora];
         }
       }
     }
@@ -620,26 +982,10 @@ export function compileRuntimePrompt(
   const userParams = isPlainObject(payload._comfyParams)
     ? payload._comfyParams
     : {};
-  for (const param of params) {
-    const raw = userParams[param.id];
-    if (raw === undefined) continue;
-    const node = compiled[param.nodeId];
-    if (!node) continue;
-
-    if (param.type === "toggle") {
-      node.inputs[param.field] = Boolean(raw);
-    } else if (param.type === "slider" || param.type === "number") {
-      const num = Number(raw);
-      if (Number.isFinite(num)) {
-        let clamped = num;
-        if (param.min !== undefined) clamped = Math.max(param.min, clamped);
-        if (param.max !== undefined) clamped = Math.min(param.max, clamped);
-        node.inputs[param.field] = clamped;
-      }
-    } else {
-      node.inputs[param.field] = String(raw);
-    }
-  }
+  applyUserParamsToPrompt(compiled, params, userParams, {
+    modelOverrides: overrides,
+    pathRemaps: remaps,
+  });
 
   // 10. Optional output folder pollution guard (SaveImage -> PreviewImage)
   if (input.avoidOutputPollution !== false) {
@@ -1205,10 +1551,12 @@ export class ComfyUiGenerationBridge {
 
     this.assertNotCancelled(isCancelled);
 
-    const effectiveWorkflow =
-      request.modelOverrides && Object.keys(request.modelOverrides).length > 0
-        ? applyModelOverridesForPreflight(workflow, request.modelOverrides)
-        : workflow;
+    const effectiveWorkflow = buildEffectivePackageForPreflight(workflow, {
+      modelOverrides: request.modelOverrides,
+      userParams: isPlainObject(payload._comfyParams)
+        ? payload._comfyParams
+        : undefined,
+    }).effectivePkg;
 
     let preflight = request.preflight;
     if (!preflight && request.runPreflight && caps.preflight) {

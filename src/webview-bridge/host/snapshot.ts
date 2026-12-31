@@ -10,6 +10,7 @@ import {
   resolveEffectivePromptOptimizationTarget,
 } from "../../infrastructure/ai-sdk/llm-prompt-optimizer";
 import { getUpscaleModels } from "../../infrastructure/ai-sdk/upscale-models";
+import { getComfyCatalogRevision } from "../../infrastructure/comfyui/workflow-cache";
 import {
   getAutoAlignmentEnabled,
   getColorCorrectionEnabled,
@@ -275,6 +276,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
     tasks: serializedTasks,
     activeDocumentId: taskState.activeDocumentId,
     canvasRevision,
+    comfyCatalogRevision: getComfyCatalogRevision(),
     historyHealth: {
       issue: historyHealth.issue,
       cacheBytes: historyHealth.cacheBytes,

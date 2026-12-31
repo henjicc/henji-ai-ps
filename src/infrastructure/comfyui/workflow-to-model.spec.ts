@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { initModelUiControlValues } from "../../core/models/model-ui-controls";
+import {
+  initModelUiControlValues,
+  normalizeModelUiControlValues,
+} from "../../core/models/model-ui-controls";
 import { analyzeComfyApiPrompt } from "./graph-analyzer";
 import {
   COMFY_LAYER_CONTROL_PREFIX,
@@ -235,5 +238,79 @@ describe("compileWorkflowToModel", () => {
     expect(isCreateTabComfyWorkflow({ ...basePkg, category: "outpaint", supportedModes: undefined })).toBe(false);
     expect(isCreateTabComfyWorkflow({ ...basePkg, category: "layer_decomposition", supportedModes: undefined })).toBe(false);
     expect(isCreateTabComfyWorkflow({ ...basePkg, category: "outpaint", supportedModes: ["outpaint", "edit"] })).toBe(true);
+  });
+
+  it("compiles lora_stack with server-only options and preserves missing LoRA selections without silent replacement", () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": { class_type: "UNETLoader", inputs: { unet_name: "base.safetensors" } },
+        "2": {
+          class_type: "LoadLoraModel",
+          inputs: {
+            model: ["1", 0],
+            "loras.0.lora_name": "missing_stack.safetensors",
+            "loras.0.strength": 0.75,
+            "loras.0.enabled": true,
+          },
+        },
+        "3": {
+          class_type: "LoraLoaderModelOnly",
+          inputs: {
+            model: ["2", 0],
+            lora_name: "missing_single.safetensors",
+            strength_model: 0.5,
+          },
+        },
+        "4": { class_type: "SaveImage", inputs: { images: ["3", 0] } },
+      },
+      { id: "wf_lora_opts", name: "LoRA Options" },
+    );
+
+    const model = compileWorkflowToModel(pkg, {
+      LoraLoaderModelOnly: {
+        input: {
+          required: {
+            lora_name: [["server_a.safetensors", "server_b.safetensors"]],
+          },
+        },
+      },
+    });
+
+    const stackCtrl = model.uiControls?.find((c) => c.type === "lora_stack");
+    expect(stackCtrl).toMatchObject({
+      type: "lora_stack",
+      maxItems: 20,
+      min: -2,
+      max: 2,
+      step: 0.05,
+    });
+    // lora_stack options must only contain server LoRAs (never the raw JSON defaultValue).
+    expect((stackCtrl?.options as Array<{ value: string }>).map((o) => o.value)).toEqual([
+      "server_a.safetensors",
+      "server_b.safetensors",
+    ]);
+
+    const singleCtrl = model.uiControls?.find((c) => c.id === "node_3_lora_name");
+    expect(singleCtrl?.preserveUnknownValue).toBe(true);
+    expect(
+      (singleCtrl?.options as Array<{ value: string; missing?: boolean }>).find(
+        (o) => o.value === "missing_single.safetensors",
+      )?.missing,
+    ).toBe(true);
+
+    // Normalizing restored task values keeps JSON string for lora_stack and unknown filename for single LoRA.
+    const restoredStack = JSON.stringify([
+      { name: "restored_missing.safetensors", strength: 0.4, enabled: true },
+    ]);
+    const normalized = normalizeModelUiControlValues(
+      model,
+      {
+        [stackCtrl!.id]: restoredStack,
+        node_3_lora_name: "restored_single_missing.safetensors",
+      },
+      { isEditMode: false, hasImageInputs: false },
+    );
+    expect(normalized[stackCtrl!.id]).toBe(restoredStack);
+    expect(normalized["node_3_lora_name"]).toBe("restored_single_missing.safetensors");
   });
 });

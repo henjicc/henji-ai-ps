@@ -1146,7 +1146,7 @@ func renderOutpaintTool(a *AppState, tc *ToolsController, active bool, selector,
 			return
 		}
 		cb, _ := json.Marshal(controls)
-		ctrlKey := fmt.Sprintf("%s|%s|%s|%v", modelID, string(cb), lang, showPrice)
+		ctrlKey := fmt.Sprintf("%s|%s|%s|%v|%d", modelID, string(cb), lang, showPrice, snap.ComfyCatalogRevision)
 		if ctrlKey != tc.lastOutpaintCtrlKey {
 			tc.lastOutpaintCtrlKey = ctrlKey
 			target := modelID
@@ -2188,7 +2188,10 @@ func renderUpscaleTool(a *AppState, tc *ToolsController, snap *HostSnapshot, sel
 				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
 					ui.Text(pr.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
 					PsSelect(a, SelectOptions{
-						Value: fmt.Sprintf("%v", params[pr.ID]), Options: opts,
+						Value:             fmt.Sprintf("%v", params[pr.ID]),
+						Options:           opts,
+						Searchable:        len(opts) > 12,
+						SearchPlaceholder: a.T("placeholder_search"),
 						OnChange: func(v string) {
 							if pr.IsNumericDropdown {
 								if n, err := strconv.ParseFloat(v, 64); err == nil {

@@ -87,34 +87,48 @@ function resolveParamOptions(
   const seen = new Set<string>();
   const options: ModelUiControlOption[] = [];
 
-  const addOption = (value: string, label?: string) => {
+  const addOption = (value: string, label?: string, missing?: boolean) => {
     if (seen.has(value)) return;
     seen.add(value);
-    options.push({ value, label: label ?? value });
+    options.push({
+      value,
+      label: label ?? value,
+      ...(missing ? { missing: true } : {}),
+    });
   };
 
+  let hasServerCombo = false;
   if (param.dynamicEnum && objectInfo) {
     const spec = extractObjectInfoFieldSpec(
       objectInfo,
       param.dynamicEnum.classType,
       param.dynamicEnum.inputName,
     );
-    for (const item of spec?.options ?? []) {
-      addOption(item, item);
+    if (spec?.kind === "combo") {
+      hasServerCombo = true;
+      for (const item of spec.options ?? []) {
+        addOption(item, item);
+      }
     }
   }
 
   for (const staticOpt of param.options ?? []) {
-    addOption(staticOpt.value, staticOpt.label ?? staticOpt.value);
+    addOption(
+      staticOpt.value,
+      staticOpt.label ?? staticOpt.value,
+      hasServerCombo,
+    );
   }
 
-  // Always preserve the workflow's default value even when offline or missing on server.
+  // Always preserve the workflow's default value for single-value pickers/segments,
+  // marking it missing when ComfyUI returned a live list that does not contain it.
   if (
+    param.type !== "lora_stack" &&
     (param.type === "picker" || param.type === "segments" || param.dynamicEnum) &&
     typeof param.defaultValue === "string" &&
     param.defaultValue.length > 0
   ) {
-    addOption(param.defaultValue, param.defaultValue);
+    addOption(param.defaultValue, param.defaultValue, hasServerCombo);
   }
 
   return options.length > 0 ? options : undefined;
@@ -212,6 +226,10 @@ export function compileWorkflowToModel(
       ...(param.min !== undefined ? { min: param.min } : {}),
       ...(param.max !== undefined ? { max: param.max } : {}),
       ...(param.step !== undefined ? { step: param.step } : {}),
+      ...(param.maxItems !== undefined ? { maxItems: param.maxItems } : {}),
+      ...(param.type === "picker" && param.dynamicEnum
+        ? { preserveUnknownValue: true }
+        : {}),
       ...(options ? { options } : {}),
     };
   });

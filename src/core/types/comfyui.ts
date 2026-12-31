@@ -132,7 +132,16 @@ export type ComfyParamControlType =
   | "slider"
   | "toggle"
   | "textfield"
-  | "number";
+  | "number"
+  | "lora_stack";
+
+export type ComfyLoraStackFormat = "comfy_group" | "rgthree";
+
+export interface ComfyLoraStackItem {
+  name: string;
+  strength: number;
+  enabled: boolean;
+}
 
 export interface ComfyParamBinding {
   id: string;
@@ -141,10 +150,12 @@ export interface ComfyParamBinding {
   label: string;
   placement: "primary" | "advanced";
   type: ComfyParamControlType;
+  format?: ComfyLoraStackFormat;
   defaultValue: string | number | boolean;
   min?: number;
   max?: number;
   step?: number;
+  maxItems?: number;
   options?: Array<{ value: string; label?: string }>;
   dynamicEnum?: { classType: string; inputName: string };
 }

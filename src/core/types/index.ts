@@ -118,6 +118,7 @@ export interface ModelUiControlOption {
   labelKey?: string;
   tooltip?: string;
   tooltipKey?: string;
+  missing?: boolean;
 }
 
 /** Data-driven model-specific control rendered by both generation panels. */
@@ -128,7 +129,15 @@ export interface ModelUiControl {
   label?: string;
   tooltip?: string;
   tooltipKey?: string;
-  type: "picker" | "segments" | "slider" | "toggle" | "textfield" | "number" | "layer";
+  type:
+    | "picker"
+    | "segments"
+    | "slider"
+    | "toggle"
+    | "textfield"
+    | "number"
+    | "layer"
+    | "lora_stack";
   placement: "primary" | "advanced";
   defaultValue: ModelUiControlValue;
   options?:
@@ -140,6 +149,9 @@ export interface ModelUiControl {
   min?: number;
   max?: number;
   step?: number;
+  maxItems?: number;
+  /** Preserve a selected string value even if absent from current options (e.g. missing LoRA). */
+  preserveUnknownValue?: boolean;
   /** Layer binding metadata used when type === "layer". */
   layerRequired?: boolean;
   visibleWhen?: (

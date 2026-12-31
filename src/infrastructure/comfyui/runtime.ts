@@ -31,13 +31,18 @@ import {
   normalizeComfyBaseUrl,
   type ComfyConnectionConfig,
 } from "./client";
-import { ComfyUiGenerationBridge } from "./comfyui-bridge";
+import {
+  buildEffectivePackageForPreflight,
+  ComfyUiGenerationBridge,
+} from "./comfyui-bridge";
 import {
   analyzeComfyApiPrompt,
   assessPsCompatibility,
+  COMFY_LORA_STACK_CLASSES,
   extractObjectInfoFieldSpec,
   isComfyApiPrompt,
   isUiWorkflowJson,
+  RGTHREE_LORA_CLASS,
   type PsCompatibilityResult,
 } from "./graph-analyzer";
 import { parseDataUrl } from "./png-encoder";
@@ -47,6 +52,7 @@ import {
   type ComfyWorkflowRecord,
 } from "./workflow-repository";
 import {
+  bumpComfyCatalogRevision,
   comfyWorkflowCache,
   findComfyWorkflowRecordByModelId,
   getComfyObjectInfoCache,
@@ -200,6 +206,7 @@ export function resetComfyUiRuntimeForTests(): void {
   defaultBridge = null;
   comfyWorkflowCache.objectInfo = {};
   comfyWorkflowCache.records = [];
+  comfyWorkflowCache.catalogRevision = 0;
   cachedCapabilities = null;
   cachedTelemetry = null;
   telemetryInFlight = null;
@@ -265,10 +272,13 @@ function collectDynamicEnumClasses(records: readonly ComfyWorkflowRecord[]): str
 async function refreshObjectInfoForRecords(
   config: ComfyConnectionConfig,
   records: readonly ComfyWorkflowRecord[],
-): Promise<void> {
+): Promise<boolean> {
   const classes = collectDynamicEnumClasses(records);
-  if (classes.length === 0) return;
+  if (classes.length === 0) return false;
   try {
+    const prevSnapshot = JSON.stringify(
+      classes.map((cls) => [cls, comfyWorkflowCache.objectInfo[cls] ?? null]),
+    );
     const fetched = await getDefaultComfyUiClient().fetchObjectInfo(
       config,
       classes,
@@ -277,11 +287,20 @@ async function refreshObjectInfoForRecords(
       ...comfyWorkflowCache.objectInfo,
       ...fetched,
     };
+    const nextSnapshot = JSON.stringify(
+      classes.map((cls) => [cls, comfyWorkflowCache.objectInfo[cls] ?? null]),
+    );
+    const changed = nextSnapshot !== prevSnapshot;
+    if (changed) {
+      bumpComfyCatalogRevision();
+    }
+    return changed;
   } catch (error) {
     console.warn(
       "[ComfyUI] Failed to refresh /object_info for dynamic enums:",
       sanitizeLogValue(error),
     );
+    return false;
   }
 }
 
@@ -293,6 +312,7 @@ export function syncComfyModelsToManager(): Model[] {
   const cfg = getComfyUiConfig();
   if (!cfg.enabled) {
     ModelManager.clearDynamicModels("comfyui");
+    bumpComfyCatalogRevision();
     return [];
   }
 
@@ -301,6 +321,7 @@ export function syncComfyModelsToManager(): Model[] {
     .map((rec) => compileWorkflowToModel(rec.pkg, comfyWorkflowCache.objectInfo));
 
   ModelManager.setDynamicModels("comfyui", compiled);
+  bumpComfyCatalogRevision();
   return compiled;
 }
 
@@ -760,7 +781,11 @@ export async function fetchComfyUiTelemetry(
 export async function resolveComfyPreCaptureContext(
   pkg: HenjiWorkflowPackage,
   config: ComfyConnectionConfig,
-  options: { isCancelled?: CancelCheck; modelOverrides?: Record<string, string> } = {},
+  options: {
+    isCancelled?: CancelCheck;
+    modelOverrides?: Record<string, string>;
+    userParams?: Record<string, unknown>;
+  } = {},
 ): Promise<{
   preflight?: ComfyPreflightResult;
   telemetry: ComfySystemTelemetry | null;
@@ -806,11 +831,10 @@ export async function resolveComfyPreCaptureContext(
 
   if (caps.preflight) {
     try {
-      const overrides = options.modelOverrides;
-      const effectivePkg =
-        overrides && Object.keys(overrides).length > 0
-          ? applyOverridesToPackageForPreflight(pkg, overrides).effectivePkg
-          : pkg;
+      const effectivePkg = buildEffectivePackageForPreflight(pkg, {
+        modelOverrides: options.modelOverrides,
+        userParams: options.userParams,
+      }).effectivePkg;
       const preflight = await client.runPreflight(config, effectivePkg, {
         timeoutMs: 4_000,
         isCancelled: options.isCancelled,
@@ -928,8 +952,23 @@ export async function syncRemoteComfyWorkflowsIfChanged(
     }
 
     if (!hasChanges) {
+      const enumClasses = collectDynamicEnumClasses(comfyWorkflowCache.records);
+      const needsObjectInfo =
+        enumClasses.length > 0 &&
+        (Boolean(options.force) ||
+          enumClasses.some((cls) => !(cls in comfyWorkflowCache.objectInfo)));
+      let objectInfoChanged = false;
+      if (needsObjectInfo) {
+        objectInfoChanged = await refreshObjectInfoForRecords(
+          config,
+          comfyWorkflowCache.records,
+        );
+        if (objectInfoChanged) {
+          syncComfyModelsToManager();
+        }
+      }
       return {
-        changed: false,
+        changed: objectInfoChanged,
         records: [...comfyWorkflowCache.records],
         syncedCount: summaries.length,
       };
@@ -1154,43 +1193,6 @@ function rankAvailableModelOptions(
     .slice(0, limit);
 }
 
-function applyOverridesToPackageForPreflight(
-  pkg: HenjiWorkflowPackage,
-  overrides?: Record<string, string>,
-): {
-  effectivePkg: HenjiWorkflowPackage;
-  originalRequestedByEffectiveKey: Map<string, string>;
-} {
-  const originalRequestedByEffectiveKey = new Map<string, string>();
-  if (!overrides || Object.keys(overrides).length === 0) {
-    return { effectivePkg: pkg, originalRequestedByEffectiveKey };
-  }
-  const cloned = JSON.parse(JSON.stringify(pkg)) as HenjiWorkflowPackage;
-  for (const node of Object.values(cloned.prompt)) {
-    for (const [field, value] of Object.entries(node.inputs)) {
-      if (typeof value !== "string") continue;
-      const key = comfyModelOverrideKey(node.class_type, field, value);
-      if (overrides[key]) {
-        node.inputs[field] = overrides[key];
-      }
-    }
-  }
-  cloned.requirements = {
-    ...cloned.requirements,
-    modelRefs: cloned.requirements.modelRefs.map((ref) => {
-      const key = comfyModelOverrideKey(ref.classType, ref.field, ref.value);
-      const replaced = overrides[key];
-      if (!replaced) return ref;
-      originalRequestedByEffectiveKey.set(
-        comfyModelOverrideKey(ref.classType, ref.field, replaced),
-        ref.value,
-      );
-      return { ...ref, value: replaced };
-    }),
-  };
-  return { effectivePkg: cloned, originalRequestedByEffectiveKey };
-}
-
 function runClientSidePreflight(
   pkg: HenjiWorkflowPackage,
   objectInfo: Record<string, unknown>,
@@ -1207,11 +1209,24 @@ function runClientSidePreflight(
 
   for (const ref of pkg.requirements.modelRefs) {
     if (!(ref.classType in objectInfo)) continue;
-    const spec = extractObjectInfoFieldSpec(
+    let spec = extractObjectInfoFieldSpec(
       objectInfo,
       ref.classType,
       ref.field,
     );
+    if (
+      !spec &&
+      ((COMFY_LORA_STACK_CLASSES.has(ref.classType) &&
+        /^loras\.\d+\.lora_name$/.test(ref.field)) ||
+        (ref.classType === RGTHREE_LORA_CLASS &&
+          /^lora_\d+\.lora$/.test(ref.field)))
+    ) {
+      spec = extractObjectInfoFieldSpec(
+        objectInfo,
+        "LoraLoaderModelOnly",
+        "lora_name",
+      );
+    }
     const options = spec?.options;
     if (!options || options.length === 0) continue;
     if (options.includes(ref.value)) continue;
@@ -1251,6 +1266,7 @@ function runClientSidePreflight(
 export async function runComfyWorkflowPreflight(
   workflowId: string,
   overrideConfig?: ComfyConnectionConfig,
+  options?: { userParams?: Record<string, unknown> },
 ): Promise<ComfyPreflightResult> {
   const pkg = await resolveComfyWorkflowPackage(workflowId);
   if (!pkg) {
@@ -1259,7 +1275,10 @@ export async function runComfyWorkflowPreflight(
 
   const overrides = getComfyWorkflowModelOverrides(workflowId);
   const { effectivePkg, originalRequestedByEffectiveKey } =
-    applyOverridesToPackageForPreflight(pkg, overrides);
+    buildEffectivePackageForPreflight(pkg, {
+      modelOverrides: overrides,
+      userParams: options?.userParams,
+    });
 
   const config = overrideConfig ?? (await getComfyConnectionConfig());
   const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
@@ -1290,9 +1309,9 @@ export async function runComfyWorkflowPreflight(
           classesMissingOptions,
         );
         comfyWorkflowCache.objectInfo = {
-      ...comfyWorkflowCache.objectInfo,
-      ...fetched,
-    };
+          ...comfyWorkflowCache.objectInfo,
+          ...fetched,
+        };
         result = {
           ...result,
           missingModels: result.missingModels.map((m) => {
@@ -1322,9 +1341,19 @@ export async function runComfyWorkflowPreflight(
     }
   } else {
     // Vanilla ComfyUI fallback: inspect /object_info locally.
+    const infoClasses = new Set(effectivePkg.requirements.nodeClasses);
+    if (
+      effectivePkg.requirements.modelRefs.some(
+        (ref) =>
+          COMFY_LORA_STACK_CLASSES.has(ref.classType) ||
+          ref.classType === RGTHREE_LORA_CLASS,
+      )
+    ) {
+      infoClasses.add("LoraLoaderModelOnly");
+    }
     const fetchedInfo = await client.fetchObjectInfo(
       config,
-      effectivePkg.requirements.nodeClasses,
+      Array.from(infoClasses),
     );
     comfyWorkflowCache.objectInfo = {
       ...comfyWorkflowCache.objectInfo,

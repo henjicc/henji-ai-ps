@@ -5,6 +5,7 @@ import { pack as bria } from "@henjicc/ai-sdk/models/fal/bria-creative-upscale";
 import { pack as ideogram } from "@henjicc/ai-sdk/models/fal/ideogram-upscale";
 import { pack as briaExact } from "@henjicc/ai-sdk/models/fal/bria-upscale-exact";
 import { pack as kandinskySr2 } from "@henjicc/ai-sdk/models/fal/kandinsky-image-sr-2";
+import type { ModelUiControl, ModelUiControlValue } from "../../core/types";
 import {
   findComfyWorkflowRecordByModelId,
   getComfyObjectInfoCache,
@@ -76,14 +77,22 @@ export const UPSCALE_MODELS: UpscaleModelDescriptor[] = PHOTOSHOP_UPSCALE_PACKS.
   };
 });
 
-function compileComfyUpscaleRecord(
-  rec: ComfyWorkflowRecord,
-): UpscaleModelDescriptor {
-  const compiled = compileWorkflowToModel(rec.pkg, getComfyObjectInfoCache());
+function mapUiControlsToUpscaleParams(
+  uiControls: readonly ModelUiControl[] | undefined,
+): UpscaleParamDescriptor[] {
   const params: UpscaleParamDescriptor[] = [];
   let order = 0;
-  for (const ctrl of compiled.uiControls ?? []) {
-    if (ctrl.type === "layer") continue;
+  for (const ctrl of uiControls ?? []) {
+    if (ctrl.type === "layer" || ctrl.type === "lora_stack") continue;
+    const visible = ctrl.visibleWhen
+      ? {
+          condition: (values: SdkGenerationParams) =>
+            ctrl.visibleWhen!(
+              values as Record<string, ModelUiControlValue>,
+              { isEditMode: true, hasImageInputs: true },
+            ),
+        }
+      : undefined;
     order += 1;
     if (ctrl.type === "picker" || ctrl.type === "segments") {
       const rawOptions = Array.isArray(ctrl.options) ? ctrl.options : [];
@@ -99,6 +108,7 @@ function compileComfyUpscaleRecord(
         default: String(ctrl.defaultValue ?? opts[0].value),
         order,
         options: opts,
+        ...(visible ? { visible } : {}),
       });
     } else if (ctrl.type === "slider" || ctrl.type === "number") {
       const def = Number(ctrl.defaultValue);
@@ -111,6 +121,7 @@ function compileComfyUpscaleRecord(
         ...(ctrl.min !== undefined ? { min: ctrl.min } : {}),
         ...(ctrl.max !== undefined ? { max: ctrl.max } : {}),
         ...(ctrl.step !== undefined ? { step: ctrl.step } : {}),
+        ...(visible ? { visible } : {}),
       });
     } else if (ctrl.type === "toggle") {
       params.push({
@@ -119,6 +130,7 @@ function compileComfyUpscaleRecord(
         type: "switch",
         default: Boolean(ctrl.defaultValue),
         order,
+        ...(visible ? { visible } : {}),
       });
     } else if (ctrl.type === "textfield") {
       params.push({
@@ -127,14 +139,22 @@ function compileComfyUpscaleRecord(
         type: "text",
         default: String(ctrl.defaultValue ?? ""),
         order,
+        ...(visible ? { visible } : {}),
       });
     }
   }
+  return params;
+}
+
+function compileComfyUpscaleRecord(
+  rec: ComfyWorkflowRecord,
+): UpscaleModelDescriptor {
+  const compiled = compileWorkflowToModel(rec.pkg, getComfyObjectInfoCache());
   return {
     id: toComfyModelId(rec.pkg.id),
     name: rec.pkg.name,
     providerId: "comfyui",
-    params,
+    params: mapUiControlsToUpscaleParams(compiled.uiControls),
   };
 }
 
@@ -145,7 +165,7 @@ function compileExtensionUpscaleModel(
     id: entry.id,
     name: entry.name,
     providerId: entry.providerId,
-    params: [],
+    params: mapUiControlsToUpscaleParams(entry.model.uiControls),
   };
 }
 

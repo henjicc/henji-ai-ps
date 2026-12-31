@@ -125,7 +125,21 @@ async function resolveModelUiStateRpc(
         value: opt.value,
         label: opt.labelKey ? t(opt.labelKey) : opt.label || opt.value,
         tooltip: opt.tooltipKey ? t(opt.tooltipKey) : opt.tooltip,
+        ...(opt.missing ? { missing: true } : {}),
       }));
+      if (
+        control.preserveUnknownValue &&
+        typeof value === "string" &&
+        value.length > 0 &&
+        !options.some((opt) => opt.value === value)
+      ) {
+        options.push({
+          value,
+          label: value,
+          tooltip: undefined,
+          missing: true,
+        });
+      }
       const disabled = isModelUiControlDisabled(
         control,
         normalizedModelParams,
@@ -142,6 +156,7 @@ async function resolveModelUiStateRpc(
         min: control.min,
         max: control.max,
         step: control.step,
+        ...(control.maxItems !== undefined ? { maxItems: control.maxItems } : {}),
         disabled,
         disabledHint:
           disabled && control.disabledHintKey
