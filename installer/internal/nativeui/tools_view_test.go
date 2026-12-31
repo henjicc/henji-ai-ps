@@ -958,3 +958,155 @@ func TestGenericToolVisibleWhenSwitchAndPreserveValues(t *testing.T) {
 		t.Fatalf("hidden param prefix lost in draft signal: got %q, want PRE_", got)
 	}
 }
+
+func TestToolsModelDropdownTriggersComfyAutoSyncAndStaysOpenOnUpdate(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	autoSyncCount := 0
+	outpaintGetStateCount := 0
+	a.rpcOverride = func(method string, args any, out any) error {
+		switch method {
+		case "comfy.autoSync":
+			autoSyncCount++
+		case "outpaint.getState":
+			outpaintGetStateCount++
+			if dst, ok := out.(*OutpaintStateResult); ok {
+				*dst = OutpaintStateResult{
+					DefaultModelID: "comfyui:op_1",
+					Models: []OutpaintModelSummary{
+						{ID: "comfyui:op_1", Name: "Outpaint Flow 1", Provider: "ComfyUI", ProviderID: "comfyui"},
+					},
+				}
+			}
+		}
+		return nil
+	}
+
+	makeSnap := func(catRev int, eraseModels []SerializedEraseModel) *HostSnapshot {
+		snap := &HostSnapshot{
+			ComfyCatalogRevision: catRev,
+			Tools: []SerializedToolDef{
+				{ID: "image-erase", Name: "擦除"},
+				{ID: "outpaint", Name: "扩图"},
+			},
+			EraseModels: eraseModels,
+			Settings: HostSettingsSnapshot{
+				Language:     "zh",
+				EraseModelID: "comfyui:erase_1",
+			},
+		}
+		snap.Settings.ComfyConfig.Enabled = true
+		snap.Settings.ComfyConfig.BaseURL = "http://127.0.0.1:8188"
+		return snap
+	}
+
+	erase1 := SerializedEraseModel{ID: "comfyui:erase_1", Name: "Erase Flow 1", Provider: "ComfyUI", ProviderID: "comfyui"}
+	erase2 := SerializedEraseModel{ID: "comfyui:erase_2", Name: "Erase Flow 2", Provider: "ComfyUI", ProviderID: "comfyui"}
+	a.Snapshot.Set(makeSnap(1, []SerializedEraseModel{erase1}))
+	tc := NewToolsController()
+	tc.SelectedToolID.Set("image-erase")
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.SetReduceMotion(true)
+	tt.Frame()
+
+	// Open Erase model dropdown -> triggers comfy.autoSync and stays open on live update.
+	if err := tt.Click("Erase Flow 1"); err != nil {
+		t.Fatalf("open erase model dropdown: %v", err)
+	}
+	tt.Frame()
+	if autoSyncCount != 1 {
+		t.Fatalf("erase dropdown autoSyncCount=%d, want 1", autoSyncCount)
+	}
+	a.Snapshot.Set(makeSnap(2, []SerializedEraseModel{erase1, erase2}))
+	tt.Frame()
+	if !tt.HasText("Erase Flow 2") {
+		t.Fatalf("expected Erase Flow 2 to appear live in open dropdown; texts=%v", tt.Texts())
+	}
+
+	// Switch to Outpaint: ComfyCatalogRevision bump must refresh outpaint.getState even if VisibleModels unchanged.
+	tc.SelectedToolID.Set("outpaint")
+	tt.Frame()
+	if outpaintGetStateCount != 1 {
+		t.Fatalf("initial outpaintGetStateCount=%d, want 1", outpaintGetStateCount)
+	}
+	a.Snapshot.Set(makeSnap(3, []SerializedEraseModel{erase1, erase2}))
+	tt.Frame()
+	if outpaintGetStateCount != 2 {
+		t.Fatalf("ComfyCatalogRevision bump did not refresh outpaint.getState: count=%d, want 2", outpaintGetStateCount)
+	}
+	if err := tt.Click("Outpaint Flow 1"); err != nil {
+		t.Fatalf("open outpaint model dropdown: %v", err)
+	}
+	tt.Frame()
+	if autoSyncCount != 2 {
+		t.Fatalf("outpaint dropdown autoSyncCount=%d, want 2", autoSyncCount)
+	}
+}
+
+func TestLayerDecompToolUsesGetInitAndNeverShowsRawIDAcrossProviderToggle(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	nextInitID := "enabled-m2"
+	a.rpcOverride = func(method string, _ any, out any) error {
+		if method == "layerDecomp.getInit" {
+			raw, _ := json.Marshal(map[string]any{"modelId": nextInitID})
+			_ = json.Unmarshal(raw, out)
+		}
+		return nil
+	}
+
+	makeSnap := func(models ...SerializedLayerModel) *HostSnapshot {
+		return &HostSnapshot{
+			Tools:       []SerializedToolDef{{ID: "layer-decomposition", Name: "图层分离"}},
+			LayerModels: models,
+			Settings:    HostSettingsSnapshot{Language: "zh"},
+		}
+	}
+
+	m1 := SerializedLayerModel{ID: "disabled-m1", Name: "Disabled Model 1", Provider: "P1", ProviderID: "p1"}
+	m2 := SerializedLayerModel{ID: "enabled-m2", Name: "Enabled Model 2", Provider: "P2", ProviderID: "p2"}
+
+	// Start with a stale model ID that is not in the enabled layerModels list.
+	a.Snapshot.Set(makeSnap(m2))
+	tc := NewToolsController()
+	tc.SelectedToolID.Set("layer-decomposition")
+	tc.LayerModelID.Set(m1.ID)
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.Frame()
+
+	if got := tc.LayerModelID.Peek(); got != m2.ID {
+		t.Fatalf("LayerModelID=%q, want %q", got, m2.ID)
+	}
+	if tt.HasText(m1.ID) {
+		t.Fatalf("must not render raw internal model ID %q; texts=%v", m1.ID, tt.Texts())
+	}
+	if !tt.HasText(m2.Name) {
+		t.Fatalf("expected %q to render; texts=%v", m2.Name, tt.Texts())
+	}
+
+	// Disable all providers: selection clears and does not render raw IDs.
+	nextInitID = ""
+	a.Snapshot.Set(makeSnap())
+	tt.Frame()
+	if got := tc.LayerModelID.Peek(); got != "" {
+		t.Fatalf("empty layerModels must clear LayerModelID, got %q", got)
+	}
+	if tt.HasText(m2.ID) {
+		t.Fatalf("must not render stale raw ID %q when empty; texts=%v", m2.ID, tt.Texts())
+	}
+
+	// Re-enable original provider: getInit restores m1 and renders its label.
+	nextInitID = m1.ID
+	a.Snapshot.Set(makeSnap(m1, m2))
+	tt.Frame()
+	if got := tc.LayerModelID.Peek(); got != m1.ID {
+		t.Fatalf("re-enabled provider LayerModelID=%q, want %q", got, m1.ID)
+	}
+	if !tt.HasText(m1.Name) {
+		t.Fatalf("expected restored label %q; texts=%v", m1.Name, tt.Texts())
+	}
+}

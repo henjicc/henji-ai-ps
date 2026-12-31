@@ -191,6 +191,7 @@ type Follower struct {
 	onCollapsedChange      func(bool)
 	onBeforeActivate       func()
 	onThirdPartyForeground func(uint32)
+	onForegroundReturn     func()
 	pendingState           *WindowState
 	activateWaiter         []chan bool
 	collapseWaiter         []chan bool
@@ -258,6 +259,14 @@ func (f *Follower) SetActivationHooks(onBeforeActivate func(), onThirdPartyForeg
 	f.mu.Lock()
 	f.onBeforeActivate = onBeforeActivate
 	f.onThirdPartyForeground = onThirdPartyForeground
+	f.mu.Unlock()
+}
+
+// SetOnForegroundReturn registers a callback fired asynchronously when foreground
+// returns to Photoshop or the companion after another application was active or hidden.
+func (f *Follower) SetOnForegroundReturn(fn func()) {
+	f.mu.Lock()
+	f.onForegroundReturn = fn
 	f.mu.Unlock()
 }
 
@@ -1238,7 +1247,16 @@ func (f *Follower) notifyThirdPartyForeground(fg windows.HWND, fgPid uint32) {
 		return
 	}
 	if fgPid == psPid || fgPid == windows.GetCurrentProcessId() {
+		wasThirdParty := f.thirdPartyNotified
 		f.thirdPartyNotified = false
+		if wasThirdParty {
+			f.mu.Lock()
+			cb := f.onForegroundReturn
+			f.mu.Unlock()
+			if cb != nil {
+				go cb()
+			}
+		}
 		return
 	}
 	if f.thirdPartyNotified {
@@ -1476,6 +1494,7 @@ func (f *Follower) show(visible bool) {
 	if visible == currentlyVisible && visible == !f.hidden {
 		return
 	}
+	wasHidden := f.hidden
 	f.hidden = !visible
 	if visible == currentlyVisible {
 		return
@@ -1485,6 +1504,14 @@ func (f *Follower) show(visible bool) {
 		cmd = swHide
 	}
 	procShowWindowAsync.Call(uintptr(f.self), cmd)
+	if visible && wasHidden {
+		f.mu.Lock()
+		cb := f.onForegroundReturn
+		f.mu.Unlock()
+		if cb != nil {
+			go cb()
+		}
+	}
 }
 
 func isTopmost(h windows.HWND) bool {

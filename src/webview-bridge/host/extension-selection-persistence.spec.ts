@@ -67,16 +67,20 @@ vi.mock("../../photoshop/host", () => ({
   formats: {},
 }));
 
+import { LAYER_DECOMPOSITION_MODELS } from "../../features/tools/layer-decomposition/models";
 import {
   clearLoadedExtensions,
   hydrateExtensions,
   type ExtensionDesktopBridge,
 } from "../../infrastructure/extensions/runtime";
+import { resetCredentialStoreCacheForTests } from "../../infrastructure/storage/credential-store";
 import {
   getDefaultModel,
   getEraseModelId,
+  getProviders,
   getToolParams,
   saveToolParams,
+  saveUnifiedProviderApiKey,
   setDefaultModel,
   setEraseModelId,
   setProviderEnabled,
@@ -172,6 +176,9 @@ describe("extension model selection persistence across startup and reload", () =
     clearLoadedExtensions();
     useOutpaintStore.getState().reset();
     hoisted.localStore.clear();
+    hoisted.apiKeys.clear();
+    hoisted.apiKeys.set("fal", "test-fal-key");
+    resetCredentialStoreCacheForTests();
   });
 
   it("preserves saved extension model choices when read before extensions load and restores them once loaded or re-enabled", async () => {
@@ -322,5 +329,62 @@ describe("extension model selection persistence across startup and reload", () =
     } finally {
       detach();
     }
+  });
+
+  it("aligns layerDecomp.getInit with filtered/sorted snapshot layerModels without mutating saved preference", async () => {
+    const modelsByProvider = new Map<string, (typeof LAYER_DECOMPOSITION_MODELS)[number]>();
+    for (const model of LAYER_DECOMPOSITION_MODELS) {
+      const pid = model.providerId.toLowerCase();
+      if (!modelsByProvider.has(pid)) {
+        modelsByProvider.set(pid, model);
+      }
+    }
+    const enabledModel = modelsByProvider.get("fal");
+    const disabledModel = [...modelsByProvider.values()].find(
+      (m) => m.providerId.toLowerCase() !== "fal",
+    );
+    expect(enabledModel).toBeDefined();
+    expect(disabledModel).toBeDefined();
+
+    const enabledProvider = enabledModel!.providerId.toLowerCase();
+    const disabledProvider = disabledModel!.providerId.toLowerCase();
+
+    for (const p of getProviders()) {
+      setProviderEnabled(p.id, false);
+    }
+    hoisted.apiKeys.clear();
+    hoisted.apiKeys.set(enabledProvider, "test-enabled-key");
+    // Keep disabledProvider toggled on without an API key (matches defaultEnabled=true without key).
+    setProviderEnabled(enabledProvider, true);
+    setProviderEnabled(disabledProvider, true);
+
+    saveToolParams("layer-decomposition", { modelId: disabledModel!.id });
+
+    const snap = await buildHostSnapshot();
+    expect(snap.layerModels.length).toBeGreaterThan(0);
+    expect(snap.layerModels.some((m) => m.id === disabledModel!.id)).toBe(false);
+
+    const initWithFallback = (await handleRpc("layerDecomp.getInit", {})) as {
+      modelId: string;
+    };
+    expect(initWithFallback.modelId).toBe(snap.layerModels[0].id);
+    expect(getToolParams("layer-decomposition").modelId).toBe(disabledModel!.id);
+
+    // Disable all providers -> returns empty string and preserves saved preference.
+    setProviderEnabled(enabledProvider, false);
+    const snapEmpty = await buildHostSnapshot();
+    expect(snapEmpty.layerModels).toEqual([]);
+    const initEmpty = (await handleRpc("layerDecomp.getInit", {})) as {
+      modelId: string;
+    };
+    expect(initEmpty.modelId).toBe("");
+    expect(getToolParams("layer-decomposition").modelId).toBe(disabledModel!.id);
+
+    // Supply key for the saved model's provider -> restores saved model.
+    await saveUnifiedProviderApiKey(disabledProvider, "test-restored-key");
+    const initRestored = (await handleRpc("layerDecomp.getInit", {})) as {
+      modelId: string;
+    };
+    expect(initRestored.modelId).toBe(disabledModel!.id);
   });
 });

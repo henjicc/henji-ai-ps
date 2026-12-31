@@ -17,6 +17,7 @@ import type {
 import { emitToast } from "../connection";
 import { hostSession } from "../session";
 import {
+  getAvailableLayerDecompositionModels,
   notifyCanvasStateChanged,
   scheduleSnapshotBroadcast,
 } from "../snapshot";
@@ -38,7 +39,7 @@ function setLastLayerResult(
 
 export const layerDecompositionRpcHandlers: RpcHandlers = {
   "layerDecomp.getInit": async () => {
-    const models = getLayerDecompositionModels();
+    const models = await getAvailableLayerDecompositionModels();
     const saved = getToolParams("layer-decomposition").modelId;
     const modelId =
       typeof saved === "string" && models.some((m) => m.id === saved)

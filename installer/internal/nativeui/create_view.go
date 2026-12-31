@@ -366,10 +366,14 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 				break
 			}
 		}
-		if !foundCur && snap.Settings.DefaultModelID != "" && curModelID != snap.Settings.DefaultModelID {
-			cc.ModelID.Set(snap.Settings.DefaultModelID)
-		} else if !foundCur && len(models) > 0 && curModelID == "" {
-			cc.ModelID.Set(models[0].ID)
+		if !foundCur {
+			nextID := snap.Settings.DefaultModelID
+			if nextID == "" && len(models) > 0 {
+				nextID = models[0].ID
+			}
+			if curModelID != nextID {
+				cc.ModelID.Set(nextID)
+			}
 		}
 		if cc.MaskMode.Peek() == "" && snap.Settings.MaskMode != "" {
 			cc.MaskMode.Set(snap.Settings.MaskMode)
@@ -937,42 +941,63 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 		)
 		AttachSmoothScroll(bodyScroll, "create-body", reduce)
 		bodyScroll.Children(func() {
-			// A + B. Model selector & Reference Images Grid (reactive)
+			// A. Model selector (stably mounted so live ComfyUI auto-sync updates never close the dropdown)
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(func() string { return a.T("label_model") }).Style(
+					s.FontSize(12),
+					s.TextColor(func() s.Color { return a.Palette().TextMuted }),
+				)
+				PsSelect(a, SelectOptions{
+					Key: "create-model-select",
+					ValueFn: func() string {
+						cur := cc.ModelID.Get()
+						if cur == "" {
+							if snap := a.Snapshot.Get(); snap != nil {
+								return snap.Settings.DefaultModelID
+							}
+						}
+						return cur
+					},
+					OptionsFn: func() []SelectOption {
+						snap := a.Snapshot.Get()
+						if snap == nil {
+							return nil
+						}
+						modelOpts := make([]SelectOption, 0, len(snap.VisibleModels))
+						for _, m := range snap.VisibleModels {
+							modelOpts = append(modelOpts, SelectOption{
+								Value:      m.ID,
+								Label:      m.Name,
+								Group:      m.Provider,
+								ProviderID: m.ProviderID,
+							})
+						}
+						return modelOpts
+					},
+					Searchable:          true,
+					SearchPlaceholderFn: func() string { return a.T("placeholder_search_model") },
+					ShowGroupPills:      true,
+					OnOpen:              func() { a.TriggerComfyAutoSyncOnDropdownOpen() },
+					OnChange: func(next string) {
+						cancelOptimize()
+						cc.HasRevert.Set(false)
+						cc.ModelID.Set(next)
+					},
+				})
+				ui.Dynamic(func() {
+					snap := a.Snapshot.Get()
+					if snap != nil && len(snap.VisibleModels) == 0 {
+						ui.Text(a.T("info_no_available_models")).Style(s.FontSize(11), s.TextColor(a.Palette().TextSubtle))
+					}
+				})
+			})
+
+			// B. Reference Images Grid (reactive)
 			ui.Dynamic(func() {
 				d := computeCreateDerived(a, cc, active, true)
 				if d.snap == nil {
 					return
 				}
-				p := a.Palette()
-
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(a.T("label_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					modelOpts := make([]SelectOption, 0, len(d.models))
-					for _, m := range d.models {
-						modelOpts = append(modelOpts, SelectOption{
-							Value:      m.ID,
-							Label:      m.Name,
-							Group:      m.Provider,
-							ProviderID: m.ProviderID,
-						})
-					}
-					PsSelect(a, SelectOptions{
-						Key:               "create-model-select",
-						Value:             d.curModelID,
-						Options:           modelOpts,
-						Searchable:        true,
-						SearchPlaceholder: a.T("placeholder_search_model"),
-						ShowGroupPills:    true,
-						OnChange: func(next string) {
-							cancelOptimize()
-							cc.HasRevert.Set(false)
-							cc.ModelID.Set(next)
-						},
-					})
-					if len(d.models) == 0 {
-						ui.Text(a.T("info_no_available_models")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
-					}
-				})
 
 				if d.selectedModel != nil && (d.modelEditEnabled || d.refAllowed) {
 					renderReferenceImagesGrid(a, cc, refGridParams{

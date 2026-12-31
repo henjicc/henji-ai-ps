@@ -157,6 +157,7 @@ func MountShell(a *AppState, views ShellViews) {
 			a.Follower.SetCustomCollapsed(false)
 		}
 		a.Collapsed.Set(false)
+		a.TriggerComfyAutoSync(nil)
 	}
 	a.SetCollapseHandler(toggleCollapse)
 

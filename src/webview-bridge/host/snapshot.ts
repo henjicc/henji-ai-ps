@@ -2,7 +2,10 @@
 
 import { version as PLUGIN_VERSION } from "../../../package.json";
 import { ModelManager } from "../../core/models/model-manager";
-import { getLayerDecompositionModels } from "../../features/tools/layer-decomposition/models";
+import {
+  getLayerDecompositionModels,
+  type LayerDecompositionModelDescriptor,
+} from "../../features/tools/layer-decomposition/models";
 import { t } from "../../i18n";
 import {
   findRecommendedPromptOptCandidate,
@@ -80,6 +83,68 @@ export function notifyCanvasStateChanged(): void {
   }, 220);
 }
 
+export interface AvailableLayerModelsContext {
+  enabledProviderIds: ReadonlySet<string>;
+  providerOrderById: ReadonlyMap<string, number>;
+  modelOrderById: ReadonlyMap<string, number>;
+}
+
+function sortAndFilterLayerModels(
+  ctx: AvailableLayerModelsContext,
+): LayerDecompositionModelDescriptor[] {
+  return [...getLayerDecompositionModels()]
+    .filter((m) => ctx.enabledProviderIds.has(m.providerId.toLowerCase()))
+    .sort((a, b) => {
+      const pa = ctx.providerOrderById.get(a.providerId.toLowerCase()) ?? 999;
+      const pb = ctx.providerOrderById.get(b.providerId.toLowerCase()) ?? 999;
+      if (pa !== pb) return pa - pb;
+      return (
+        (ctx.modelOrderById.get(a.id) ?? 9999) -
+        (ctx.modelOrderById.get(b.id) ?? 9999)
+      );
+    });
+}
+
+export async function getAvailableLayerDecompositionModels(
+  context?: AvailableLayerModelsContext,
+): Promise<LayerDecompositionModelDescriptor[]> {
+  if (context) {
+    return sortAndFilterLayerModels(context);
+  }
+  const rawProviders = getProviders();
+  const providerHasKeyEntries = await Promise.all(
+    rawProviders.map(async (p) => {
+      const key = await getUnifiedProviderApiKey(p.id);
+      return [p.id, Boolean(key.trim())] as const;
+    }),
+  );
+  const enabledProviderIds = new Set<string>();
+  const providerOrderById = new Map<string, number>();
+  for (let i = 0; i < rawProviders.length; i += 1) {
+    const p = rawProviders[i];
+    const pid = p.id.toLowerCase();
+    providerOrderById.set(pid, i);
+    if (providerHasKeyEntries[i][1] && isProviderEnabled(p.id)) {
+      enabledProviderIds.add(pid);
+    }
+  }
+  if (getComfyUiConfig().enabled) {
+    enabledProviderIds.add("comfyui");
+  }
+  for (const extProv of getEnabledExtensionProviders()) {
+    enabledProviderIds.add(extProv.id.toLowerCase());
+  }
+  const allModels = ModelManager.getModelsForEnabledProviders().filter((m) =>
+    enabledProviderIds.has((m.providerId || m.provider).toLowerCase()),
+  );
+  const modelOrderById = new Map(allModels.map((m, idx) => [m.id, idx]));
+  return sortAndFilterLayerModels({
+    enabledProviderIds,
+    providerOrderById,
+    modelOrderById,
+  });
+}
+
 export async function buildHostSnapshot(): Promise<HostSnapshot> {
   const language = useAppStore.getState().language;
   const taskState = useTaskStore.getState();
@@ -113,13 +178,13 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
 
   const comfyCfg = getComfyUiConfig();
   const enabledProviderIds = new Set(
-    providers.filter((p) => p.enabled).map((p) => p.id),
+    providers.filter((p) => p.enabled).map((p) => p.id.toLowerCase()),
   );
   if (comfyCfg.enabled) {
     enabledProviderIds.add("comfyui");
   }
   for (const extProv of getEnabledExtensionProviders()) {
-    enabledProviderIds.add(extProv.id);
+    enabledProviderIds.add(extProv.id.toLowerCase());
     providerLabelById.set(extProv.id, extProv.name);
   }
 
@@ -219,6 +284,22 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
   const hasAnyConfiguredEngine =
     providers.some((p) => p.hasKey) || Boolean(comfyCfg.enabled);
 
+  const layerModels = (
+    await getAvailableLayerDecompositionModels({
+      enabledProviderIds,
+      providerOrderById: new Map(
+        providers.map((p, idx) => [p.id.toLowerCase(), idx]),
+      ),
+      modelOrderById: new Map(allModels.map((m, idx) => [m.id, idx])),
+    })
+  ).map((m) => ({
+    id: m.id,
+    name: m.modelName,
+    provider: providerLabelById.get(m.providerId) || m.providerName,
+    providerId: m.providerId,
+    sizes: [...m.sizes],
+  }));
+
   return {
     isDev: isDevBuild,
     pluginVersion: PLUGIN_VERSION,
@@ -305,28 +386,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
     tools,
     upscaleModels,
     eraseModels,
-    layerModels: (() => {
-      const modelOrderById = new Map(allModels.map((m, idx) => [m.id, idx]));
-      const providerOrderById = new Map(providers.map((p, idx) => [p.id, idx]));
-      return [...getLayerDecompositionModels()]
-        .filter((m) => enabledProviderIds.has(m.providerId.toLowerCase()))
-        .sort((a, b) => {
-          const pa = providerOrderById.get(a.providerId) ?? 999;
-          const pb = providerOrderById.get(b.providerId) ?? 999;
-          if (pa !== pb) return pa - pb;
-          return (
-            (modelOrderById.get(a.id) ?? 9999) -
-            (modelOrderById.get(b.id) ?? 9999)
-          );
-        })
-        .map((m) => ({
-          id: m.id,
-          name: m.modelName,
-          provider: providerLabelById.get(m.providerId) || m.providerName,
-          providerId: m.providerId,
-          sizes: [...m.sizes],
-        }));
-    })(),
+    layerModels,
   };
 }
 

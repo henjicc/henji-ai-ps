@@ -896,8 +896,26 @@ export async function syncRemoteComfyWorkflowsIfChanged(
     }
   }
 
+  const targetBaseUrl =
+    normalizeComfyBaseUrlSafe(
+      overrideConfig?.baseUrl ?? getComfyUiConfig().baseUrl,
+    ) ?? "";
+  if (
+    autoSyncInFlight &&
+    !options.force &&
+    autoSyncInFlight.baseUrl === targetBaseUrl
+  ) {
+    return autoSyncInFlight.promise;
+  }
+
   const now = Date.now();
-  const cooldown = options.minIntervalMs ?? DEFAULT_AUTO_SYNC_COOLDOWN_MS;
+  const rawMinInterval = options.minIntervalMs;
+  const cooldown =
+    typeof rawMinInterval === "number" &&
+    Number.isFinite(rawMinInterval) &&
+    rawMinInterval >= 0
+      ? rawMinInterval
+      : DEFAULT_AUTO_SYNC_COOLDOWN_MS;
   if (!options.force && now - lastAutoSyncAttemptAt < cooldown) {
     return {
       changed: false,
@@ -906,14 +924,7 @@ export async function syncRemoteComfyWorkflowsIfChanged(
     };
   }
 
-  const targetBaseUrl =
-    normalizeComfyBaseUrlSafe(
-      overrideConfig?.baseUrl ?? getComfyUiConfig().baseUrl,
-    ) ?? "";
   if (autoSyncInFlight) {
-    if (!options.force && autoSyncInFlight.baseUrl === targetBaseUrl) {
-      return autoSyncInFlight.promise;
-    }
     try {
       await autoSyncInFlight.promise;
     } catch {

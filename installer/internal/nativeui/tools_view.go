@@ -368,14 +368,28 @@ func upscaleModelsKey(models []SerializedUpscaleModel) string {
 	return b.String()
 }
 
+func layerModelsKey(models []SerializedLayerModel) string {
+	if len(models) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, m := range models {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(m.ID)
+	}
+	return b.String()
+}
+
 func outpaintStateKey(snap *HostSnapshot) string {
 	docID := -1
 	if snap.ActiveDocumentID != nil {
 		docID = *snap.ActiveDocumentID
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d:%d:%v:%v:%s:%v|",
-		docID, snap.CanvasRevision,
+	fmt.Fprintf(&b, "%d:%d:%d:%v:%v:%s:%v|",
+		docID, snap.CanvasRevision, snap.ComfyCatalogRevision,
 		snap.OutpaintState.IsCropSessionActive, snap.OutpaintState.CropCommitted,
 		snap.Settings.Language, snap.Settings.ComfyConfig.Enabled,
 	)
@@ -587,10 +601,8 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 		}
 		resolved := resolvedTool.ID
 		switch resolved {
-		case "outpaint":
+		case "outpaint", "image-erase", "image-upscale", "layer-decomposition":
 			return resolved + "|" + snap.Settings.Language + "|" + string(a.Theme.Get())
-		case "image-erase", "image-upscale", "layer-decomposition":
-			return resolved
 		default:
 			// Generic tools use fine-grained reactive blocks so typing in text/number
 			// fields and 1s snapshot ticks never rebuild the input tree or break IME.
@@ -656,46 +668,35 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 			})
 		}
 
-		// Outpaint uses fine-grained internal reactive blocks so task progress ticks
-		// and live side-input edits never rebuild the 100+ node subtree or drop focus.
-		if toolID == "outpaint" {
+		// Built-in AI tools use fine-grained reactive blocks so live ComfyUI auto-sync
+		// and task ticks never close open model dropdowns or rebuild the tool shell.
+		switch toolID {
+		case "outpaint":
 			renderOutpaintTool(a, tc, active, renderReactiveToolSelector, miniDock)
 			return
-		}
-
-		if toolID != "image-erase" && toolID != "image-upscale" && toolID != "layer-decomposition" {
-			snap := a.Snapshot.Peek()
-			var currentTool *SerializedToolDef
-			if snap != nil {
-				for i := range snap.Tools {
-					if snap.Tools[i].ID == toolID {
-						cp := snap.Tools[i]
-						currentTool = &cp
-						break
-					}
-				}
-			}
-			renderGenericTool(a, tc, active, currentTool, renderReactiveToolSelector, miniDock)
+		case "image-erase":
+			renderImageEraseTool(a, tc, renderReactiveToolSelector, miniDock)
+			return
+		case "image-upscale":
+			renderUpscaleTool(a, tc, renderReactiveToolSelector, miniDock)
+			return
+		case "layer-decomposition":
+			renderLayerDecompTool(a, tc, renderReactiveToolSelector, miniDock)
 			return
 		}
 
-		ui.Dynamic(func() {
-			snap := a.Snapshot.Get()
-			if snap == nil {
-				return
+		snap := a.Snapshot.Peek()
+		var currentTool *SerializedToolDef
+		if snap != nil {
+			for i := range snap.Tools {
+				if snap.Tools[i].ID == toolID {
+					cp := snap.Tools[i]
+					currentTool = &cp
+					break
+				}
 			}
-			tools := snap.Tools
-			renderToolSelector := func() { renderToolSelectorFromSnap(tools) }
-
-			switch toolID {
-			case "image-erase":
-				renderImageEraseTool(a, tc, snap, renderToolSelector, miniDock)
-			case "image-upscale":
-				renderUpscaleTool(a, tc, snap, renderToolSelector, miniDock)
-			case "layer-decomposition":
-				renderLayerDecompTool(a, tc, snap, renderToolSelector, miniDock)
-			}
-		})
+		}
+		renderGenericTool(a, tc, active, currentTool, renderReactiveToolSelector, miniDock)
 	})
 
 	// Shared right-click cancel confirm modal for running tool tasks
@@ -773,79 +774,84 @@ func runningTaskIDsByTab(snap *HostSnapshot, tab string) []string {
 	return out
 }
 
-func renderImageEraseTool(a *AppState, tc *ToolsController, snap *HostSnapshot, selector, miniDock func()) {
-	p := a.Palette()
-	models := snap.EraseModels
-	curID := tc.EraseModelID.Get()
-	var model *SerializedEraseModel
-	for i := range models {
-		if models[i].ID == curID {
-			cp := models[i]
-			model = &cp
-			break
+func renderImageEraseTool(a *AppState, tc *ToolsController, selector, miniDock func()) {
+	ui.Effect(func() {
+		snap := a.Snapshot.Get()
+		if snap == nil {
+			return
 		}
-	}
-	if model == nil {
-		if len(models) > 0 {
-			fallback := snap.Settings.EraseModelID
-			picked := models[0]
-			for _, m := range models {
-				if m.ID == fallback {
-					picked = m
-					break
+		models := snap.EraseModels
+		curID := tc.EraseModelID.Get()
+		var model *SerializedEraseModel
+		for i := range models {
+			if models[i].ID == curID {
+				cp := models[i]
+				model = &cp
+				break
+			}
+		}
+		if model == nil {
+			if len(models) > 0 {
+				fallback := snap.Settings.EraseModelID
+				picked := models[0]
+				for _, m := range models {
+					if m.ID == fallback {
+						picked = m
+						break
+					}
 				}
-			}
-			model = &picked
-			curID = picked.ID
-			tc.EraseModelID.Set(curID)
-			opts := map[string]string{}
-			for _, o := range picked.Options {
-				opts[o.ID] = o.Default
-			}
-			tc.EraseOptions.Set(opts)
-		} else if curID != "" {
-			// Clear local UI selection only; do not write back to persisted settings so
-			// the user's choice restores once extension models load or re-enable.
-			curID = ""
-			tc.EraseModelID.Set("")
-			if len(tc.EraseOptions.Peek()) > 0 {
-				tc.EraseOptions.Set(map[string]string{})
-			}
-			if tc.ErasePrice.Peek() != nil {
-				tc.ErasePrice.Set(nil)
-			}
-			tc.lastErasePriceKey = ""
-		}
-	}
-
-	optVals := tc.EraseOptions.Get()
-	countVal := tc.EraseCount.Get()
-	if curID != "" && snap.Settings.ShowPriceEstimate {
-		b, _ := json.Marshal(optVals)
-		key := fmt.Sprintf("%s|%s|%d|%s", curID, string(b), countVal, snap.Settings.Language)
-		if key != tc.lastErasePriceKey {
-			tc.lastErasePriceKey = key
-			var est ResolvedModelPriceEstimate
-			a.RPC("tools.estimatePrice", map[string]any{
-				"kind":    "erase",
-				"modelId": curID,
-				"options": optVals,
-				"count":   countVal,
-			}, &est, func(err error) {
-				if err == nil && est.Text != "" {
-					cp := est
-					tc.ErasePrice.Set(&cp)
-				} else if tc.ErasePrice.Peek() != nil {
+				model = &picked
+				curID = picked.ID
+				tc.EraseModelID.Set(curID)
+				opts := map[string]string{}
+				for _, o := range picked.Options {
+					opts[o.ID] = o.Default
+				}
+				tc.EraseOptions.Set(opts)
+			} else if curID != "" {
+				// Clear local UI selection only; do not write back to persisted settings so
+				// the user's choice restores once extension models load or re-enable.
+				curID = ""
+				tc.EraseModelID.Set("")
+				if len(tc.EraseOptions.Peek()) > 0 {
+					tc.EraseOptions.Set(map[string]string{})
+				}
+				if tc.ErasePrice.Peek() != nil {
 					tc.ErasePrice.Set(nil)
 				}
-			})
+				tc.lastErasePriceKey = ""
+			}
 		}
-	} else if tc.ErasePrice.Peek() != nil {
-		tc.ErasePrice.Set(nil)
-	}
 
-	runningIDs := runningTaskIDsByTab(snap, "erase")
+		optVals := tc.EraseOptions.Get()
+		countVal := tc.EraseCount.Get()
+		if curID != "" && snap.Settings.ShowPriceEstimate {
+			b, _ := json.Marshal(optVals)
+			key := fmt.Sprintf("%s|%s|%d|%s", curID, string(b), countVal, snap.Settings.Language)
+			if key != tc.lastErasePriceKey {
+				tc.lastErasePriceKey = key
+				var est ResolvedModelPriceEstimate
+				a.RPC("tools.estimatePrice", map[string]any{
+					"kind":    "erase",
+					"modelId": curID,
+					"options": optVals,
+					"count":   countVal,
+				}, &est, func(err error) {
+					if err == nil && est.Text != "" {
+						cp := est
+						tc.ErasePrice.Set(&cp)
+					} else if tc.ErasePrice.Peek() != nil {
+						tc.ErasePrice.Set(nil)
+					}
+				})
+			}
+		} else if tc.ErasePrice.Peek() != nil {
+			tc.ErasePrice.Set(nil)
+		}
+	})
+
 	runMode := func(method string) {
+		curID := tc.EraseModelID.Peek()
 		if curID == "" || tc.EraseBusy.Peek() {
 			return
 		}
@@ -862,78 +868,128 @@ func renderImageEraseTool(a *AppState, tc *ToolsController, snap *HostSnapshot, 
 	}
 
 	renderToolShell(a, selector, func() {
+		// Stably mounted model selector so live ComfyUI auto-sync updates never close the dropdown.
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(a.T("label_erase_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			mOpts := make([]SelectOption, 0, len(models))
-			for _, m := range models {
-				mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
-			}
+			ui.Text(func() string { return a.T("label_erase_model") }).Style(
+				s.FontSize(12),
+				s.TextColor(func() s.Color { return a.Palette().TextMuted }),
+			)
 			PsSelect(a, SelectOptions{
-				Value: curID, Options: mOpts, Searchable: true, ShowGroupPills: true, Disabled: len(models) == 0,
+				Key:     "erase-model-select",
+				ValueFn: tc.EraseModelID.Get,
+				OptionsFn: func() []SelectOption {
+					snap := a.Snapshot.Get()
+					if snap == nil {
+						return nil
+					}
+					mOpts := make([]SelectOption, 0, len(snap.EraseModels))
+					for _, m := range snap.EraseModels {
+						mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
+					}
+					return mOpts
+				},
+				Searchable:     true,
+				ShowGroupPills: true,
+				DisabledFn: func() bool {
+					snap := a.Snapshot.Get()
+					return snap == nil || len(snap.EraseModels) == 0
+				},
+				OnOpen: func() { a.TriggerComfyAutoSyncOnDropdownOpen() },
 				OnChange: func(next string) {
 					tc.EraseModelID.Set(next)
-					for _, m := range models {
-						if m.ID == next {
-							oMap := map[string]string{}
-							for _, o := range m.Options {
-								oMap[o.ID] = o.Default
+					if snap := a.Snapshot.Peek(); snap != nil {
+						for _, m := range snap.EraseModels {
+							if m.ID == next {
+								oMap := map[string]string{}
+								for _, o := range m.Options {
+									oMap[o.ID] = o.Default
+								}
+								tc.EraseOptions.Set(oMap)
+								break
 							}
-							tc.EraseOptions.Set(oMap)
-							break
 						}
 					}
 					a.RPC("erase.setModelId", map[string]any{"modelId": next}, nil, nil)
 				},
 			})
-			if len(models) == 0 {
-				ui.Text(a.T("info_no_available_erase_models")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
-			}
+			ui.Dynamic(func() {
+				snap := a.Snapshot.Get()
+				if snap != nil && len(snap.EraseModels) == 0 {
+					ui.Text(a.T("info_no_available_erase_models")).Style(s.FontSize(11), s.TextColor(a.Palette().TextSubtle))
+				}
+			})
 		})
 
-		if model != nil {
-			for _, o := range model.Options {
-				opt := o
-				choices := make([]RadioOption, 0, len(opt.Choices))
-				for _, ch := range opt.Choices {
-					choices = append(choices, RadioOption{Value: ch.Value, Label: a.T(ch.LabelKey)})
-				}
-				curV := optVals[opt.ID]
-				if curV == "" {
-					curV = opt.Default
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(a.T(opt.LabelKey)).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					PsRadioButtons(a, choices, curV, false, func(next string) {
-						cp := map[string]string{}
-						for k, v := range tc.EraseOptions.Peek() {
-							cp[k] = v
-						}
-						cp[opt.ID] = next
-						tc.EraseOptions.Set(cp)
-					})
-				})
+		ui.Dynamic(func() {
+			p := a.Palette()
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
 			}
-		}
+			curID := tc.EraseModelID.Get()
+			var model *SerializedEraseModel
+			for i := range snap.EraseModels {
+				if snap.EraseModels[i].ID == curID {
+					cp := snap.EraseModels[i]
+					model = &cp
+					break
+				}
+			}
+			optVals := tc.EraseOptions.Get()
+			countVal := tc.EraseCount.Get()
+			if model != nil {
+				for _, o := range model.Options {
+					opt := o
+					choices := make([]RadioOption, 0, len(opt.Choices))
+					for _, ch := range opt.Choices {
+						choices = append(choices, RadioOption{Value: ch.Value, Label: a.T(ch.LabelKey)})
+					}
+					curV := optVals[opt.ID]
+					if curV == "" {
+						curV = opt.Default
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(a.T(opt.LabelKey)).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						PsRadioButtons(a, choices, curV, false, func(next string) {
+							cp := map[string]string{}
+							for k, v := range tc.EraseOptions.Peek() {
+								cp[k] = v
+							}
+							cp[opt.ID] = next
+							tc.EraseOptions.Set(cp)
+						})
+					})
+				}
+			}
 
-		PsSliderField(a, a.T("label_batch_count"), float64(countVal), 1, 6, 1, "", false, func(v float64) {
-			tc.EraseCount.Set(max(1, min(6, int(math.Round(v)))))
+			PsSliderField(a, a.T("label_batch_count"), float64(countVal), 1, 6, 1, "", false, func(v float64) {
+				tc.EraseCount.Set(max(1, min(6, int(math.Round(v)))))
+			})
 		})
 	}, miniDock, func() {
-		lbl := a.T("btn_start_draw_mask")
-		if est := tc.ErasePrice.Get(); est != nil && est.Text != "" {
-			lbl += "  " + est.Text
-		}
-		PsButton(a, ButtonOptions{
-			Label: lbl, Variant: BtnPrimary, FullWidth: true,
-			Disabled: curID == "" || tc.EraseBusy.Get(), Loading: tc.EraseBusy.Get(),
-			OnClick:        func() { runMode("erase.startDrawing") },
-			OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
-		})
-		PsButton(a, ButtonOptions{
-			Label: a.T("btn_use_existing_selection"), Variant: BtnSecondary, FullWidth: true,
-			Disabled: curID == "" || tc.EraseBusy.Get(),
-			OnClick:        func() { runMode("erase.startSelectionAdjust") },
-			OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
+			}
+			curID := tc.EraseModelID.Get()
+			runningIDs := runningTaskIDsByTab(snap, "erase")
+			lbl := a.T("btn_start_draw_mask")
+			if est := tc.ErasePrice.Get(); est != nil && est.Text != "" {
+				lbl += "  " + est.Text
+			}
+			PsButton(a, ButtonOptions{
+				Label: lbl, Variant: BtnPrimary, FullWidth: true,
+				Disabled: curID == "" || tc.EraseBusy.Get(), Loading: tc.EraseBusy.Get(),
+				OnClick:        func() { runMode("erase.startDrawing") },
+				OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
+			})
+			PsButton(a, ButtonOptions{
+				Label: a.T("btn_use_existing_selection"), Variant: BtnSecondary, FullWidth: true,
+				Disabled: curID == "" || tc.EraseBusy.Get(),
+				OnClick:        func() { runMode("erase.startSelectionAdjust") },
+				OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
+			})
 		})
 	})
 }
@@ -1360,23 +1416,32 @@ func renderOutpaintTool(a *AppState, tc *ToolsController, active bool, selector,
 	}
 
 	renderToolShell(a, selector, func() {
-		// 1. Model selector (directly under Tool selector, matching original OutpaintToolView)
-		ui.Dynamic(func() {
-			models := tc.OutpaintModels.Get()
-			modelID := tc.OutpaintModelID.Get()
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(a.T("label_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-				mOpts := make([]SelectOption, 0, len(models))
-				for _, m := range models {
-					mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
-				}
-				PsSelect(a, SelectOptions{
-					Value: modelID, Options: mOpts, Disabled: len(models) == 0,
-					Searchable: true, ShowGroupPills: true,
-					OnChange: func(v string) { tc.OutpaintModelID.Set(v) },
-				})
-				if len(models) == 0 {
-					ui.Text(a.T("info_no_available_models")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
+		// 1. Model selector (stably mounted so live ComfyUI auto-sync updates never close the dropdown)
+		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+			ui.Text(func() string { return a.T("label_model") }).Style(
+				s.FontSize(12),
+				s.TextColor(func() s.Color { return a.Palette().TextMuted }),
+			)
+			PsSelect(a, SelectOptions{
+				Key:     "outpaint-model-select",
+				ValueFn: tc.OutpaintModelID.Get,
+				OptionsFn: func() []SelectOption {
+					models := tc.OutpaintModels.Get()
+					mOpts := make([]SelectOption, 0, len(models))
+					for _, m := range models {
+						mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
+					}
+					return mOpts
+				},
+				DisabledFn:     func() bool { return len(tc.OutpaintModels.Get()) == 0 },
+				Searchable:     true,
+				ShowGroupPills: true,
+				OnOpen:         func() { a.TriggerComfyAutoSyncOnDropdownOpen() },
+				OnChange:       func(v string) { tc.OutpaintModelID.Set(v) },
+			})
+			ui.Dynamic(func() {
+				if len(tc.OutpaintModels.Get()) == 0 {
+					ui.Text(a.T("info_no_available_models")).Style(s.FontSize(11), s.TextColor(a.Palette().TextSubtle))
 				}
 			})
 		})
@@ -2034,53 +2099,61 @@ func renderOutpaintTool(a *AppState, tc *ToolsController, active bool, selector,
 	})
 }
 
-func renderUpscaleTool(a *AppState, tc *ToolsController, snap *HostSnapshot, selector, miniDock func()) {
-	p := a.Palette()
-	models := snap.UpscaleModels
-	initKey := upscaleModelsKey(models) + "|" + snap.Settings.Language
-	if initKey != tc.lastUpscaleInit {
-		tc.lastUpscaleInit = initKey
-		reqKey := initKey
-		var init struct {
-			ModelID       string                   `json:"modelId"`
-			Destination   string                   `json:"destination"`
-			Params        map[string]any           `json:"params"`
-			VisibleParams []SerializedUpscaleParam `json:"visibleParams"`
+func renderUpscaleTool(a *AppState, tc *ToolsController, selector, miniDock func()) {
+	ui.Effect(func() {
+		snap := a.Snapshot.Get()
+		if snap == nil {
+			return
 		}
-		a.RPC("upscale.getInit", nil, &init, func(err error) {
-			if err == nil && reqKey == tc.lastUpscaleInit {
-				tc.UpscaleModelID.Set(init.ModelID)
-				if init.Destination != "" {
-					tc.UpscaleDest.Set(init.Destination)
-				}
-				if init.Params != nil {
-					tc.UpscaleParams.Set(init.Params)
-				}
-				tc.UpscaleVisible.Set(init.VisibleParams)
+		models := snap.UpscaleModels
+		initKey := upscaleModelsKey(models) + "|" + snap.Settings.Language
+		if initKey != tc.lastUpscaleInit {
+			tc.lastUpscaleInit = initKey
+			reqKey := initKey
+			var init struct {
+				ModelID       string                   `json:"modelId"`
+				Destination   string                   `json:"destination"`
+				Params        map[string]any           `json:"params"`
+				VisibleParams []SerializedUpscaleParam `json:"visibleParams"`
 			}
-		})
-	}
-
-	curID := tc.UpscaleModelID.Get()
-	params := tc.UpscaleParams.Get()
-	if curID != "" && snap.Settings.ShowPriceEstimate {
-		pb, _ := json.Marshal(params)
-		pk := fmt.Sprintf("%s|%s|%d|%s", curID, string(pb), snap.CanvasRevision, snap.Settings.Language)
-		if pk != tc.lastUpscalePrice {
-			tc.lastUpscalePrice = pk
-			var est ResolvedModelPriceEstimate
-			a.RPC("tools.estimatePrice", map[string]any{"kind": "upscale", "modelId": curID, "params": params}, &est, func(err error) {
-				if err == nil && est.Text != "" {
-					cp := est
-					tc.UpscalePrice.Set(&cp)
-				} else {
-					tc.UpscalePrice.Set(nil)
+			a.RPC("upscale.getInit", nil, &init, func(err error) {
+				if err == nil && reqKey == tc.lastUpscaleInit {
+					tc.UpscaleModelID.Set(init.ModelID)
+					if init.Destination != "" {
+						tc.UpscaleDest.Set(init.Destination)
+					}
+					if init.Params != nil {
+						tc.UpscaleParams.Set(init.Params)
+					}
+					tc.UpscaleVisible.Set(init.VisibleParams)
 				}
 			})
 		}
-	}
+
+		curID := tc.UpscaleModelID.Get()
+		params := tc.UpscaleParams.Get()
+		if curID != "" && snap.Settings.ShowPriceEstimate {
+			pb, _ := json.Marshal(params)
+			pk := fmt.Sprintf("%s|%s|%d|%s", curID, string(pb), snap.CanvasRevision, snap.Settings.Language)
+			if pk != tc.lastUpscalePrice {
+				tc.lastUpscalePrice = pk
+				var est ResolvedModelPriceEstimate
+				a.RPC("tools.estimatePrice", map[string]any{"kind": "upscale", "modelId": curID, "params": params}, &est, func(err error) {
+					if err == nil && est.Text != "" {
+						cp := est
+						tc.UpscalePrice.Set(&cp)
+					} else {
+						tc.UpscalePrice.Set(nil)
+					}
+				})
+			}
+		} else if tc.UpscalePrice.Peek() != nil {
+			tc.UpscalePrice.Set(nil)
+		}
+	})
 
 	patchParam := func(id string, val any) {
+		curID := tc.UpscaleModelID.Peek()
 		next := map[string]any{}
 		for k, v := range tc.UpscaleParams.Peek() {
 			next[k] = v
@@ -2096,6 +2169,7 @@ func renderUpscaleTool(a *AppState, tc *ToolsController, snap *HostSnapshot, sel
 	}
 
 	runUpscale := func(reuse bool) {
+		curID := tc.UpscaleModelID.Peek()
 		if curID == "" || tc.UpscaleBusy.Peek() {
 			return
 		}
@@ -2128,17 +2202,34 @@ func renderUpscaleTool(a *AppState, tc *ToolsController, snap *HostSnapshot, sel
 		})
 	}
 
-	runningIDs := runningTaskIDsByTab(snap, "upscale")
-
 	renderToolShell(a, selector, func() {
+		// Stably mounted model selector so live ComfyUI auto-sync updates never close the dropdown.
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(a.T("label_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			mOpts := make([]SelectOption, 0, len(models))
-			for _, m := range models {
-				mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
-			}
+			ui.Text(func() string { return a.T("label_model") }).Style(
+				s.FontSize(12),
+				s.TextColor(func() s.Color { return a.Palette().TextMuted }),
+			)
 			PsSelect(a, SelectOptions{
-				Value: curID, Options: mOpts, Searchable: true, ShowGroupPills: true, Disabled: len(models) == 0,
+				Key:     "upscale-model-select",
+				ValueFn: tc.UpscaleModelID.Get,
+				OptionsFn: func() []SelectOption {
+					snap := a.Snapshot.Get()
+					if snap == nil {
+						return nil
+					}
+					mOpts := make([]SelectOption, 0, len(snap.UpscaleModels))
+					for _, m := range snap.UpscaleModels {
+						mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
+					}
+					return mOpts
+				},
+				Searchable:     true,
+				ShowGroupPills: true,
+				DisabledFn: func() bool {
+					snap := a.Snapshot.Get()
+					return snap == nil || len(snap.UpscaleModels) == 0
+				},
+				OnOpen: func() { a.TriggerComfyAutoSyncOnDropdownOpen() },
 				OnChange: func(next string) {
 					tc.UpscaleModelID.Set(next)
 					var sel struct {
@@ -2155,144 +2246,200 @@ func renderUpscaleTool(a *AppState, tc *ToolsController, snap *HostSnapshot, sel
 			})
 		})
 
-		for _, item := range tc.UpscaleVisible.Get() {
-			pr := item
-			switch pr.Type {
-			case "switch":
-				PsCheckbox(a, params[pr.ID] == true, pr.Label, false, func(v bool) { patchParam(pr.ID, v) })
-			case "number":
-				minV, maxV, stepV := 0.0, 100.0, 1.0
-				if pr.Min != nil {
-					minV = *pr.Min
-				}
-				if pr.Max != nil {
-					maxV = *pr.Max
-				}
-				if pr.Step != nil && *pr.Step > 0 {
-					stepV = *pr.Step
-				}
-				PsSliderField(a, pr.Label, toFloat64(params[pr.ID]), minV, maxV, stepV, "", false, func(v float64) {
-					patchParam(pr.ID, v)
-				})
-			case "text":
-				sig := ui.NewSignal(fmt.Sprintf("%v", params[pr.ID]))
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(pr.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					PsTextField(a, TextFieldOptions{Value: sig, OnChange: func(v string) { patchParam(pr.ID, v) }})
-				})
-			case "dropdown":
-				opts := make([]SelectOption, 0, len(pr.Options))
-				for _, o := range pr.Options {
-					opts = append(opts, SelectOption{Value: fmt.Sprintf("%v", o.Value), Label: o.Label})
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					ui.Text(pr.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					PsSelect(a, SelectOptions{
-						Value:             fmt.Sprintf("%v", params[pr.ID]),
-						Options:           opts,
-						Searchable:        len(opts) > 12,
-						SearchPlaceholder: a.T("placeholder_search"),
-						OnChange: func(v string) {
-							if pr.IsNumericDropdown {
-								if n, err := strconv.ParseFloat(v, 64); err == nil {
-									patchParam(pr.ID, n)
-									return
-								}
-							}
-							patchParam(pr.ID, v)
-						},
+		ui.Dynamic(func() {
+			p := a.Palette()
+			params := tc.UpscaleParams.Get()
+			for _, item := range tc.UpscaleVisible.Get() {
+				pr := item
+				switch pr.Type {
+				case "switch":
+					PsCheckbox(a, params[pr.ID] == true, pr.Label, false, func(v bool) { patchParam(pr.ID, v) })
+				case "number":
+					minV, maxV, stepV := 0.0, 100.0, 1.0
+					if pr.Min != nil {
+						minV = *pr.Min
+					}
+					if pr.Max != nil {
+						maxV = *pr.Max
+					}
+					if pr.Step != nil && *pr.Step > 0 {
+						stepV = *pr.Step
+					}
+					PsSliderField(a, pr.Label, toFloat64(params[pr.ID]), minV, maxV, stepV, "", false, func(v float64) {
+						patchParam(pr.ID, v)
 					})
+				case "text":
+					sig := ui.NewSignal(fmt.Sprintf("%v", params[pr.ID]))
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(pr.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						PsTextField(a, TextFieldOptions{Value: sig, OnChange: func(v string) { patchParam(pr.ID, v) }})
+					})
+				case "dropdown":
+					opts := make([]SelectOption, 0, len(pr.Options))
+					for _, o := range pr.Options {
+						opts = append(opts, SelectOption{Value: fmt.Sprintf("%v", o.Value), Label: o.Label})
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(pr.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						PsSelect(a, SelectOptions{
+							Value:             fmt.Sprintf("%v", params[pr.ID]),
+							Options:           opts,
+							Searchable:        len(opts) > 12,
+							SearchPlaceholder: a.T("placeholder_search"),
+							OnChange: func(v string) {
+								if pr.IsNumericDropdown {
+									if n, err := strconv.ParseFloat(v, 64); err == nil {
+										patchParam(pr.ID, n)
+										return
+									}
+								}
+								patchParam(pr.ID, v)
+							},
+						})
+					})
+				}
+			}
+
+			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+				ui.Text(a.T("upscale_destination")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+				PsSelect(a, SelectOptions{
+					Value: tc.UpscaleDest.Get(),
+					Options: []SelectOption{
+						{Value: "new-document", Label: a.T("upscale_new_document")},
+						{Value: "fit-original", Label: a.T("upscale_fit_original")},
+						{Value: "new-artboard", Label: a.T("upscale_new_artboard")},
+					},
+					OnChange: func(v string) {
+						tc.UpscaleDest.Set(v)
+						a.RPC("upscale.setDestination", map[string]any{"destination": v}, nil, nil)
+					},
+				})
+			})
+
+			if msg := tc.UpscaleMsg.Get(); msg != "" {
+				ui.Text(msg).Style(s.FontSize(11), s.TextColor(p.Success))
+			}
+		})
+	}, miniDock, func() {
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
+			}
+			curID := tc.UpscaleModelID.Get()
+			runningIDs := runningTaskIDsByTab(snap, "upscale")
+			lbl := a.T("tool_upscale")
+			icon := IconName("")
+			if tc.UpscaleQueued.Get() {
+				lbl = a.T("btn_task_queued")
+				icon = IconCheck
+			} else if est := tc.UpscalePrice.Get(); est != nil && est.Text != "" {
+				lbl += "  " + est.Text
+			}
+			PsButton(a, ButtonOptions{
+				Label: lbl, Icon: icon, Variant: BtnPrimary, FullWidth: true,
+				Disabled: curID == "" || tc.UpscaleBusy.Get(), Loading: tc.UpscaleBusy.Get(),
+				OnClick:        func() { runUpscale(false) },
+				OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
+			})
+			if snap.UpscaleLastResult != nil {
+				PsButton(a, ButtonOptions{
+					Label: a.T("upscale_reuse") + " · " + snap.UpscaleLastResult.SourceName,
+					Variant: BtnSecondary, FullWidth: true, Disabled: tc.UpscaleBusy.Get(),
+					OnClick: func() { runUpscale(true) },
 				})
 			}
-		}
-
-		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(a.T("upscale_destination")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			PsSelect(a, SelectOptions{
-				Value: tc.UpscaleDest.Get(),
-				Options: []SelectOption{
-					{Value: "new-document", Label: a.T("upscale_new_document")},
-					{Value: "fit-original", Label: a.T("upscale_fit_original")},
-					{Value: "new-artboard", Label: a.T("upscale_new_artboard")},
-				},
-				OnChange: func(v string) {
-					tc.UpscaleDest.Set(v)
-					a.RPC("upscale.setDestination", map[string]any{"destination": v}, nil, nil)
-				},
-			})
 		})
-
-		if msg := tc.UpscaleMsg.Get(); msg != "" {
-			ui.Text(msg).Style(s.FontSize(11), s.TextColor(p.Success))
-		}
-	}, miniDock, func() {
-		lbl := a.T("tool_upscale")
-		icon := IconName("")
-		if tc.UpscaleQueued.Get() {
-			lbl = a.T("btn_task_queued")
-			icon = IconCheck
-		} else if est := tc.UpscalePrice.Get(); est != nil && est.Text != "" {
-			lbl += "  " + est.Text
-		}
-		PsButton(a, ButtonOptions{
-			Label: lbl, Icon: icon, Variant: BtnPrimary, FullWidth: true,
-			Disabled: curID == "" || tc.UpscaleBusy.Get(), Loading: tc.UpscaleBusy.Get(),
-			OnClick:        func() { runUpscale(false) },
-			OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
-		})
-		if snap.UpscaleLastResult != nil {
-			PsButton(a, ButtonOptions{
-				Label: a.T("upscale_reuse") + " · " + snap.UpscaleLastResult.SourceName,
-				Variant: BtnSecondary, FullWidth: true, Disabled: tc.UpscaleBusy.Get(),
-				OnClick: func() { runUpscale(true) },
-			})
-		}
 	})
 }
 
-func renderLayerDecompTool(a *AppState, tc *ToolsController, snap *HostSnapshot, selector, miniDock func()) {
-	p := a.Palette()
-	models := snap.LayerModels
-	initKey := fmt.Sprintf("%d", len(models))
-	if initKey != tc.lastLayerInit {
-		tc.lastLayerInit = initKey
-		var init struct {
-			ModelID string `json:"modelId"`
+func renderLayerDecompTool(a *AppState, tc *ToolsController, selector, miniDock func()) {
+	ui.Effect(func() {
+		snap := a.Snapshot.Get()
+		if snap == nil {
+			return
 		}
-		a.RPC("layerDecomp.getInit", nil, &init, func(err error) {
-			if err == nil && init.ModelID != "" {
-				tc.LayerModelID.Set(init.ModelID)
+		models := snap.LayerModels
+		curID := tc.LayerModelID.Get()
+		foundCur := false
+		for i := range models {
+			if models[i].ID == curID {
+				foundCur = true
+				break
 			}
-		})
-	}
-
-	curID := tc.LayerModelID.Get()
-	var model *SerializedLayerModel
-	for i := range models {
-		if models[i].ID == curID {
-			cp := models[i]
-			model = &cp
-			break
 		}
-	}
-	curSize := tc.LayerSize.Get()
-	if curID != "" && snap.Settings.ShowPriceEstimate {
-		pk := fmt.Sprintf("%s|%s|%s", curID, curSize, snap.Settings.Language)
-		if pk != tc.lastLayerPrice {
-			tc.lastLayerPrice = pk
-			var est ResolvedModelPriceEstimate
-			a.RPC("tools.estimatePrice", map[string]any{"kind": "layer-decomposition", "modelId": curID, "size": curSize}, &est, func(err error) {
-				if err == nil && est.Text != "" {
-					cp := est
-					tc.LayerPrice.Set(&cp)
-				} else {
-					tc.LayerPrice.Set(nil)
+
+		initKey := layerModelsKey(models) + "|" + snap.Settings.Language
+		needInit := initKey != tc.lastLayerInit || (curID != "" && !foundCur)
+		if curID != "" && !foundCur {
+			curID = ""
+			tc.LayerModelID.Set("")
+		}
+		if needInit {
+			tc.lastLayerInit = initKey
+			reqKey := initKey
+			var init struct {
+				ModelID string `json:"modelId"`
+			}
+			a.RPC("layerDecomp.getInit", nil, &init, func(err error) {
+				if err != nil || reqKey != tc.lastLayerInit {
+					return
+				}
+				nextID := ""
+				if init.ModelID != "" {
+					curSnap := a.Snapshot.Peek()
+					if curSnap != nil {
+						for i := range curSnap.LayerModels {
+							if curSnap.LayerModels[i].ID == init.ModelID {
+								nextID = init.ModelID
+								break
+							}
+						}
+					}
+				}
+				if tc.LayerModelID.Peek() != nextID {
+					tc.LayerModelID.Set(nextID)
 				}
 			})
 		}
-	}
+
+		curID = tc.LayerModelID.Peek()
+		foundCur = false
+		for i := range models {
+			if models[i].ID == curID {
+				foundCur = true
+				break
+			}
+		}
+		if !foundCur {
+			curID = ""
+		}
+
+		curSize := tc.LayerSize.Get()
+		if curID != "" && snap.Settings.ShowPriceEstimate {
+			pk := fmt.Sprintf("%s|%s|%s", curID, curSize, snap.Settings.Language)
+			if pk != tc.lastLayerPrice {
+				tc.lastLayerPrice = pk
+				var est ResolvedModelPriceEstimate
+				a.RPC("tools.estimatePrice", map[string]any{"kind": "layer-decomposition", "modelId": curID, "size": curSize}, &est, func(err error) {
+					if err == nil && est.Text != "" {
+						cp := est
+						tc.LayerPrice.Set(&cp)
+					} else {
+						tc.LayerPrice.Set(nil)
+					}
+				})
+			}
+		} else {
+			tc.lastLayerPrice = ""
+			if tc.LayerPrice.Peek() != nil {
+				tc.LayerPrice.Set(nil)
+			}
+		}
+	})
 
 	runLayer := func(retry bool) {
+		curID := tc.LayerModelID.Peek()
 		if curID == "" || tc.LayerBusy.Peek() {
 			return
 		}
@@ -2325,17 +2472,46 @@ func renderLayerDecompTool(a *AppState, tc *ToolsController, snap *HostSnapshot,
 		})
 	}
 
-	runningIDs := runningTaskIDsByTab(snap, "layer-decomposition")
-
 	renderToolShell(a, selector, func() {
+		// Stably mounted model selector so live ComfyUI auto-sync updates never close the dropdown.
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(a.T("label_model")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-			mOpts := make([]SelectOption, 0, len(models))
-			for _, m := range models {
-				mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
-			}
+			ui.Text(func() string { return a.T("label_model") }).Style(
+				s.FontSize(12),
+				s.TextColor(func() s.Color { return a.Palette().TextMuted }),
+			)
 			PsSelect(a, SelectOptions{
-				Value: curID, Options: mOpts, Searchable: true, ShowGroupPills: true, Disabled: len(models) == 0,
+				Key: "layer-model-select",
+				ValueFn: func() string {
+					cur := tc.LayerModelID.Get()
+					snap := a.Snapshot.Get()
+					if cur == "" || snap == nil {
+						return ""
+					}
+					for i := range snap.LayerModels {
+						if snap.LayerModels[i].ID == cur {
+							return cur
+						}
+					}
+					return ""
+				},
+				OptionsFn: func() []SelectOption {
+					snap := a.Snapshot.Get()
+					if snap == nil {
+						return nil
+					}
+					mOpts := make([]SelectOption, 0, len(snap.LayerModels))
+					for _, m := range snap.LayerModels {
+						mOpts = append(mOpts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
+					}
+					return mOpts
+				},
+				Searchable:     true,
+				ShowGroupPills: true,
+				DisabledFn: func() bool {
+					snap := a.Snapshot.Get()
+					return snap == nil || len(snap.LayerModels) == 0
+				},
+				OnOpen: func() { a.TriggerComfyAutoSyncOnDropdownOpen() },
 				OnChange: func(next string) {
 					tc.LayerModelID.Set(next)
 					tc.LayerSize.Set("auto")
@@ -2344,53 +2520,83 @@ func renderLayerDecompTool(a *AppState, tc *ToolsController, snap *HostSnapshot,
 			})
 		})
 
-		if model != nil && len(model.Sizes) > 0 {
-			sizeOpts := []RadioOption{{Value: "auto", Label: a.T("option_background_auto")}}
-			for _, sz := range model.Sizes {
-				if sz != "auto" {
-					sizeOpts = append(sizeOpts, RadioOption{Value: sz, Label: sz})
+		ui.Dynamic(func() {
+			p := a.Palette()
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
+			}
+			curID := tc.LayerModelID.Get()
+			var model *SerializedLayerModel
+			for i := range snap.LayerModels {
+				if snap.LayerModels[i].ID == curID {
+					cp := snap.LayerModels[i]
+					model = &cp
+					break
 				}
 			}
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(a.T("label_resolution")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-				PsRadioButtons(a, sizeOpts, curSize, false, func(v string) { tc.LayerSize.Set(v) })
-			})
-		}
+			curSize := tc.LayerSize.Get()
+			if model != nil && len(model.Sizes) > 0 {
+				sizeOpts := []RadioOption{{Value: "auto", Label: a.T("option_background_auto")}}
+				for _, sz := range model.Sizes {
+					if sz != "auto" {
+						sizeOpts = append(sizeOpts, RadioOption{Value: sz, Label: sz})
+					}
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Text(a.T("label_resolution")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+					PsRadioButtons(a, sizeOpts, curSize, false, func(v string) { tc.LayerSize.Set(v) })
+				})
+			}
+		})
 
 		ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-			ui.Text(a.T("layer_decomposition_prompt")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+			ui.Text(func() string { return a.T("layer_decomposition_prompt") }).Style(
+				s.FontSize(12),
+				s.TextColor(func() s.Color { return a.Palette().TextMuted }),
+			)
 			RenderPromptEditor(a, PromptEditorConfig{
-				Value:       tc.LayerPrompt,
-				Placeholder: a.T("placeholder_layer_decomposition_prompt"),
-				OnSubmit:    func(string) { runLayer(false) },
+				Value:         tc.LayerPrompt,
+				PlaceholderFn: func() string { return a.T("placeholder_layer_decomposition_prompt") },
+				OnSubmit:      func(string) { runLayer(false) },
 			})
 		})
 
-		if msg := tc.LayerMsg.Get(); msg != "" {
-			ui.Text(msg).Style(s.FontSize(11), s.TextColor(p.Success))
-		}
-	}, miniDock, func() {
-		lbl := a.T("tool_layer_decomposition")
-		icon := IconName("")
-		if tc.LayerQueued.Get() {
-			lbl = a.T("btn_task_queued")
-			icon = IconCheck
-		} else if est := tc.LayerPrice.Get(); est != nil && est.Text != "" {
-			lbl += "  " + est.Text
-		}
-		PsButton(a, ButtonOptions{
-			Label: lbl, Icon: icon, Variant: BtnPrimary, FullWidth: true,
-			Disabled: curID == "" || tc.LayerBusy.Get(), Loading: tc.LayerBusy.Get(),
-			OnClick:        func() { runLayer(false) },
-			OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
+		ui.Dynamic(func() {
+			if msg := tc.LayerMsg.Get(); msg != "" {
+				ui.Text(msg).Style(s.FontSize(11), s.TextColor(a.Palette().Success))
+			}
 		})
-		if snap.LayerDecompHasRetry {
+	}, miniDock, func() {
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
+			}
+			curID := tc.LayerModelID.Get()
+			runningIDs := runningTaskIDsByTab(snap, "layer-decomposition")
+			lbl := a.T("tool_layer_decomposition")
+			icon := IconName("")
+			if tc.LayerQueued.Get() {
+				lbl = a.T("btn_task_queued")
+				icon = IconCheck
+			} else if est := tc.LayerPrice.Get(); est != nil && est.Text != "" {
+				lbl += "  " + est.Text
+			}
 			PsButton(a, ButtonOptions{
-				Label: a.T("layer_decomposition_retry"), Variant: BtnSecondary, FullWidth: true,
-				Disabled: tc.LayerBusy.Get(),
-				OnClick:  func() { runLayer(true) },
+				Label: lbl, Icon: icon, Variant: BtnPrimary, FullWidth: true,
+				Disabled: curID == "" || tc.LayerBusy.Get(), Loading: tc.LayerBusy.Get(),
+				OnClick:        func() { runLayer(false) },
+				OnContextClick: func() { if len(runningIDs) > 0 { tc.CancelDialogIDs.Set(runningIDs) } },
 			})
-		}
+			if snap.LayerDecompHasRetry {
+				PsButton(a, ButtonOptions{
+					Label: a.T("layer_decomposition_retry"), Variant: BtnSecondary, FullWidth: true,
+					Disabled: tc.LayerBusy.Get(),
+					OnClick:  func() { runLayer(true) },
+				})
+			}
+		})
 	})
 }
 

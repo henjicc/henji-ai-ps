@@ -199,6 +199,17 @@ func main() {
 			})
 		})
 
+		win.OnFocus(func() {
+			if !appState.Collapsed.Peek() {
+				appState.TriggerComfyAutoSync(nil)
+			}
+		})
+		win.OnRestore(func() {
+			if !appState.Collapsed.Peek() {
+				appState.TriggerComfyAutoSync(nil)
+			}
+		})
+
 		win.OnReadyToShow(func() {
 			follower := follow.Start(win.NativeHandle())
 			appState.Follower = follower
@@ -209,15 +220,24 @@ func main() {
 			follower.SetOnDockChange(func(edge follow.Edge) {
 				hostSvc.SetDockEdge(follow.DockEdgeName(edge))
 			})
+			follower.SetOnForegroundReturn(func() {
+				if !appState.Collapsed.Peek() {
+					appState.TriggerComfyAutoSync(nil)
+				}
+			})
 			if savedWin.HasPos || savedWin.DockEdge != follow.EdgeNone {
 				follower.Restore(savedWin)
 			}
 			win.ShowInactive()
 
 			present := func() {
+				wasCollapsed := appState.Collapsed.Peek()
 				appState.ExpandFromBall()
 				win.ShowInactive()
 				follower.Present()
+				if !wasCollapsed {
+					appState.TriggerComfyAutoSync(nil)
+				}
 			}
 			onMenuToggle := func() {
 				if appState.Collapsed.Peek() {

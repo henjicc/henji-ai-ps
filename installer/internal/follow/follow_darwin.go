@@ -316,10 +316,12 @@ type Follower struct {
 	stopOnce  sync.Once
 	stopped   atomic.Bool
 
-	preview       snapPreviewBar // main-thread only
-	hiddenForHost bool           // main-thread only
-	currentLevel  int64          // main-thread only
-	hasLevel      bool           // main-thread only
+	preview             snapPreviewBar // main-thread only
+	hiddenForHost       bool           // main-thread only
+	currentLevel        int64          // main-thread only
+	hasLevel            bool           // main-thread only
+	wasForegroundActive bool           // main-thread only
+	hasObservedVis      bool           // main-thread only
 
 	mu                  sync.Mutex
 	att                 offset
@@ -340,6 +342,7 @@ type Follower struct {
 	onStateChange       func(WindowState)
 	onDockChange        func(Edge)
 	onCollapsedChange   func(bool)
+	onForegroundReturn  func()
 	onRequestWorkspace  func()
 }
 
@@ -437,6 +440,12 @@ func (f *Follower) SetOnDockChange(fn func(Edge)) {
 func (f *Follower) SetOnCollapsedChange(fn func(bool)) {
 	f.mu.Lock()
 	f.onCollapsedChange = fn
+	f.mu.Unlock()
+}
+
+func (f *Follower) SetOnForegroundReturn(fn func()) {
+	f.mu.Lock()
+	f.onForegroundReturn = fn
 	f.mu.Unlock()
 }
 
@@ -1041,6 +1050,8 @@ func (f *Follower) hideForHostMain(api *darwinAPIs) {
 		objc.Send[struct{}](f.self, api.selOrderOut, objc.ID(0))
 	}
 	f.hiddenForHost = true
+	f.wasForegroundActive = false
+	f.hasObservedVis = true
 }
 
 func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
@@ -1096,6 +1107,17 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 				objc.Send[struct{}](f.self, api.selOrderFrontRegardless)
 				f.hiddenForHost = false
 			}
+			returning := f.hasObservedVis && !f.wasForegroundActive
+			f.wasForegroundActive = true
+			f.hasObservedVis = true
+			if returning {
+				f.mu.Lock()
+				cb := f.onForegroundReturn
+				f.mu.Unlock()
+				if cb != nil {
+					go cb()
+				}
+			}
 		case hostVisShowNormalBehind:
 			// Photoshop is visible side-by-side with a non-overlapping foreign window: keep
 			// normal level without calling cross-process orderWindow:relativeTo: (which can
@@ -1105,6 +1127,8 @@ func (f *Follower) tick(api *darwinAPIs, selfPID int32) {
 				objc.Send[struct{}](f.self, api.selOrderBack, objc.ID(0))
 				f.hiddenForHost = false
 			}
+			f.wasForegroundActive = false
+			f.hasObservedVis = true
 		}
 
 		if isCollapsed {

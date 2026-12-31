@@ -1567,4 +1567,147 @@ describe("ComfyUiGenerationBridge", () => {
       uxp.storage = prevStorage;
     }
   });
+
+  it("supports explicit minIntervalMs without forcing full package downloads, coalesces in-flight, prunes deleted workflows, and preserves cache on offline errors", async () => {
+    const repo = new ComfyWorkflowRepository({
+      storage: createMemoryWorkflowFileStorage(),
+    });
+    const makePkg = (id: string, name: string, rev: number): HenjiWorkflowPackage => ({
+      ...analyzeComfyApiPrompt(
+        {
+          "1": { class_type: "CLIPTextEncode", inputs: { text: name } },
+          "2": { class_type: "SaveImage", inputs: { images: ["1", 0] } },
+        },
+        { id, name },
+      ),
+      revision: rev,
+    });
+
+    const wfA = makePkg("wf_a", "Flow A", 1);
+    const wfB = makePkg("wf_b", "Flow B", 1);
+    let remotePackages = [wfA];
+    let listCalls = 0;
+    let getCalls = 0;
+    let failOffline = false;
+    let releaseFirstList: (() => void) | null = null;
+    let holdNextList = false;
+
+    const client = new ComfyUiClient({
+      fetchImpl: async (url) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname === "/henjicc/ps/workflows") {
+          listCalls += 1;
+          if (holdNextList) {
+            holdNextList = false;
+            await new Promise<void>((resolve) => {
+              releaseFirstList = resolve;
+            });
+          }
+          if (failOffline) {
+            return new Response("Offline", { status: 503 });
+          }
+          return jsonResponse({
+            workflows: remotePackages.map((pkg) => ({
+              id: pkg.id,
+              name: pkg.name,
+              category: pkg.category,
+              revision: pkg.revision,
+              contentHash: pkg.contentHash,
+            })),
+          });
+        }
+        if (pathname.startsWith("/henjicc/ps/workflows/")) {
+          const id = decodeURIComponent(pathname.slice("/henjicc/ps/workflows/".length));
+          const hit = remotePackages.find((p) => p.id === id);
+          if (hit) {
+            getCalls += 1;
+            return jsonResponse(hit);
+          }
+        }
+        return new Response("Not Found", { status: 404 });
+      },
+    });
+
+    const prevStorage = uxp.storage;
+    const memStore = new Map<string, string>();
+    uxp.storage = {
+      localStorage: {
+        getItem: (k: string) => memStore.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          memStore.set(k, v);
+        },
+        removeItem: (k: string) => {
+          memStore.delete(k);
+        },
+      },
+    } as unknown as typeof uxp.storage;
+
+    let nowMs = 1_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => nowMs);
+
+    try {
+      configureComfyUiRuntimeForTests({ client, repository: repo });
+
+      // 1. Concurrent non-force calls (startup + dropdown open) coalesce onto one in-flight request.
+      holdNextList = true;
+      const p1 = syncRemoteComfyWorkflowsIfChanged({ baseUrl: "http://127.0.0.1:8188" });
+      const p2 = syncRemoteComfyWorkflowsIfChanged(
+        { baseUrl: "http://127.0.0.1:8188" },
+        { minIntervalMs: 2_000 },
+      );
+      await Promise.resolve();
+      expect(releaseFirstList).not.toBeNull();
+      releaseFirstList!();
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(listCalls).toBe(1);
+      expect(getCalls).toBe(1);
+      expect(r1.changed).toBe(true);
+      expect(r2.records.map((r) => r.pkg.id)).toEqual(["wf_a"]);
+
+      // 2. Default 15s cooldown blocks a background call 3s later.
+      nowMs += 3_000;
+      const throttled = await syncRemoteComfyWorkflowsIfChanged({
+        baseUrl: "http://127.0.0.1:8188",
+      });
+      expect(throttled.changed).toBe(false);
+      expect(listCalls).toBe(1);
+
+      // 3. Explicit minIntervalMs=2000 (dropdown open) is NOT blocked 3s after startup,
+      //    and does NOT re-fetch unchanged workflow packages when fingerprints match.
+      const unchangedCheck = await syncRemoteComfyWorkflowsIfChanged(
+        { baseUrl: "http://127.0.0.1:8188" },
+        { minIntervalMs: 2_000 },
+      );
+      expect(listCalls).toBe(2);
+      expect(getCalls).toBe(1);
+      expect(unchangedCheck.changed).toBe(false);
+
+      // 4. Adding wf_b and deleting wf_a after 2.5s fetches only wf_b and prunes wf_a.
+      nowMs += 2_500;
+      remotePackages = [wfB];
+      const deltaRes = await syncRemoteComfyWorkflowsIfChanged(
+        { baseUrl: "http://127.0.0.1:8188" },
+        { minIntervalMs: 2_000 },
+      );
+      expect(listCalls).toBe(3);
+      expect(getCalls).toBe(2);
+      expect(deltaRes.changed).toBe(true);
+      expect(deltaRes.records.map((r) => r.pkg.id)).toEqual(["wf_b"]);
+
+      // 5. Connection failure rejects cleanly without clearing cached workflows.
+      nowMs += 3_000;
+      failOffline = true;
+      await expect(
+        syncRemoteComfyWorkflowsIfChanged(
+          { baseUrl: "http://127.0.0.1:8188" },
+          { minIntervalMs: 2_000 },
+        ),
+      ).rejects.toThrow();
+      expect((await repo.list()).map((r) => r.pkg.id)).toEqual(["wf_b"]);
+    } finally {
+      nowSpy.mockRestore();
+      resetComfyUiRuntimeForTests();
+      uxp.storage = prevStorage;
+    }
+  });
 });

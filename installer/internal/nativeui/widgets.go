@@ -747,30 +747,83 @@ type SelectOption struct {
 
 // SelectOptions configures PsSelect.
 type SelectOptions struct {
-	Key              string
-	Value            string
-	Placeholder      string
-	Options          []SelectOption
-	Searchable       bool
-	SearchPlaceholder string
-	ShowGroupPills   bool
-	Disabled         bool
-	OnChange         func(value string)
+	Key                 string
+	Value               string
+	ValueFn             func() string
+	Placeholder         string
+	PlaceholderFn       func() string
+	Options             []SelectOption
+	OptionsFn           func() []SelectOption
+	Searchable          bool
+	SearchPlaceholder   string
+	SearchPlaceholderFn func() string
+	ShowGroupPills      bool
+	Disabled            bool
+	DisabledFn          func() bool
+	OnOpen              func()
+	OnChange            func(value string)
 }
 
 // PsSelect renders a Photoshop dropdown selector with a floating overlay popover
 // (never pushing surrounding layout), optional search bar, provider filter pills,
 // official brand icons, click-outside / Escape dismissal, and clean trigger toggle.
+// When ValueFn / OptionsFn are supplied on a stably mounted PsSelect, live option
+// updates reflect immediately without closing the popover or losing search/scroll.
 func PsSelect(a *AppState, opts SelectOptions) {
 	c := ui.Current()
 	reduce := c.Preferences().ReduceMotion
-	p := a.Palette()
+
+	curOptions := func() []SelectOption {
+		if opts.OptionsFn != nil {
+			return opts.OptionsFn()
+		}
+		return opts.Options
+	}
+	curValue := func() string {
+		if opts.ValueFn != nil {
+			return opts.ValueFn()
+		}
+		return opts.Value
+	}
+	curPlaceholder := func() string {
+		if opts.PlaceholderFn != nil {
+			return opts.PlaceholderFn()
+		}
+		return opts.Placeholder
+	}
+	curSearchPlaceholder := func() string {
+		if opts.SearchPlaceholderFn != nil {
+			return opts.SearchPlaceholderFn()
+		}
+		if opts.SearchPlaceholder != "" {
+			return opts.SearchPlaceholder
+		}
+		return a.T("placeholder_search_model")
+	}
+	isDisabled := func() bool {
+		if opts.DisabledFn != nil {
+			return opts.DisabledFn()
+		}
+		return opts.Disabled
+	}
 
 	open := ui.NewSignal(false)
 	query := ui.NewSignal("")
 	activeGroup := ui.NewSignal("")
+	var listScrollState *SmoothScroll
+	if opts.Key != "" {
+		listScrollState = SmoothScrollFor("select-list-" + opts.Key)
+	} else {
+		listScrollState = &SmoothScroll{State: ui.NewScrollState()}
+	}
 
-	ui.Watch(open.Get, func(isOpen, _ bool) {
+	ui.Watch(open.Get, func(isOpen, prev bool) {
+		if isOpen && !prev {
+			if opts.OnOpen != nil {
+				opts.OnOpen()
+			}
+			return
+		}
 		if !isOpen {
 			if query.Peek() != "" {
 				query.Set("")
@@ -778,32 +831,20 @@ func PsSelect(a *AppState, opts SelectOptions) {
 			if activeGroup.Peek() != "" {
 				activeGroup.Set("")
 			}
+			if listScrollState != nil && listScrollState.State != nil {
+				listScrollState.State.ScrollTo(0, 0)
+			}
 		}
 	})
 
-	selectedLabel := opts.Placeholder
-	selectedProvider := ""
-	selectedTooltip := ""
-	selectedBadge := ""
-	for _, o := range opts.Options {
-		if o.Value == opts.Value {
-			selectedLabel = o.Label
-			selectedProvider = o.ProviderID
-			selectedTooltip = o.Tooltip
-			selectedBadge = o.Badge
-			break
-		}
-	}
-	if selectedLabel == "" {
-		selectedLabel = opts.Value
-	}
+	staticDisabled := opts.Disabled && opts.DisabledFn == nil
 
 	trig := ui.ButtonBase().Style(
 		s.Width(s.Fill),
 		s.Height(28),
 		s.Padding(0, 8),
 		s.Radius(4),
-		s.Background(p.InputBg),
+		s.Background(func() s.Color { return a.Palette().InputBg }),
 		s.BorderWidth(1),
 		s.BorderColor(func() s.Color {
 			if open.Get() {
@@ -814,20 +855,37 @@ func PsSelect(a *AppState, opts SelectOptions) {
 		s.Align(s.Center),
 		s.Justify(s.SpaceBetween),
 		s.Gap(6),
-		s.Cursor(s.CursorPointer),
+		s.Opacity(func() float32 {
+			if isDisabled() {
+				return 0.45
+			}
+			return 1
+		}),
+		s.Cursor(func() s.CursorShape {
+			if isDisabled() {
+				return s.CursorDefault
+			}
+			return s.CursorPointer
+		}),
 		s.Hover(s.BorderColor(s.Palette.BorderStrong)),
 		ColorTransition(reduce),
 	)
 	if opts.Key != "" {
 		trig.Key(opts.Key)
 	}
-	if selectedTooltip != "" {
-		trig.Tooltip(selectedTooltip)
+	if opts.OptionsFn == nil && opts.ValueFn == nil {
+		for _, o := range opts.Options {
+			if o.Value == opts.Value && o.Tooltip != "" {
+				trig.Tooltip(o.Tooltip)
+				break
+			}
+		}
 	}
-	if opts.Disabled {
-		trig.Style(s.Opacity(0.45), s.Cursor(s.CursorDefault))
-	} else {
+	if !staticDisabled {
 		trig.OnClick(func() {
+			if isDisabled() {
+				return
+			}
 			open.Set(!open.Peek())
 		})
 	}
@@ -839,32 +897,51 @@ func PsSelect(a *AppState, opts SelectOptions) {
 	}, ReduceAnim(reduce, SwitchSpring))
 	trig.Children(func() {
 		ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
-			if selectedProvider != "" {
-				if svg := a.Icons.ProviderIcon(selectedProvider, p.Dark); svg != nil {
-					ui.Image(svg).Style(s.Width(14), s.Height(14), s.Shrink(0))
+			ui.Dynamic(func() {
+				pal := a.Palette()
+				val := curValue()
+				options := curOptions()
+				selectedLabel := curPlaceholder()
+				selectedProvider := ""
+				selectedBadge := ""
+				for _, o := range options {
+					if o.Value == val {
+						selectedLabel = o.Label
+						selectedProvider = o.ProviderID
+						selectedBadge = o.Badge
+						break
+					}
 				}
-			}
-			ui.Text(selectedLabel).Style(
-				s.Grow(1),
-				s.MinWidth(0),
-				s.FontSize(12),
-				s.SingleLine(true),
-				s.TextColor(p.Text),
-			)
-			if selectedBadge != "" {
-				ui.Text(selectedBadge).Style(
-					s.FontSize(10),
+				if selectedLabel == "" {
+					selectedLabel = val
+				}
+				if selectedProvider != "" {
+					if svg := a.Icons.ProviderIcon(selectedProvider, pal.Dark); svg != nil {
+						ui.Image(svg).Style(s.Width(14), s.Height(14), s.Shrink(0))
+					}
+				}
+				ui.Text(selectedLabel).Style(
+					s.Grow(1),
+					s.MinWidth(0),
+					s.FontSize(12),
 					s.SingleLine(true),
-					s.TextColor(p.Warning),
-					s.Shrink(0),
+					s.TextColor(pal.Text),
 				)
-			}
+				if selectedBadge != "" {
+					ui.Text(selectedBadge).Style(
+						s.FontSize(10),
+						s.SingleLine(true),
+						s.TextColor(pal.Warning),
+						s.Shrink(0),
+					)
+				}
+			})
 		})
 		if svg := a.Icons.Get(IconChevronDown); svg != nil {
 			ui.Icon(svg).Style(
 				s.Width(12),
 				s.Height(12),
-				s.TextColor(p.TextSubtle),
+				s.TextColor(func() s.Color { return a.Palette().TextSubtle }),
 				s.Shrink(0),
 				ui.LivePose(func() s.Transform {
 					return s.Transform{Rotate: chevDeg.Get()}
@@ -873,7 +950,7 @@ func PsSelect(a *AppState, opts SelectOptions) {
 		}
 	})
 
-	if opts.Disabled {
+	if staticDisabled {
 		return
 	}
 
@@ -892,29 +969,38 @@ func PsSelect(a *AppState, opts SelectOptions) {
 		)
 
 		ui.Column().Style(s.Width(s.Fill), s.MaxHeight(278)).Children(func() {
-			// Collect unique groups preserving original order.
-			var groups []string
-			seenGroup := map[string]bool{}
-			for _, o := range opts.Options {
-				if o.Group != "" && !seenGroup[o.Group] {
-					seenGroup[o.Group] = true
-					groups = append(groups, o.Group)
-				}
-			}
-
-			if opts.ShowGroupPills && len(groups) > 1 {
-				ui.Row().Style(
-					s.Width(s.Fill),
-					s.Wrap(true),
-					s.Gap(4),
-					s.Padding(6),
-					s.BorderWidth(0, 0, 1, 0),
-					s.BorderColor(pp.Divider),
-					s.Shrink(0),
-				).Children(func() {
-					ui.Dynamic(func() {
-						pal := a.Palette()
-						curG := activeGroup.Get()
+			if opts.ShowGroupPills {
+				ui.Dynamic(func() {
+					options := curOptions()
+					var groups []string
+					seenGroup := map[string]bool{}
+					for _, o := range options {
+						if o.Group != "" && !seenGroup[o.Group] {
+							seenGroup[o.Group] = true
+							groups = append(groups, o.Group)
+						}
+					}
+					if len(groups) <= 1 {
+						if activeGroup.Peek() != "" {
+							a.PostUI(func() { activeGroup.Set("") })
+						}
+						return
+					}
+					curG := activeGroup.Get()
+					if curG != "" && !seenGroup[curG] {
+						a.PostUI(func() { activeGroup.Set("") })
+						curG = ""
+					}
+					pal := a.Palette()
+					ui.Row().Style(
+						s.Width(s.Fill),
+						s.Wrap(true),
+						s.Gap(4),
+						s.Padding(6),
+						s.BorderWidth(0, 0, 1, 0),
+						s.BorderColor(pal.Divider),
+						s.Shrink(0),
+					).Children(func() {
 						renderPill := func(gVal, label string) {
 							isAct := curG == gVal
 							bg := pal.Surface
@@ -952,22 +1038,18 @@ func PsSelect(a *AppState, opts SelectOptions) {
 					s.Width(s.Fill),
 					s.Padding(5, 6),
 					s.BorderWidth(0, 0, 1, 0),
-					s.BorderColor(pp.Divider),
+					s.BorderColor(func() s.Color { return a.Palette().Divider }),
 					s.Align(s.Center),
 					s.Gap(5),
 					s.Shrink(0),
 				).Children(func() {
 					if svg := a.Icons.Get(IconSearch); svg != nil {
-						ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(pp.TextSubtle), s.Shrink(0))
-					}
-					ph := opts.SearchPlaceholder
-					if ph == "" {
-						ph = a.T("placeholder_search_model")
+						ui.Icon(svg).Style(s.Width(12), s.Height(12), s.TextColor(func() s.Color { return a.Palette().TextSubtle }), s.Shrink(0))
 					}
 					PsTextField(a, TextFieldOptions{
-						Value:       query,
-						Placeholder: ph,
-						Compact:     true,
+						Value:         query,
+						PlaceholderFn: curSearchPlaceholder,
+						Compact:       true,
 					})
 				})
 			}
@@ -978,15 +1060,17 @@ func PsSelect(a *AppState, opts SelectOptions) {
 				s.Padding(4),
 				s.Gap(1),
 			)
-			AttachSmoothScroll(listScroll, "select-list-"+opts.Key, reduce)
+			listScrollState.Attach(listScroll, reduce)
 			listScroll.Children(func() {
 				ui.Dynamic(func() {
 					pal := a.Palette()
+					options := curOptions()
+					val := curValue()
 					q := strings.ToLower(strings.TrimSpace(query.Get()))
 					grpFilter := activeGroup.Get()
 					lastGroup := ""
 					shown := 0
-					for _, item := range opts.Options {
+					for _, item := range options {
 						opt := item
 						if grpFilter != "" && opt.Group != grpFilter {
 							continue
@@ -1018,7 +1102,7 @@ func PsSelect(a *AppState, opts SelectOptions) {
 							})
 						}
 						shown++
-						selected := opt.Value == opts.Value
+						selected := opt.Value == val
 						rowBg := s.Transparent
 						if selected {
 							rowBg = pal.AccentSoft
@@ -1067,7 +1151,7 @@ func PsSelect(a *AppState, opts SelectOptions) {
 						row.OnClick(func() {
 							open.Set(false)
 							a.RestorePhotoshopFocus()
-							if opts.OnChange != nil && opt.Value != opts.Value {
+							if opts.OnChange != nil && opt.Value != curValue() {
 								opts.OnChange(opt.Value)
 							}
 						})

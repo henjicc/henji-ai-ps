@@ -1943,12 +1943,55 @@ func renderComfyDetailSubpage(a *AppState, sc *SettingsController) {
 // =========================================================================
 
 func renderDefaultsTab(a *AppState, sc *SettingsController) {
-	ui.Dynamic(func() {
-		snap := a.Snapshot.Get()
-		if snap == nil {
-			return
-		}
-		renderDefaultsTabBody(a, sc, snap)
+	defScroll := ui.ScrollView().Style(
+		s.Width(s.Fill), s.Height(s.Fill),
+		s.Padding(0), s.Gap(0),
+	)
+	AttachSmoothScroll(defScroll, "settings-defaults", ui.Current() != nil && ui.Current().Preferences().ReduceMotion)
+	defScroll.Children(func() {
+		// Default Create Model (stably mounted so live ComfyUI auto-sync updates never close the dropdown)
+		ui.Dynamic(func() {
+			renderInspectorHeader(a, a.T("label_default_create_model"), "", "", nil)
+		})
+		ui.Column().Style(
+			s.Width(s.Fill), s.Padding(10, 10, 12, 10), s.Gap(8),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(func() s.Color { return a.Palette().Divider }), s.Shrink(0),
+		).Children(func() {
+			PsSelect(a, SelectOptions{
+				Key: "settings-default-model-select",
+				ValueFn: func() string {
+					if snap := a.Snapshot.Get(); snap != nil {
+						return snap.Settings.DefaultModelID
+					}
+					return ""
+				},
+				OptionsFn: func() []SelectOption {
+					snap := a.Snapshot.Get()
+					if snap == nil {
+						return nil
+					}
+					opts := make([]SelectOption, 0, len(snap.VisibleModels))
+					for _, m := range snap.VisibleModels {
+						opts = append(opts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
+					}
+					return opts
+				},
+				Searchable:     true,
+				ShowGroupPills: true,
+				OnOpen:         func() { a.TriggerComfyAutoSyncOnDropdownOpen() },
+				OnChange: func(id string) {
+					a.RPC("models.setDefault", map[string]any{"modelId": id}, nil, nil)
+				},
+			})
+		})
+
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
+			}
+			renderDefaultsTabBody(a, sc, snap)
+		})
 	})
 }
 
@@ -1957,31 +2000,7 @@ func renderDefaultsTabBody(a *AppState, sc *SettingsController, snap *HostSnapsh
 	st := snap.Settings
 	uni := sc.Unified.Get()
 
-	defScroll := ui.ScrollView().Style(
-		s.Width(s.Fill), s.Height(s.Fill),
-		s.Padding(0), s.Gap(0),
-	)
-	AttachSmoothScroll(defScroll, "settings-defaults", ui.Current() != nil && ui.Current().Preferences().ReduceMotion)
-	defScroll.Children(func() {
-		// Default Create Model
-		renderInspectorHeader(a, a.T("label_default_create_model"), "", "", nil)
-		ui.Column().Style(
-			s.Width(s.Fill), s.Padding(10, 10, 12, 10), s.Gap(8),
-			s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
-		).Children(func() {
-			opts := make([]SelectOption, 0, len(snap.VisibleModels))
-			for _, m := range snap.VisibleModels {
-				opts = append(opts, SelectOption{Value: m.ID, Label: m.Name, Group: m.Provider, ProviderID: m.ProviderID})
-			}
-			PsSelect(a, SelectOptions{
-				Value: st.DefaultModelID, Options: opts, Searchable: true, ShowGroupPills: true,
-				OnChange: func(id string) {
-					a.RPC("models.setDefault", map[string]any{"modelId": id}, nil, nil)
-				},
-			})
-		})
-
-		// Prompt Optimization section
+	// Prompt Optimization section
 		renderInspectorHeader(a, a.T("settings_section_prompt_polish"), "", a.T("settings_manage_providers"), func() {
 			a.SettingsFilter.Set(FilterLLM)
 			a.SelectSettingsTab(SettingsTabProviders)
@@ -2093,7 +2112,6 @@ func renderDefaultsTabBody(a *AppState, sc *SettingsController, snap *HostSnapsh
 				})
 			})
 		})
-	})
 }
 
 // =========================================================================

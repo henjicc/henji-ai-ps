@@ -270,8 +270,9 @@ func (a *AppState) ExpandFromBall() {
 		a.collapseMu.RUnlock()
 		if fn != nil {
 			fn(false)
-		} else {
+		} else if a.Collapsed.Peek() {
 			a.Collapsed.Set(false)
+			a.TriggerComfyAutoSync(nil)
 		}
 	})
 }
@@ -301,6 +302,9 @@ func (a *AppState) ToggleCollapse() {
 			fn(next)
 		} else {
 			a.Collapsed.Set(next)
+			if !next {
+				a.TriggerComfyAutoSync(nil)
+			}
 		}
 	})
 }
@@ -1039,6 +1043,40 @@ func (a *AppState) RestorePhotoshopFocus() {
 	}
 }
 
+const comfyDropdownAutoSyncMinIntervalMs = 2000
+
+// CanTriggerComfyAutoSync reports whether ComfyUI is enabled with a non-empty base URL
+// in the current host snapshot.
+func (a *AppState) CanTriggerComfyAutoSync() bool {
+	snap := a.Snapshot.Peek()
+	return snap != nil &&
+		snap.Settings.ComfyConfig.Enabled &&
+		strings.TrimSpace(snap.Settings.ComfyConfig.BaseURL) != ""
+}
+
+// TriggerComfyAutoSync fires a silent, non-blocking comfy.autoSync RPC when ComfyUI is
+// configured. Passing nil reuses the host's default 15s cooldown and in-flight coalescing;
+// user-initiated dropdown opens pass an explicit shorter minIntervalMs without forcing
+// full workflow package downloads.
+func (a *AppState) TriggerComfyAutoSync(minIntervalMs *int) bool {
+	if !a.CanTriggerComfyAutoSync() {
+		return false
+	}
+	var args any
+	if minIntervalMs != nil && *minIntervalMs >= 0 {
+		args = map[string]any{"minIntervalMs": *minIntervalMs}
+	}
+	a.RPC("comfy.autoSync", args, nil, nil)
+	return true
+}
+
+// TriggerComfyAutoSyncOnDropdownOpen triggers a lightweight fingerprint-only ComfyUI
+// workflow check when the user opens a model selector that can list ComfyUI models.
+func (a *AppState) TriggerComfyAutoSyncOnDropdownOpen() bool {
+	ms := comfyDropdownAutoSyncMinIntervalMs
+	return a.TriggerComfyAutoSync(&ms)
+}
+
 // StartBackgroundServices runs periodic silent update checks, ComfyUI auto-sync, and the 1s
 // progress heartbeat for running tasks until stopCh closes.
 func (a *AppState) StartBackgroundServices(stopCh <-chan struct{}) {
@@ -1087,9 +1125,6 @@ func (a *AppState) StartBackgroundServices(stopCh <-chan struct{}) {
 			return
 		case <-time.After(1500 * time.Millisecond):
 		}
-		snap := a.Snapshot.Peek()
-		if snap != nil && snap.Settings.ComfyConfig.Enabled && strings.TrimSpace(snap.Settings.ComfyConfig.BaseURL) != "" {
-			a.RPC("comfy.autoSync", nil, nil, nil)
-		}
+		a.TriggerComfyAutoSync(nil)
 	}()
 }

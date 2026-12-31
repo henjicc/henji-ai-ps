@@ -170,9 +170,17 @@ export const comfyRpcHandlers: RpcHandlers = {
   },
   "comfy.autoSync": async (args) => {
     const force = Boolean(args?.force);
+    const rawMinInterval = args?.minIntervalMs;
+    const minIntervalMs =
+      typeof rawMinInterval === "number" &&
+      Number.isFinite(rawMinInterval) &&
+      rawMinInterval >= 0
+        ? rawMinInterval
+        : undefined;
     const shared = await syncComfySharedConfigBeforeRead({ force });
     const res = await syncRemoteComfyWorkflowsIfChanged(undefined, {
       force: force || shared.enabledChanged || shared.endpointChanged,
+      ...(minIntervalMs !== undefined ? { minIntervalMs } : {}),
     });
     const cachedCaps = getCachedComfyCapabilities(getComfyUiConfig().baseUrl);
     if (cachedCaps?.nodeVersion && cachedCaps.nodeVersion !== "unknown") {
