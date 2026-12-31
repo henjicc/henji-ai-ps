@@ -92,11 +92,14 @@ export {
 } from "./workflow-to-model";
 
 export {
+  classifyMissingComfyNodes,
   collectOutputsFromHistory,
   ComfyUiGenerationBridge,
   compileRuntimePrompt,
+  enrichPreflightMissingNodes,
   extractHeavyModelWeights,
   formatPreflightBlockMessage,
+  formatPreflightMissingNodeFixes,
   shouldFreeVramOnWorkflowSwitch,
   type ComfyExecutedWorkflowSignature,
   type ComfyExecutionRequest,

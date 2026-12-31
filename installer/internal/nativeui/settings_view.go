@@ -1921,7 +1921,7 @@ func renderComfyDetailSubpage(a *AppState, sc *SettingsController) {
 						})
 
 						if pre := sc.ComfyPreflightRes.Get(); pre != nil && sc.ComfyPreflightID.Get() == rec.ID {
-							renderComfyPreflightCard(a, pre, sc.ComfyOverrides, busy, "", func(ov map[string]string) {
+							renderComfyPreflightCard(a, rec.ID, pre, sc.ComfyOverrides, busy, "", func(ov map[string]string) {
 								a.RPC("comfy.saveModelOverrides", map[string]any{"workflowId": rec.ID, "overrides": ov}, nil, func(err error) {
 									if err != nil {
 										a.PushToast("error", a.T("error_save_failed"))

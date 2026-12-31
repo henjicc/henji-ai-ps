@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1217,7 +1218,7 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 				}
 
 				if pre := cc.PreflightBlock.Get(); pre != nil {
-					renderComfyPreflightCard(a, pre, cc.PreflightOverrides, cc.PreflightBusy.Get(), a.T("comfy_preflight_apply_retry"), func(overrides map[string]string) {
+					renderComfyPreflightCard(a, cc.PreflightWorkflowID.Get(), pre, cc.PreflightOverrides, cc.PreflightBusy.Get(), a.T("comfy_preflight_apply_retry"), func(overrides map[string]string) {
 						wfID := cc.PreflightWorkflowID.Peek()
 						if wfID == "" {
 							return
@@ -2170,8 +2171,73 @@ func initPreflightOverrides(pre *ComfyPreflightResult) map[string]string {
 	return out
 }
 
+func buildComfyWorkflowOpenURL(baseURL, workflowID string) (string, bool) {
+	raw := strings.TrimSpace(baseURL)
+	wfID := strings.TrimSpace(workflowID)
+	if raw == "" || wfID == "" || strings.ContainsAny(raw, "\r\n\x00") || strings.ContainsAny(wfID, "\r\n\x00") {
+		return "", false
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if (scheme != "http" && scheme != "https") || parsed.Host == "" || parsed.User != nil {
+		return "", false
+	}
+	cleanPath := strings.TrimRight(parsed.Path, "/")
+	base := fmt.Sprintf("%s://%s%s", scheme, parsed.Host, cleanPath)
+	return base + "/?henjicc_open=" + url.QueryEscape(wfID), true
+}
+
+func openSafeHTTPURL(a *AppState, raw string) bool {
+	u := strings.TrimSpace(raw)
+	if strings.ContainsAny(u, "\r\n\x00") {
+		return false
+	}
+	low := strings.ToLower(u)
+	if !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, "https://") {
+		return false
+	}
+	c := ui.Current()
+	if c == nil && a != nil {
+		a.uiCtxMu.RLock()
+		c = a.uiCtx
+		a.uiCtxMu.RUnlock()
+	}
+	if c == nil {
+		return false
+	}
+	c.OpenURL(u)
+	return true
+}
+
+func preflightMissingNodeFixes(a *AppState, pre *ComfyPreflightResult) []string {
+	if pre == nil || pre.MissingNodesBySource == nil {
+		return nil
+	}
+	src := pre.MissingNodesBySource
+	var fixes []string
+	if len(src.Core) > 0 {
+		ver := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(pre.ComfyUIVersion), "v"), "V")
+		if ver != "" {
+			fixes = append(fixes, a.T("comfy_preflight_fix_core_with_version", "version", ver))
+		} else {
+			fixes = append(fixes, a.T("comfy_preflight_fix_core"))
+		}
+	}
+	if len(src.Henjicc) > 0 {
+		fixes = append(fixes, a.T("comfy_preflight_fix_henjicc"))
+	}
+	if len(src.ThirdParty) > 0 {
+		fixes = append(fixes, a.T("comfy_preflight_fix_third_party"))
+	}
+	return fixes
+}
+
 func renderComfyPreflightCard(
 	a *AppState,
+	workflowID string,
 	pre *ComfyPreflightResult,
 	overridesSig *ui.Signal[map[string]string],
 	busy bool,
@@ -2183,6 +2249,16 @@ func renderComfyPreflightCard(
 	draft := overridesSig.Get()
 	if draft == nil {
 		draft = map[string]string{}
+	}
+
+	var comfyBaseURL string
+	if snap := a.Snapshot.Get(); snap != nil {
+		comfyBaseURL = snap.Settings.ComfyConfig.BaseURL
+	}
+	hasThirdPartyMissing := pre.MissingNodesBySource != nil && len(pre.MissingNodesBySource.ThirdParty) > 0
+	openComfyURL, canOpenInComfy := "", false
+	if hasThirdPartyMissing {
+		openComfyURL, canOpenInComfy = buildComfyWorkflowOpenURL(comfyBaseURL, workflowID)
 	}
 
 	ui.Column().Style(
@@ -2202,8 +2278,28 @@ func renderComfyPreflightCard(
 		})
 
 		if len(pre.MissingNodes) > 0 {
+			fixes := preflightMissingNodeFixes(a, pre)
+			for _, fix := range fixes {
+				ui.Text(fix).Style(s.FontSize(11), s.TextColor(p.Text))
+			}
+			nodesColor := p.DangerText
+			if len(fixes) > 0 {
+				nodesColor = p.TextSubtle
+			}
 			ui.Text(a.T("comfy_preflight_missing_nodes", "nodes", strings.Join(pre.MissingNodes, ", "))).
-				Style(s.FontSize(11), s.TextColor(p.DangerText))
+				Style(s.FontSize(11), s.TextColor(nodesColor))
+			if canOpenInComfy {
+				targetURL := openComfyURL
+				ui.Row().Style(s.Width(s.Fill), s.Justify(s.Start)).Children(func() {
+					PsButton(a, ButtonOptions{
+						Label:   a.T("comfy_preflight_open_in_comfy"),
+						Icon:    IconExternalLink,
+						Small:   true,
+						Variant: BtnSecondary,
+						OnClick: func() { openSafeHTTPURL(a, targetURL) },
+					})
+				})
+			}
 		}
 
 		canApply := false

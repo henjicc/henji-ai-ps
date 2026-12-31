@@ -11,6 +11,7 @@ import {
   type ComfyOutputRole,
   type ComfyParamBinding,
   type ComfyPostProcessMode,
+  type ComfyPreflightMissingNodesBySource,
   type ComfyPreflightResult,
   type ComfyPromptNode,
   type ComfySizeInputBinding,
@@ -518,6 +519,168 @@ export function buildEffectivePackageForPreflight(
   return { effectivePkg: cloned, originalRequestedByEffectiveKey };
 }
 
+type MissingNodeSourceKind = "core" | "henjicc" | "thirdParty";
+
+function classifyCnrId(raw: string): MissingNodeSourceKind | null {
+  const norm = raw.trim().toLowerCase();
+  if (!norm) return null;
+  if (norm === "comfy-core") return "core";
+  if (norm === "comfyui-henjicc") return "henjicc";
+  return "thirdParty";
+}
+
+function collectUiWorkflowCnrIds(
+  uiWorkflow: Record<string, unknown> | null | undefined,
+): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!isPlainObject(uiWorkflow)) return out;
+
+  const visited = new Set<unknown>();
+  const collectNodes = (rawNodes: unknown): void => {
+    if (!Array.isArray(rawNodes)) return;
+    for (const item of rawNodes) {
+      if (!isPlainObject(item)) continue;
+      const nodeType = typeof item.type === "string" ? item.type.trim() : "";
+      if (!nodeType || out.has(nodeType)) continue;
+      const props = isPlainObject(item.properties) ? item.properties : null;
+      const cnrId =
+        props && typeof props.cnr_id === "string" ? props.cnr_id.trim() : "";
+      if (cnrId) {
+        out.set(nodeType, cnrId);
+      }
+    }
+  };
+
+  const visitGraph = (graph: unknown): void => {
+    if (!isPlainObject(graph) || visited.has(graph)) return;
+    visited.add(graph);
+    collectNodes(graph.nodes);
+
+    const defs = isPlainObject(graph.definitions) ? graph.definitions : null;
+    const subgraphs = defs?.subgraphs;
+    if (Array.isArray(subgraphs)) {
+      for (const sg of subgraphs) {
+        visitGraph(sg);
+      }
+    } else if (isPlainObject(subgraphs)) {
+      for (const sg of Object.values(subgraphs)) {
+        visitGraph(sg);
+      }
+    }
+  };
+
+  visitGraph(uiWorkflow);
+  return out;
+}
+
+export function classifyMissingComfyNodes(
+  missingNodes: readonly string[],
+  pkg: Pick<HenjiWorkflowPackage, "id" | "prompt" | "uiWorkflow">,
+): ComfyPreflightMissingNodesBySource {
+  const result: ComfyPreflightMissingNodesBySource = {
+    core: [],
+    henjicc: [],
+    thirdParty: [],
+  };
+  if (missingNodes.length === 0) return result;
+
+  const promptCnrByClass = new Map<string, string>();
+  for (const node of Object.values(pkg.prompt)) {
+    if (!node || typeof node.class_type !== "string") continue;
+    if (promptCnrByClass.has(node.class_type)) continue;
+    const cnrId =
+      isPlainObject(node._meta) && typeof node._meta.cnr_id === "string"
+        ? node._meta.cnr_id.trim()
+        : "";
+    if (cnrId) {
+      promptCnrByClass.set(node.class_type, cnrId);
+    }
+  }
+
+  const uiCnrByClass = collectUiWorkflowCnrIds(pkg.uiWorkflow);
+  const isOfficialTemplate = pkg.id.startsWith("henji_");
+  const seen = new Set<string>();
+
+  for (const rawCls of missingNodes) {
+    const cls = rawCls.trim();
+    if (!cls || seen.has(cls)) continue;
+    seen.add(cls);
+
+    const fromPrompt = promptCnrByClass.get(cls);
+    const promptSource = fromPrompt ? classifyCnrId(fromPrompt) : null;
+    if (promptSource) {
+      result[promptSource].push(cls);
+      continue;
+    }
+
+    const fromUi = uiCnrByClass.get(cls);
+    const uiSource = fromUi ? classifyCnrId(fromUi) : null;
+    if (uiSource) {
+      result[uiSource].push(cls);
+      continue;
+    }
+
+    if (cls.startsWith("Henjicc")) {
+      result.henjicc.push(cls);
+    } else if (isOfficialTemplate) {
+      result.core.push(cls);
+    } else {
+      result.thirdParty.push(cls);
+    }
+  }
+
+  return result;
+}
+
+export function enrichPreflightMissingNodes(
+  preflight: ComfyPreflightResult,
+  pkg: Pick<HenjiWorkflowPackage, "id" | "prompt" | "uiWorkflow">,
+  comfyuiVersion?: string,
+): ComfyPreflightResult {
+  if (preflight.missingNodes.length === 0) {
+    return preflight;
+  }
+  const missingNodesBySource =
+    preflight.missingNodesBySource ??
+    classifyMissingComfyNodes(preflight.missingNodes, pkg);
+  const resolvedVersion =
+    (typeof preflight.comfyuiVersion === "string" &&
+      preflight.comfyuiVersion.trim()) ||
+    (typeof comfyuiVersion === "string" && comfyuiVersion.trim()) ||
+    "";
+  return {
+    ...preflight,
+    missingNodesBySource,
+    ...(resolvedVersion ? { comfyuiVersion: resolvedVersion } : {}),
+  };
+}
+
+export function formatPreflightMissingNodeFixes(
+  preflight: Pick<
+    ComfyPreflightResult,
+    "missingNodesBySource" | "comfyuiVersion"
+  >,
+): string[] {
+  const bySource = preflight.missingNodesBySource;
+  if (!bySource) return [];
+  const fixes: string[] = [];
+  if (bySource.core.length > 0) {
+    const version = (preflight.comfyuiVersion ?? "").trim().replace(/^v/i, "");
+    fixes.push(
+      version
+        ? t("comfy_preflight_fix_core_with_version", { version })
+        : t("comfy_preflight_fix_core"),
+    );
+  }
+  if (bySource.henjicc.length > 0) {
+    fixes.push(t("comfy_preflight_fix_henjicc"));
+  }
+  if (bySource.thirdParty.length > 0) {
+    fixes.push(t("comfy_preflight_fix_third_party"));
+  }
+  return fixes;
+}
+
 export function formatPreflightBlockMessage(preflight: ComfyPreflightResult): string {
   const parts: string[] = [];
   if (preflight.missingNodes.length > 0) {
@@ -526,6 +689,7 @@ export function formatPreflightBlockMessage(preflight: ComfyPreflightResult): st
         nodes: preflight.missingNodes.join(", "),
       }),
     );
+    parts.push(...formatPreflightMissingNodeFixes(preflight));
   }
   if (preflight.missingModels.length > 0) {
     parts.push(
@@ -1566,9 +1730,14 @@ export class ComfyUiGenerationBridge {
     }
 
     if (preflight && !preflight.ok) {
+      const enriched = enrichPreflightMissingNodes(
+        preflight,
+        effectiveWorkflow,
+        caps.comfyuiVersion,
+      );
       throw new ComfyClientError(
         "preflight_failed",
-        formatPreflightBlockMessage(preflight),
+        formatPreflightBlockMessage(enriched),
       );
     }
 

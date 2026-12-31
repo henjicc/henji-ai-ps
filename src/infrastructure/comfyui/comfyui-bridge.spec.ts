@@ -11,10 +11,12 @@ import type { GenerationCheckpoint } from "../../core/types/generation-checkpoin
 import { ComfyClientError, ComfyUiClient, type ComfyFetch } from "./client";
 import {
   buildEffectivePackageForPreflight,
+  classifyMissingComfyNodes,
   collectOutputsFromHistory,
   ComfyUiGenerationBridge,
   compileRuntimePrompt,
   extractHeavyModelWeights,
+  formatPreflightBlockMessage,
   shouldFreeVramOnWorkflowSwitch,
 } from "./comfyui-bridge";
 import { analyzeComfyApiPrompt } from "./graph-analyzer";
@@ -1343,6 +1345,223 @@ describe("ComfyUiGenerationBridge", () => {
       );
       expect(passed.ok).toBe(true);
       expect(passed.missingModels).toEqual([]);
+    } finally {
+      resetComfyUiRuntimeForTests();
+      uxp.storage = prevStorage;
+    }
+  });
+
+  it("classifies missing nodes across _meta.cnr_id, uiWorkflow subgraphs, official templates, and no-uiWorkflow graphs", () => {
+    // 1. API prompt _meta.cnr_id takes precedence (including overriding henji_ fallback for user-added 3rd-party nodes)
+    const fromMeta = classifyMissingComfyNodes(
+      ["Ideogram46Snapback", "CustomHenjiccBridge", "RgthreeLoraLoader"],
+      {
+        id: "henji_ideogram46_dual",
+        prompt: {
+          "1": {
+            class_type: "Ideogram46Snapback",
+            inputs: {},
+            _meta: { cnr_id: "comfy-core", ver: "0.49.0" },
+          },
+          "2": {
+            class_type: "CustomHenjiccBridge",
+            inputs: {},
+            _meta: { cnr_id: "comfyui-henjicc", ver: "0.3.0" },
+          },
+          "3": {
+            class_type: "RgthreeLoraLoader",
+            inputs: {},
+            _meta: { cnr_id: "rgthree-comfy", ver: "1.0.0" },
+          },
+        },
+        uiWorkflow: null,
+      },
+    );
+    expect(fromMeta).toEqual({
+      core: ["Ideogram46Snapback"],
+      henjicc: ["CustomHenjiccBridge"],
+      thirdParty: ["RgthreeLoraLoader"],
+    });
+
+    // 2. uiWorkflow nodes + definitions.subgraphs properties.cnr_id
+    const fromUi = classifyMissingComfyNodes(
+      ["TopCoreNode", "SubgraphCoreNode", "SubgraphCustomNode"],
+      {
+        id: "wf_user_subgraph",
+        prompt: {
+          "1": { class_type: "TopCoreNode", inputs: {} },
+          "2": { class_type: "SubgraphCoreNode", inputs: {} },
+          "3": { class_type: "SubgraphCustomNode", inputs: {} },
+        },
+        uiWorkflow: {
+          nodes: [
+            { id: 1, type: "TopCoreNode", properties: { cnr_id: "comfy-core" } },
+          ],
+          definitions: {
+            subgraphs: [
+              {
+                id: "sg-1",
+                nodes: [
+                  { id: 10, type: "SubgraphCoreNode", properties: { cnr_id: "comfy-core" } },
+                  { id: 11, type: "SubgraphCustomNode", properties: { cnr_id: "comfyui-impact-pack" } },
+                ],
+              },
+            ],
+          },
+        },
+      },
+    );
+    expect(fromUi).toEqual({
+      core: ["TopCoreNode", "SubgraphCoreNode"],
+      henjicc: [],
+      thirdParty: ["SubgraphCustomNode"],
+    });
+
+    // 3. Official henji_ template without cnr_id or uiWorkflow: non-Henjicc => core, Henjicc* => henjicc
+    const fromOfficial = classifyMissingComfyNodes(
+      ["Ideogram46Snapback", "HenjiccSuperLoader"],
+      {
+        id: "henji_ideogram46_dual",
+        prompt: {
+          "1": { class_type: "Ideogram46Snapback", inputs: {} },
+          "2": { class_type: "HenjiccSuperLoader", inputs: {} },
+        },
+        uiWorkflow: null,
+      },
+    );
+    expect(fromOfficial).toEqual({
+      core: ["Ideogram46Snapback"],
+      henjicc: ["HenjiccSuperLoader"],
+      thirdParty: [],
+    });
+
+    // 4. User workflow without uiWorkflow or cnr_id: Henjicc* => henjicc, others => thirdParty
+    const fromUserNoUi = classifyMissingComfyNodes(
+      ["HenjiccPSOutput", "ThirdPartyMagicNode"],
+      {
+        id: "wf_custom_no_ui",
+        prompt: {
+          "1": { class_type: "HenjiccPSOutput", inputs: {} },
+          "2": { class_type: "ThirdPartyMagicNode", inputs: {} },
+        },
+      },
+    );
+    expect(fromUserNoUi).toEqual({
+      core: [],
+      henjicc: ["HenjiccPSOutput"],
+      thirdParty: ["ThirdPartyMagicNode"],
+    });
+  });
+
+  it("enriches missing node sources on both online preflight and /object_info fallback and formats fixes", async () => {
+    const pkg = analyzeComfyApiPrompt(
+      {
+        "1": {
+          class_type: "Ideogram46Snapback",
+          inputs: {},
+          _meta: { cnr_id: "comfy-core", ver: "0.49.0" },
+        },
+        "2": { class_type: "HenjiccSuperLoader", inputs: {} },
+        "3": { class_type: "CustomMysteryNode", inputs: {} },
+        "4": { class_type: "SaveImage", inputs: { images: ["1", 0] } },
+      },
+      { id: "wf_mix_missing", name: "Mixed Missing" },
+    );
+
+    const storage = createMemoryWorkflowFileStorage();
+    const repo = new ComfyWorkflowRepository({ storage });
+    await repo.upsert(pkg, { source: "synced" });
+
+    const prevStorage = uxp.storage;
+    const memStore = new Map<string, string>();
+    uxp.storage = {
+      localStorage: {
+        getItem: (k: string) => memStore.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          memStore.set(k, v);
+        },
+        removeItem: (k: string) => {
+          memStore.delete(k);
+        },
+      },
+    } as unknown as typeof uxp.storage;
+
+    try {
+      // Online preflight path
+      const onlineClient = new ComfyUiClient({
+        fetchImpl: async (url) => {
+          const pathname = new URL(String(url)).pathname;
+          if (pathname === "/henjicc/ps/capabilities") {
+            return jsonResponse({
+              bridgeAvailable: true,
+              protocolVersion: 1,
+              preflight: true,
+              comfyuiVersion: "0.47.0",
+            });
+          }
+          if (pathname === "/henjicc/ps/preflight") {
+            return jsonResponse({
+              ok: false,
+              missingNodes: ["Ideogram46Snapback", "HenjiccSuperLoader", "CustomMysteryNode"],
+              missingModels: [],
+              pathRemaps: {},
+            });
+          }
+          return new Response("Not Found", { status: 404 });
+        },
+      });
+      configureComfyUiRuntimeForTests({ client: onlineClient, repository: repo });
+
+      const onlineRes = await runComfyWorkflowPreflight("wf_mix_missing", {
+        baseUrl: "http://127.0.0.1:8188",
+      });
+      expect(onlineRes.comfyuiVersion).toBe("0.47.0");
+      expect(onlineRes.missingNodesBySource).toEqual({
+        core: ["Ideogram46Snapback"],
+        henjicc: ["HenjiccSuperLoader"],
+        thirdParty: ["CustomMysteryNode"],
+      });
+
+      const msgWithVer = formatPreflightBlockMessage(onlineRes);
+      expect(msgWithVer).toContain("Ideogram46Snapback");
+      expect(msgWithVer).toContain("v0.47.0");
+      expect(msgWithVer).toContain("ComfyUI");
+
+      const msgWithoutVer = formatPreflightBlockMessage({
+        ...onlineRes,
+        comfyuiVersion: undefined,
+      });
+      expect(msgWithoutVer).not.toContain("v0.47.0");
+      expect(msgWithoutVer).toContain("Ideogram46Snapback");
+
+      // Vanilla /object_info fallback path
+      resetComfyUiRuntimeForTests();
+      const vanillaClient = new ComfyUiClient({
+        fetchImpl: async (url) => {
+          const pathname = new URL(String(url)).pathname;
+          if (pathname === "/henjicc/ps/capabilities") {
+            return new Response("Not Found", { status: 404 });
+          }
+          if (pathname === "/system_stats") {
+            return jsonResponse({ system: { comfyui_version: "0.46.2" } });
+          }
+          if (pathname.startsWith("/object_info")) {
+            return jsonResponse({ SaveImage: { input: { required: {} } } });
+          }
+          return new Response("Not Found", { status: 404 });
+        },
+      });
+      configureComfyUiRuntimeForTests({ client: vanillaClient, repository: repo });
+
+      const fallbackRes = await runComfyWorkflowPreflight("wf_mix_missing", {
+        baseUrl: "http://127.0.0.1:8188",
+      });
+      expect(fallbackRes.comfyuiVersion).toBe("0.46.2");
+      expect(fallbackRes.missingNodesBySource).toEqual({
+        core: ["Ideogram46Snapback"],
+        henjicc: ["HenjiccSuperLoader"],
+        thirdParty: ["CustomMysteryNode"],
+      });
     } finally {
       resetComfyUiRuntimeForTests();
       uxp.storage = prevStorage;

@@ -737,12 +737,21 @@ type ComfyPreflightMissingModel struct {
 	AvailableOptions []string `json:"availableOptions,omitempty"`
 }
 
+// ComfyPreflightMissingNodesBySource mirrors core/types/comfyui ComfyPreflightMissingNodesBySource.
+type ComfyPreflightMissingNodesBySource struct {
+	Core       []string `json:"core,omitempty"`
+	Henjicc    []string `json:"henjicc,omitempty"`
+	ThirdParty []string `json:"thirdParty,omitempty"`
+}
+
 // ComfyPreflightResult mirrors core/types/comfyui ComfyPreflightResult.
 type ComfyPreflightResult struct {
-	OK            bool                         `json:"ok"`
-	MissingNodes  []string                     `json:"missingNodes"`
-	MissingModels []ComfyPreflightMissingModel `json:"missingModels"`
-	Error         string                       `json:"error,omitempty"`
+	OK                   bool                                `json:"ok"`
+	MissingNodes         []string                            `json:"missingNodes"`
+	MissingNodesBySource *ComfyPreflightMissingNodesBySource `json:"missingNodesBySource,omitempty"`
+	ComfyUIVersion       string                              `json:"comfyuiVersion,omitempty"`
+	MissingModels        []ComfyPreflightMissingModel        `json:"missingModels"`
+	Error                string                              `json:"error,omitempty"`
 }
 
 // ComfySystemTelemetry mirrors core/types/comfyui ComfySystemTelemetry.

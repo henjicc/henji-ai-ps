@@ -34,6 +34,7 @@ import {
 import {
   buildEffectivePackageForPreflight,
   ComfyUiGenerationBridge,
+  enrichPreflightMissingNodes,
 } from "./comfyui-bridge";
 import {
   analyzeComfyApiPrompt,
@@ -835,10 +836,15 @@ export async function resolveComfyPreCaptureContext(
         modelOverrides: options.modelOverrides,
         userParams: options.userParams,
       }).effectivePkg;
-      const preflight = await client.runPreflight(config, effectivePkg, {
+      const rawPreflight = await client.runPreflight(config, effectivePkg, {
         timeoutMs: 4_000,
         isCancelled: options.isCancelled,
       });
+      const preflight = enrichPreflightMissingNodes(
+        rawPreflight,
+        effectivePkg,
+        caps.comfyuiVersion,
+      );
       if (preflight.vramBudget && preflight.vramBudget.vramTotalBytes > 0) {
         return { preflight, telemetry: freshTelemetry };
       }
@@ -1375,7 +1381,7 @@ export async function runComfyWorkflowPreflight(
     };
   }
 
-  return result;
+  return enrichPreflightMissingNodes(result, effectivePkg, caps.comfyuiVersion);
 }
 
 // ---------------------------------------------------------------------------

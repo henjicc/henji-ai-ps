@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
@@ -146,6 +147,21 @@ func (a *App) renderComfyModule(c *mui.Context) {
 								mui.Text(subMeta).Style(StMeta)
 								mui.Dynamic(func() {
 									a.renderWorkflowListStatus(item, a.ComfyInstance.Get(), a.PublishedWfs.Get()[item.ID], a.WorkflowReadiness.Get()[item.ID])
+								})
+							})
+							mui.Dynamic(func() {
+								inst := a.ComfyInstance.Get()
+								if inst == nil || !isComfyVersionOutdated(inst.Version, item.MinComfyVersion) {
+									return
+								}
+								tip := formatComfyVersionUpdateTip(inst.Version, item.MinComfyVersion)
+								mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Padding(2, 0, 0, 0)).Children(func() {
+									mui.Text("需更新 ComfyUI").Style(
+										s.Padding(1, 6), s.Radius(4), s.FontSize(10), s.FontWeight(s.Medium),
+										s.Background(s.RGBA(242, 187, 85, 0.16)),
+										s.TextColor(ColWarningText),
+										s.NoWrap(true),
+									).Tooltip(tip)
 								})
 							})
 						})
@@ -607,6 +623,105 @@ func (a *App) buildComfyNodeContextMenu(c *mui.Context, m *mui.Menu, inst *comfy
 	m.Item("打开节点目录").Disabled(nodeDir == "").OnClick(func() {
 		a.openPSFolder(c, nodeDir)
 	})
+}
+
+var (
+	comfyVerCoreRe = regexp.MustCompile(`^(\d+)\.(\d+)(?:\.(\d+))?(.*)$`)
+	comfyVerPostRe = regexp.MustCompile(`(?i)^(?:[._-])?post(\d*)$`)
+	comfyVerPreRe  = regexp.MustCompile(`(?i)^(?:[._-])?(dev|alpha|beta|rc|a|b)[._-]?(\d*)(?:[._-]?(dev|alpha|beta|rc)[._-]?(\d*))?$`)
+)
+
+func trimVersionV(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "v")
+	return strings.TrimPrefix(s, "V")
+}
+
+// normalizeComfyVersionToSemver adapts ComfyUI / PEP 440 version strings (including
+// dev/prerelease/post suffixes and two-segment versions) so updater.CompareSemver can compare them.
+func normalizeComfyVersionToSemver(raw string) (string, error) {
+	s := trimVersionV(raw)
+	if s == "" {
+		return "", fmt.Errorf("empty version")
+	}
+	coreAndPre, build, hasBuild := strings.Cut(s, "+")
+	if hasBuild && build == "" {
+		return "", fmt.Errorf("invalid build metadata: %q", raw)
+	}
+	m := comfyVerCoreRe.FindStringSubmatch(coreAndPre)
+	if m == nil {
+		return "", fmt.Errorf("unrecognized version: %q", raw)
+	}
+	patch := m[3]
+	if patch == "" {
+		patch = "0"
+	}
+	base := fmt.Sprintf("%s.%s.%s", m[1], m[2], patch)
+	rest := m[4]
+
+	switch {
+	case rest == "":
+		if hasBuild {
+			return base + "+" + build, nil
+		}
+		return base, nil
+	case strings.HasPrefix(rest, "-"):
+		out := base + rest
+		if hasBuild {
+			out += "+" + build
+		}
+		return out, nil
+	case comfyVerPostRe.MatchString(rest):
+		pm := comfyVerPostRe.FindStringSubmatch(rest)
+		postTag := "post" + pm[1]
+		if hasBuild {
+			return base + "+" + postTag + "." + build, nil
+		}
+		return base + "+" + postTag, nil
+	case comfyVerPreRe.MatchString(rest):
+		pm := comfyVerPreRe.FindStringSubmatch(rest)
+		parts := []string{strings.ToLower(pm[1])}
+		if pm[2] != "" {
+			parts = append(parts, pm[2])
+		}
+		if pm[3] != "" {
+			parts = append(parts, strings.ToLower(pm[3]))
+			if pm[4] != "" {
+				parts = append(parts, pm[4])
+			}
+		}
+		out := base + "-" + strings.Join(parts, ".")
+		if hasBuild {
+			out += "+" + build
+		}
+		return out, nil
+	default:
+		return "", fmt.Errorf("unsupported version suffix: %q", raw)
+	}
+}
+
+func compareComfyVersion(left, right string) (int, error) {
+	nl, err := normalizeComfyVersionToSemver(left)
+	if err != nil {
+		return 0, err
+	}
+	nr, err := normalizeComfyVersionToSemver(right)
+	if err != nil {
+		return 0, err
+	}
+	return updater.CompareSemver(nl, nr)
+}
+
+func isComfyVersionOutdated(current, minRequired string) bool {
+	if strings.TrimSpace(current) == "" || strings.TrimSpace(minRequired) == "" {
+		return false
+	}
+	cmp, err := compareComfyVersion(current, minRequired)
+	return err == nil && cmp < 0
+}
+
+func formatComfyVersionUpdateTip(current, minRequired string) string {
+	return fmt.Sprintf("当前 ComfyUI v%s，此工作流需要 v%s 及以上", trimVersionV(current), trimVersionV(minRequired))
 }
 
 func dirExistsQuiet(p string) bool {

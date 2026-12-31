@@ -61,7 +61,12 @@ export type ComfyPostProcessMode =
 export interface ComfyPromptNode {
   class_type: string;
   inputs: Record<string, unknown>;
-  _meta?: { title?: string };
+  _meta?: {
+    title?: string;
+    cnr_id?: string;
+    ver?: string;
+    [key: string]: unknown;
+  };
 }
 
 export type ComfyApiPrompt = Record<string, ComfyPromptNode>;
@@ -291,9 +296,17 @@ export interface ComfyVramResolutionBudget {
   maxSide: number;
 }
 
+export interface ComfyPreflightMissingNodesBySource {
+  core: string[];
+  henjicc: string[];
+  thirdParty: string[];
+}
+
 export interface ComfyPreflightResult {
   ok: boolean;
   missingNodes: string[];
+  missingNodesBySource?: ComfyPreflightMissingNodesBySource;
+  comfyuiVersion?: string;
   missingModels: ComfyPreflightMissingModel[];
   pathRemaps: Record<string, string>;
   vramBudget?: ComfyVramResolutionBudget;

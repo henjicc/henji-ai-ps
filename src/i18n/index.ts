@@ -401,6 +401,13 @@ export const translations: Record<LangCode, Record<string, string>> = {
     comfy_preflight_failed: "工作流检查未通过",
     comfy_preflight_blocked_title: "缺少依赖，无法生成",
     comfy_preflight_missing_nodes: "缺少节点：{nodes}",
+    comfy_preflight_fix_core: "当前 ComfyUI 版本过旧，请更新到最新版后重启",
+    comfy_preflight_fix_core_with_version:
+      "当前 ComfyUI 版本过旧（v{version}），请更新到最新版后重启",
+    comfy_preflight_fix_henjicc: "请在管理器中更新痕迹节点并重启 ComfyUI",
+    comfy_preflight_fix_third_party:
+      "请在 ComfyUI 中打开此工作流，按提示安装缺失节点",
+    comfy_preflight_open_in_comfy: "在 ComfyUI 中打开",
     comfy_preflight_missing_models: "缺少模型：{models}",
     comfy_preflight_select_local_model: "选择本机模型替换",
     comfy_preflight_no_local_models: "ComfyUI 对应目录暂无可用模型文件",
@@ -1174,6 +1181,15 @@ export const translations: Record<LangCode, Record<string, string>> = {
     comfy_preflight_failed: "Workflow preflight failed",
     comfy_preflight_blocked_title: "Missing dependencies before generation",
     comfy_preflight_missing_nodes: "Missing nodes: {nodes}",
+    comfy_preflight_fix_core:
+      "Your ComfyUI version is outdated. Update to the latest version and restart.",
+    comfy_preflight_fix_core_with_version:
+      "Your ComfyUI version (v{version}) is outdated. Update to the latest version and restart.",
+    comfy_preflight_fix_henjicc:
+      "Update the Henjicc nodes in the Manager and restart ComfyUI.",
+    comfy_preflight_fix_third_party:
+      "Open this workflow in ComfyUI and install the missing nodes.",
+    comfy_preflight_open_in_comfy: "Open in ComfyUI",
     comfy_preflight_missing_models: "Missing models: {models}",
     comfy_preflight_select_local_model: "Select local model replacement",
     comfy_preflight_no_local_models: "No local models found in ComfyUI folder",
