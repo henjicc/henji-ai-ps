@@ -45,6 +45,9 @@ func acquireOSLock(ctx context.Context, lockPath string, deadline time.Time) (fu
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			_ = f.Close()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			return nil, fmt.Errorf("lock %s: %w", lockPath, ErrLockTimeout)
 		}
 		sleep := backoff

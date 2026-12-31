@@ -1,6 +1,7 @@
 package jsonstore
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -276,5 +277,46 @@ func TestCrossProcessConcurrentWritersPreserveAllKeys(t *testing.T) {
 	}
 	if len(got) != 40 {
 		t.Fatalf("expected 40 merged keys from 2 processes, got %d", len(got))
+	}
+}
+
+func TestWithLockContextDistinguishesCtxDeadlineFromLockTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "prefs.json")
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+
+	go func() {
+		done <- WithLock(path, 5*time.Second, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	defer func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Errorf("holder failed: %v", err)
+		}
+	}()
+
+	// Context expiration must always return context.DeadlineExceeded, never ErrLockTimeout.
+	for i := 0; i < 5; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		err := WithLockContext(ctx, path, 5*time.Second, func() error { return nil })
+		cancel()
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("iter %d: expected context.DeadlineExceeded, got %v", i, err)
+		}
+		if errors.Is(err, ErrLockTimeout) {
+			t.Fatalf("iter %d: must not wrap ErrLockTimeout on ctx expiration: %v", i, err)
+		}
+	}
+
+	// Only lock's own timeout (with non-expiring ctx) returns ErrLockTimeout.
+	err := WithLockContext(context.Background(), path, 25*time.Millisecond, func() error { return nil })
+	if !errors.Is(err, ErrLockTimeout) {
+		t.Fatalf("expected ErrLockTimeout when lock timeout expires, got %v", err)
 	}
 }

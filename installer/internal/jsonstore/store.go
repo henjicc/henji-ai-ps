@@ -63,6 +63,9 @@ func acquireInProcessLock(ctx context.Context, lockPath string, deadline time.Ti
 	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("lock %s: %w", lockPath, ErrLockTimeout)
 	}
 	timer := time.NewTimer(remaining)
@@ -73,6 +76,9 @@ func acquireInProcessLock(ctx context.Context, lockPath string, deadline time.Ti
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-timer.C:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("lock %s: %w", lockPath, ErrLockTimeout)
 	}
 }
@@ -103,10 +109,9 @@ func WithLockContext(ctx context.Context, path string, timeout time.Duration, fn
 		timeout = DefaultLockTimeout
 	}
 	lockPath := LockPath(path)
+	// Keep timeout deadline independent from ctx.Deadline() so ctx expiration always
+	// resolves via ctx.Done() with ctx.Err() rather than racing with ErrLockTimeout.
 	deadline := time.Now().Add(timeout)
-	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
-		deadline = ctxDeadline
-	}
 
 	releaseInProc, err := acquireInProcessLock(ctx, lockPath, deadline)
 	if err != nil {
