@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -44,6 +45,7 @@ type ExtensionSettingField struct {
 	Default     string   `json:"default,omitempty"`
 	Options     []string `json:"options,omitempty"`
 	Secret      bool     `json:"secret,omitempty"`
+	Advanced    bool     `json:"advanced,omitempty"`
 }
 
 // ExtensionAuth declares how the extension authenticates (apiKey / oauth / webLogin / mcp / none).
@@ -151,6 +153,119 @@ func (m ExtensionManifest) PermissionBadges() []string {
 	}
 	if strings.TrimSpace(m.Permissions.FS) != "" && m.Permissions.FS != "none" {
 		out = append(out, "文件读写")
+	}
+	return out
+}
+
+// HumanPermissionLines returns plain-language permission explanations meaningful to end users
+// when deciding whether to install an extension.
+func (m ExtensionManifest) HumanPermissionLines() []string {
+	var out []string
+
+	if len(m.Permissions.Network) > 0 {
+		anySite := false
+		seen := make(map[string]bool, len(m.Permissions.Network))
+		var hosts []string
+		for _, raw := range m.Permissions.Network {
+			h := normalizePermissionHost(raw)
+			if h == "" {
+				continue
+			}
+			if h == "*" {
+				anySite = true
+				break
+			}
+			if !seen[h] {
+				seen[h] = true
+				hosts = append(hosts, h)
+			}
+		}
+		if anySite {
+			out = append(out, "可以访问任意网站")
+		} else if len(hosts) > 0 {
+			hosts = compactPermissionHosts(hosts)
+			if len(hosts) <= 3 {
+				out = append(out, "会连接 "+strings.Join(hosts, "、"))
+			} else {
+				out = append(out, fmt.Sprintf("会连接 %s 等 %d 个网站", strings.Join(hosts[:2], "、"), len(hosts)))
+			}
+		}
+	}
+
+	if len(m.Permissions.Photoshop) > 0 {
+		canModify := false
+		for _, p := range m.Permissions.Photoshop {
+			norm := strings.ToLower(strings.TrimSpace(p))
+			if norm != "" && norm != "read" {
+				canModify = true
+				break
+			}
+		}
+		if canModify {
+			out = append(out, "可以修改 Photoshop 文档")
+		} else {
+			out = append(out, "可以读取 Photoshop 文档")
+		}
+	}
+
+	if fsPerm := strings.ToLower(strings.TrimSpace(m.Permissions.FS)); fsPerm != "" && fsPerm != "none" {
+		if fsPerm == "read" || fsPerm == "readonly" {
+			out = append(out, "可以读取本地文件")
+		} else {
+			out = append(out, "可以读写本地文件")
+		}
+	}
+
+	return out
+}
+
+func normalizePermissionHost(raw string) string {
+	h := strings.ToLower(strings.TrimSpace(raw))
+	if h == "" {
+		return ""
+	}
+	if h == "*" || h == "*://*" || h == "http://*" || h == "https://*" || h == "http://*/*" || h == "https://*/*" {
+		return "*"
+	}
+	if strings.Contains(h, "://") {
+		if u, err := url.Parse(h); err == nil && u.Hostname() != "" {
+			h = strings.ToLower(u.Hostname())
+		}
+	}
+	if idx := strings.IndexByte(h, '/'); idx >= 0 {
+		h = h[:idx]
+	}
+	if idx := strings.IndexByte(h, ':'); idx >= 0 {
+		h = h[:idx]
+	}
+	h = strings.TrimPrefix(h, "*.")
+	h = strings.Trim(h, ".")
+	if h == "*" {
+		return "*"
+	}
+	return h
+}
+
+func compactPermissionHosts(hosts []string) []string {
+	if len(hosts) <= 1 {
+		return hosts
+	}
+	set := make(map[string]bool, len(hosts))
+	for _, h := range hosts {
+		set[h] = true
+	}
+	out := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		covered := false
+		for root := range set {
+			if root != h && strings.HasSuffix(h, "."+root) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			out = append(out, h)
+		}
 	}
 	return out
 }

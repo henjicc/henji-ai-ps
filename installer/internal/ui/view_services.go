@@ -17,7 +17,7 @@ const extensionSkillPromptTemplate = `请帮我开发一个「痕迹AI - PS版�
 包内必须包含：
 1. manifest.json（schemaVersion: 1, id, name, version, author, description, entry: "connector.js",
    auth: { type: "apiKey" | "webLogin" | "none", loginUrl?, cookieDomains? },
-   settings: [{ id, label, type: "text" | "url" | "password", placeholder?, default?, secret? }],
+   settings: [{ id, label, type: "text" | "url" | "password", placeholder?, default?, secret?, advanced? }],
    permissions: { network?: ["api.example.com"], photoshop?: ["read", "batchPlay"], webLogin?: false },
    contributes: {
      provider?: { id, name },
@@ -55,6 +55,10 @@ func (a *App) RefreshServices() {
 }
 
 func (a *App) selectServiceSection(sec string) {
+	prev := a.ServiceSection.Peek()
+	if prev != sec && strings.HasPrefix(prev, "ext:") {
+		a.flushExtensionSettings(nil, strings.TrimPrefix(prev, "ext:"))
+	}
 	a.ServiceSection.Set(sec)
 	a.ServiceAPIKeyReveal.Set(false)
 	a.ServiceOtherModelsOpen.Set(false)
@@ -262,7 +266,7 @@ func (a *App) renderServicesModule(c *mui.Context) {
 							})).
 							OnClick(func() { a.selectServiceSection(secID) }).
 							Children(func() {
-								mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0)).Children(func() {
+								mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0), s.MinWidth(0)).Children(func() {
 									if ic := providerIconSVG(p.ID); ic != nil {
 										mui.Image(ic).Style(s.Width(17), s.Height(17), s.NoShrink(true))
 									}
@@ -275,7 +279,8 @@ func (a *App) renderServicesModule(c *mui.Context) {
 											}
 											return ColTextMuted
 										}),
-										s.NoWrap(true),
+										s.SingleLine(true),
+										s.MinWidth(0),
 									).TooltipTruncated()
 								})
 								mui.Dynamic(func() {
@@ -295,40 +300,14 @@ func (a *App) renderServicesModule(c *mui.Context) {
 
 					mui.Box().Style(s.Height(10))
 
-					renderRailSectionLabel("扩展", func() {
-						mui.ButtonBase().Label("导入扩展").Tooltip("导入 .hjps 扩展包").
-							Style(
-								s.Width(22), s.Height(22), s.Radius(6),
-								s.Align(s.Center), s.Justify(s.Center),
-								s.Background(s.Transparent), s.TextColor(ColTextMuted),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(ColSubtleFill), s.TextColor(ColText)),
-								s.Pressed(s.Background(ColSoftBtnBg), s.TextColor(ColText)),
-								mui.Animate(trControl),
-							).
-							OnClick(func() { a.browseExtensionArchive(c) }).
-							Children(func() {
-								mui.Icon(svgPlus).Style(s.Width(13), s.Height(13))
-							})
-					})
+					renderRailSectionLabel("扩展", nil)
 
 					mui.Dynamic(func() {
 						exts := a.Extensions.Get()
 						if len(exts) == 0 {
-							mui.ButtonBase().Key("svc-rail-empty-ext").Label("导入 .hjps 扩展").
-								Style(
-									StRailItemBase,
-									s.Padding(8, 10),
-									s.Align(s.Center),
-									s.Gap(8),
-									s.TextColor(ColTextSubtle),
-									s.Hover(s.Background(ColRailItemHover), s.TextColor(ColTextMuted)),
-								).
-								OnClick(func() { a.browseExtensionArchive(c) }).
-								Children(func() {
-									mui.Icon(svgPuzzle).Style(s.Width(14), s.Height(14))
-									mui.Text("暂无扩展 · 点击导入").Style(s.FontSize(11), s.NoWrap(true))
-								})
+							mui.Box().Style(s.Width(s.Fill), s.Padding(6, 10)).Children(func() {
+								mui.Text("暂无扩展").Style(s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true))
+							})
 							return
 						}
 						for _, ext := range exts {
@@ -344,7 +323,7 @@ func (a *App) renderServicesModule(c *mui.Context) {
 								})).
 								OnClick(func() { a.selectServiceSection(secID) }).
 								Children(func() {
-									mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+									mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0), s.MinWidth(0)).Children(func() {
 										mui.Icon(svgPuzzle).Style(s.Width(15), s.Height(15), s.TextColor(ColLink), s.NoShrink(true))
 										mui.Text(item.Manifest.Name).Style(
 											s.FontSize(12),
@@ -355,21 +334,25 @@ func (a *App) renderServicesModule(c *mui.Context) {
 												}
 												return ColTextMuted
 											}),
-											s.NoWrap(true),
+											s.SingleLine(true),
+											s.MinWidth(0),
 										).TooltipTruncated()
 									})
-									if item.Enabled {
-										renderDot(ColSuccess)
-									} else {
-										mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.14)))
-									}
+									mui.Dynamic(func() {
+										_ = a.ExtWebLoginRev.Get()
+										if a.isExtensionUsable(item) {
+											renderDot(ColSuccess)
+										} else {
+											mui.Box().Style(s.Width(6), s.Height(6), s.Radius(3), s.Background(s.RGBA(255, 255, 255, 0.14)), s.NoShrink(true))
+										}
+									})
 								})
 						}
 					})
 				})
 			})
 
-			// Bottom pinned rail footer: Import .hjps + Dev Skill
+			// Bottom pinned rail footer: Import Extension + Make Extension
 			mui.Row().Style(
 				s.Width(s.Fill),
 				s.Padding(10),
@@ -377,7 +360,7 @@ func (a *App) renderServicesModule(c *mui.Context) {
 				s.BorderWidth(1, 0, 0, 0),
 				s.BorderColor(ColDivider),
 			).Children(func() {
-				mui.ButtonBase().Label("导入 .hjps").
+				mui.ButtonBase().Label("导入扩展").
 					Style(
 						s.Grow(1), s.Width(0), s.Height(30), s.Radius(8),
 						s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
@@ -391,9 +374,9 @@ func (a *App) renderServicesModule(c *mui.Context) {
 					OnClick(func() { a.browseExtensionArchive(c) }).
 					Children(func() {
 						mui.Icon(svgUpload).Style(s.Width(12), s.Height(12))
-						mui.Text("导入 .hjps").Style(s.NoWrap(true))
+						mui.Text("导入扩展").Style(s.NoWrap(true))
 					})
-				mui.ButtonBase().Label("开发 Skill").
+				mui.ButtonBase().Label("制作扩展").
 					Style(
 						s.Grow(1), s.Width(0), s.Height(30), s.Radius(8),
 						s.Align(s.Center), s.Justify(s.Center), s.Gap(5),
@@ -407,14 +390,14 @@ func (a *App) renderServicesModule(c *mui.Context) {
 					OnClick(func() { a.ExtSkillDialogOpen.Set(true) }).
 					Children(func() {
 						mui.Icon(svgBook).Style(s.Width(12), s.Height(12))
-						mui.Text("开发 Skill").Style(s.NoWrap(true))
+						mui.Text("制作扩展").Style(s.NoWrap(true))
 					})
 			})
 		})
 
 		// Right detail pane (keyed strictly by ServiceSection so typing/toggling never tears down the input)
-		mui.ScrollView().Style(s.Grow(1), s.Width(0), s.Height(s.Fill)).Children(func() {
-			mui.Column().Style(s.Width(s.Fill), s.Padding(28, 34), s.Gap(20)).Children(func() {
+		mui.ScrollView().Style(s.Grow(1), s.Width(0), s.MinWidth(0), s.Height(s.Fill)).Children(func() {
+			mui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Padding(28, 34), s.Gap(20)).Children(func() {
 				mui.DynamicOn(a.ServiceSection.Get, func(sec string) {
 					if strings.HasPrefix(sec, "ext:") {
 						extID := strings.TrimPrefix(sec, "ext:")
@@ -454,19 +437,19 @@ func (a *App) renderModelToggleList(c *mui.Context, items []modelToggleItem, hid
 			}
 			isOn := !hiddenMap[it.FullID]
 			rowH := float32(44)
-			nameStyle := s.Of(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true))
+			nameStyle := s.Of(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.SingleLine(true), s.MinWidth(0))
 			if it.Muted {
 				rowH = 42
-				nameStyle = s.Of(s.FontSize(12), s.TextColor(ColTextMuted), s.NoWrap(true))
+				nameStyle = s.Of(s.FontSize(12), s.TextColor(ColTextMuted), s.SingleLine(true), s.MinWidth(0))
 			}
 			mui.Row().Key(it.Key).Style(
-				s.Width(s.Fill), s.Height(rowH), s.NoShrink(true), s.Padding(0, 16),
+				s.Width(s.Fill), s.MinWidth(0), s.Height(rowH), s.NoShrink(true), s.Padding(0, 16),
 				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
 			).Children(func() {
-				mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+				mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0), s.MinWidth(0)).Children(func() {
 					mui.Text(it.Name).Style(nameStyle).TooltipTruncated()
 					if it.Badge != "" {
-						mui.Text(it.Badge).Style(StTagMuted, s.NoWrap(true))
+						mui.Text(it.Badge).Style(StTagMuted, s.NoWrap(true), s.NoShrink(true))
 					}
 				})
 				renderSwitch(isOn, false, it.Name, func() {
@@ -599,13 +582,13 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 					key := companionsync.LLMModelStorageKey(spec.ID, model.ID)
 					isOn := !disabledLLMs[key]
 					mui.Row().Key("llm-row-"+model.ID).Style(
-						s.Width(s.Fill), s.Height(44), s.Padding(0, 16),
+						s.Width(s.Fill), s.MinWidth(0), s.Height(44), s.Padding(0, 16),
 						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
 					).Children(func() {
-						mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
-							mui.Text(model.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
+						mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0), s.MinWidth(0)).Children(func() {
+							mui.Text(model.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
 							if model.Recommended {
-								mui.Text("推荐").Style(StTagMuted)
+								mui.Text("推荐").Style(StTagMuted, s.NoWrap(true), s.NoShrink(true))
 							}
 						})
 						renderSwitch(isOn, false, model.Label, func() {
@@ -672,31 +655,37 @@ func (a *App) renderExtensionDetail(c *mui.Context, extID string) {
 			a.onEnterExtensionDetail(c, extID)
 		})
 	}
-	mui.Dynamic(func() {
-		a.renderExtensionDetailBody(c, extID)
+	// Key only on existence + version + installDir so typing settings, toggling enabled,
+	// logging in/out, or refreshing balances never tears down input focus.
+	mui.DynamicOn(func() string {
+		for _, ext := range a.Extensions.Get() {
+			if ext.Manifest.ID == extID {
+				return ext.Manifest.ID + "@" + ext.Manifest.Version + "@" + ext.InstallDir
+			}
+		}
+		return ""
+	}, func(key string) {
+		if key == "" {
+			mui.Column().Style(s.Width(s.Fill), s.Padding(32, 0), s.Align(s.Center), s.Gap(10)).Children(func() {
+				mui.Text("未找到该扩展").Style(StMuted)
+			})
+			return
+		}
+		ext, ok := a.findInstalledExtension(extID)
+		if !ok {
+			return
+		}
+		a.renderExtensionDetailBody(c, ext)
 	})
 }
 
-func (a *App) renderExtensionDetailBody(c *mui.Context, extID string) {
-	var found *companionsync.InstalledExtension
-	for _, ext := range a.Extensions.Get() {
-		if ext.Manifest.ID == extID {
-			cp := ext
-			found = &cp
-			break
-		}
-	}
-	if found == nil {
-		mui.Column().Style(s.Width(s.Fill), s.Padding(40, 0), s.Align(s.Center), s.Gap(10)).Children(func() {
-			mui.Text("未找到该扩展").Style(StTitle)
-			mui.Button("导入 .hjps 扩展").Style(StBtnPrimary).OnClick(func() { a.browseExtensionArchive(c) })
-		})
-		return
-	}
+func (a *App) renderExtensionDetailBody(c *mui.Context, ext companionsync.InstalledExtension) {
+	m := ext.Manifest
+	extID := m.ID
 
-	m := found.Manifest
-	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(14)).Children(func() {
-		mui.Row().Style(s.Align(s.Center), s.Gap(13)).Children(func() {
+	// 1. Header: icon, extension name, single-line truncated description, switch, "more" menu button (⋯)
+	mui.Row().Style(s.Width(s.Fill), s.MinWidth(0), s.NoShrink(true), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(14)).Children(func() {
+		mui.Row().Style(s.Align(s.Center), s.Gap(13), s.Grow(1), s.Width(0), s.MinWidth(0)).Children(func() {
 			mui.Box().Style(
 				s.Width(42), s.Height(42), s.Radius(11),
 				s.Background(s.RGBA(20, 115, 230, 0.14)),
@@ -704,180 +693,439 @@ func (a *App) renderExtensionDetailBody(c *mui.Context, extID string) {
 			).Children(func() {
 				mui.Icon(svgPuzzle).Style(s.Width(20), s.Height(20), s.TextColor(ColLink))
 			})
-			mui.Column().Style(s.Gap(4)).Children(func() {
-				mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					mui.Text(m.Name).Style(s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText))
-					mui.Text("v" + m.Version).Style(StMeta)
-				})
-				subParts := []string{m.KindSummary()}
-				if author := strings.TrimSpace(m.Author); author != "" {
-					subParts = append(subParts, author)
+			mui.Column().Style(s.Gap(6), s.Justify(s.Center), s.Grow(1), s.Width(0), s.MinWidth(0)).Children(func() {
+				mui.Text(m.Name).Style(s.Width(s.Fill), s.MinWidth(0), s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText), s.SingleLine(true)).TooltipTruncated()
+				if desc := strings.TrimSpace(m.Description); desc != "" {
+					mui.Text(desc).Style(s.Width(s.Fill), s.MinWidth(0), s.FontSize(12), s.TextColor(ColTextMuted), s.SingleLine(true)).TooltipTruncated()
 				}
-				mui.Text(strings.Join(subParts, " · ")).Style(StMeta)
 			})
 		})
 
-		renderSwitch(found.Enabled, false, "启用 "+m.Name, func() {
-			a.setExtensionEnabled(c, m.ID, !found.Enabled)
+		mui.Row().Style(s.Align(s.Center), s.Gap(8), s.NoShrink(true)).Children(func() {
+			mui.Dynamic(func() {
+				enabled := false
+				for _, item := range a.Extensions.Get() {
+					if item.Manifest.ID == extID {
+						enabled = item.Enabled
+						break
+					}
+				}
+				renderSwitch(enabled, false, "启用 "+m.Name, func() {
+					a.setExtensionEnabled(c, extID, !enabled)
+				})
+			})
+
+			moreBtn := mui.ButtonBase().Key("ext-more-"+extID).Label("更多").Tooltip("更多").Style(StBtnIcon).Children(func() {
+				mui.Icon(svgMoreHorizontal).Style(s.Width(16), s.Height(16))
+			})
+			moreBtn.PopoverMenuButton(func(menu *mui.Menu) {
+				a.buildExtensionMoreMenu(c, menu, ext)
+			}, mui.PopoverMenuButtonOptions{
+				Placement: mui.Placement{Align: s.End},
+				Panel:     stPopoverMenuAnim,
+				Item:      stPopoverMenuItem,
+				Separator: s.Of(s.Background(ColDivider), s.Margin(4, 6)),
+			})
 		})
 	})
 
-	if strings.TrimSpace(m.Description) != "" {
-		mui.Text(m.Description).Style(StMuted)
+	// 2. Account row (shared by webLogin and OAuth extensions) or standalone status row
+	authKind := extensionAuthKind(m)
+	if authKind != "" {
+		a.renderExtensionAccountRow(c, ext, authKind)
+	} else if len(m.Contributes.ProviderActions) > 0 {
+		a.renderExtensionStatusRow(c, ext)
 	}
 
-	// On-demand WebLogin row (only for webLogin extensions)
-	if strings.EqualFold(m.Auth.Type, "webLogin") || m.Permissions.WebLogin {
-		a.renderExtensionWebLoginRow(c, m)
-	}
+	// 3. Model list (shown when models exist or dynamic models are available; hidden when login-required & logged out & empty)
+	a.renderExtensionModelsSection(c, ext)
 
-	// Standard MCP OAuth 2.1 + PKCE authorization row (e.g. TapNow MCP)
-	if strings.EqualFold(m.Auth.Type, "mcp-oauth") || (strings.EqualFold(m.Auth.Type, "oauth") && m.Permissions.MCP) {
-		a.renderExtensionMCPOAuthRow(c, m)
-	}
+	// 4. Tools (shown only when extension contributes tools/commands; names only)
+	a.renderExtensionToolsSection(m)
 
-	// Manager-only provider actions (e.g. status / balance check)
-	if len(m.Contributes.ProviderActions) > 0 {
-		a.renderExtensionProviderActions(c, *found)
-	}
-
-	// Declarative Extension Settings (non-secret -> prefs.json, secret -> OS Credential Manager)
+	// 5. Settings (shown only when settings exist; auto-saved; advanced fields collapsed by default)
 	if len(m.Settings) > 0 {
 		a.renderExtensionSettingsForm(c, m)
 	}
+}
 
-	// Merged static + dynamic cached models with shared toggle list UI
-	a.renderExtensionModelsSection(c, *found)
+func (a *App) buildExtensionMoreMenu(c *mui.Context, menu *mui.Menu, ext companionsync.InstalledExtension) {
+	styleContextMenu(menu)
+	m := ext.Manifest
+	hasAction := false
+	if strings.HasPrefix(m.Homepage, "http://") || strings.HasPrefix(m.Homepage, "https://") {
+		menu.Item("访问主页").OnClick(func() {
+			a.openExternalURL(c, m.Homepage)
+		})
+		hasAction = true
+	}
+	if ext.InstallDir != "" {
+		menu.Item("打开所在文件夹").OnClick(func() {
+			a.openPSFolder(c, ext.InstallDir)
+		})
+		hasAction = true
+	}
+	if hasAction {
+		menu.Separator()
+	}
+	ver := strings.TrimPrefix(strings.TrimSpace(m.Version), "v")
+	if ver == "" {
+		ver = m.Version
+	}
+	menu.Item("版本 " + ver).Disabled(true)
+	menu.Separator()
+	menu.Item("卸载").Danger().OnClick(func() {
+		a.ExtUninstallTarget.Set(ext)
+		a.ExtUninstallOpen.Set(true)
+	})
+}
 
-	// Capabilities & Permissions inside a single-layer group surface
-	mui.Column().Style(StGroupSurface).Children(func() {
-		row := func(label, val string) {
+func extensionAccountTitle(m companionsync.ExtensionManifest) string {
+	raw := ""
+	if m.Contributes.Provider != nil {
+		raw = strings.TrimSpace(m.Contributes.Provider.Name)
+	}
+	if raw == "" {
+		raw = strings.TrimSpace(m.Name)
+	}
+	cleaned := cleanServiceDisplayName(raw)
+	if cleaned == "" {
+		return "账号"
+	}
+	if strings.HasSuffix(cleaned, "账号") {
+		return cleaned
+	}
+	return cleaned + "账号"
+}
+
+func cleanServiceDisplayName(name string) string {
+	parts := strings.Fields(strings.TrimSpace(name))
+	if len(parts) == 0 {
+		return ""
+	}
+	kept := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if strings.EqualFold(p, "mcp") || strings.EqualFold(p, "oauth") {
+			continue
+		}
+		kept = append(kept, p)
+	}
+	return strings.TrimSpace(strings.Join(kept, " "))
+}
+
+func isBalanceLabel(label string) bool {
+	lower := strings.ToLower(strings.TrimSpace(label))
+	for _, kw := range []string{"余额", "积分", "点数", "额度", "balance", "credit", "quota", "tapies"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func formatDetailPair(d extProviderActionDetail) string {
+	l := strings.TrimSpace(d.Label)
+	v := strings.TrimSpace(d.Value)
+	switch {
+	case l != "" && v != "":
+		return l + " " + v
+	case v != "":
+		return v
+	default:
+		return l
+	}
+}
+
+func extractInlineActionSummary(details []extProviderActionDetail, msg string) (inline string, extra []extProviderActionDetail) {
+	if len(details) == 0 {
+		return sanitizeUserMessage(msg, ""), nil
+	}
+	pickIdx := -1
+	for i, d := range details {
+		if isBalanceLabel(d.Label) {
+			pickIdx = i
+			break
+		}
+	}
+	if pickIdx < 0 {
+		pickIdx = 0
+	}
+	inline = formatDetailPair(details[pickIdx])
+	if len(details) > 1 {
+		extra = make([]extProviderActionDetail, 0, len(details)-1)
+		for i, d := range details {
+			if i == pickIdx {
+				continue
+			}
+			extra = append(extra, d)
+		}
+	}
+	return inline, extra
+}
+
+func (a *App) renderExtensionAccountRow(c *mui.Context, ext companionsync.InstalledExtension, authKind string) {
+	m := ext.Manifest
+	extID := m.ID
+	accountLabel := extensionAccountTitle(m)
+	hasActions := len(m.Contributes.ProviderActions) > 0
+
+	mui.Dynamic(func() {
+		_ = a.ExtWebLoginRev.Get()
+		_ = a.ExtRuntimeRev.Get()
+		anyBusy := a.ExtWebLoginBusy.Get()
+		loginID := ""
+		if a.ExtLoginExtID != nil {
+			loginID = a.ExtLoginExtID.Get()
+		}
+		thisLoggingIn := anyBusy && (loginID == "" || strings.EqualFold(loginID, extID))
+		enabled := false
+		for _, item := range a.Extensions.Get() {
+			if item.Manifest.ID == extID {
+				enabled = item.Enabled
+				break
+			}
+		}
+		loggedIn := a.isExtensionLoggedIn(m)
+		_, actionBusy, _, details, actionMsg := a.extensionRuntimeSnapshotFull(extID)
+		var inlineSummary string
+		var extraDetails []extProviderActionDetail
+		if loggedIn && hasActions {
+			inlineSummary, extraDetails = extractInlineActionSummary(details, actionMsg)
+		}
+
+		mui.Column().Style(StGroupSurface, s.MinWidth(0), s.NoShrink(true)).Children(func() {
 			mui.Row().Style(
-				s.Width(s.Fill), s.MinHeight(42), s.Padding(10, 16),
+				s.Width(s.Fill), s.MinWidth(0), s.MinHeight(50), s.Padding(10, 16),
 				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
 			).Children(func() {
-				mui.Text(label).Style(s.FontSize(12), s.TextColor(ColTextMuted))
-				mui.Text(val).Style(s.FontSize(12), s.TextColor(ColText))
-			})
-		}
-		row("扩展 ID", m.ID)
-		renderGroupDivider()
-		mui.Dynamic(func() {
-			_ = a.ExtRuntimeRev.Get()
-			merged := a.mergedExtensionModels(*found)
-			if len(merged) > 0 || isDynamicModelsManifest(m) {
-				row("模型数量", fmt.Sprintf("%d 个", len(merged)))
-				renderGroupDivider()
-			}
-		})
-		if n := len(m.Contributes.Tools) + len(m.Contributes.Commands); n > 0 {
-			row("工具与命令", fmt.Sprintf("%d 项", n))
-			renderGroupDivider()
-		}
-		perms := m.PermissionBadges()
-		permText := "无特殊权限"
-		if len(perms) > 0 {
-			permText = strings.Join(perms, " · ")
-		}
-		row("权限声明", permText)
-	})
+				mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0), s.MinWidth(0)).Children(func() {
+					mui.Text(accountLabel).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+					if loggedIn {
+						mui.Row().Style(s.Align(s.Center), s.Gap(5), s.NoShrink(true)).Children(func() {
+							renderDot(ColSuccess)
+							mui.Text("已登录").Style(s.FontSize(11), s.TextColor(ColTextMuted), s.NoWrap(true))
+						})
+						if inlineSummary != "" {
+							mui.Text(inlineSummary).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+						}
+						if hasActions {
+							mui.ButtonBase().
+								Key("ext-refresh-action-"+extID).
+								Label("刷新").
+								Tooltip("刷新").
+								Disabled(!enabled || actionBusy).
+								Style(StBtnIcon, s.Width(24), s.Height(24), s.Radius(6)).
+								OnClick(func() {
+									a.runExtensionProviderActions(c, extID, false)
+								}).
+								Children(func() {
+									if actionBusy {
+										renderSmallSpinner(13, ColTextMuted)
+									} else {
+										mui.Icon(svgRefresh).Style(s.Width(13), s.Height(13))
+									}
+								})
+						}
+					}
+				})
 
-	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			if found.InstallDir != "" {
-				mui.Button("打开目录").Style(StBtnSecondary).OnClick(func() {
-					a.openPSFolder(c, found.InstallDir)
+				mui.Row().Style(s.Align(s.Center), s.Gap(6), s.NoShrink(true)).Children(func() {
+					switch {
+					case thisLoggingIn:
+						mui.Button("取消").Style(StBtnGhost, s.Height(28)).OnClick(func() {
+							a.cancelExtensionLogin(c)
+						})
+						mui.ButtonBase().
+							Key("ext-login-busy-"+extID).
+							Label("登录中").
+							Disabled(true).
+							Style(StBtnCardPrimary, s.Align(s.Center), s.Gap(6)).
+							Children(func() {
+								renderSmallSpinner(12, ColOnAccent)
+								mui.Text("登录中").Style(s.NoWrap(true))
+							})
+					case loggedIn:
+						mui.Button("退出登录").Style(StBtnGhost, s.Height(28)).Disabled(anyBusy).OnClick(func() {
+							a.logoutExtension(c, m, authKind)
+						})
+					default:
+						mui.PrimaryButton("登录").Style(StBtnCardPrimary).Disabled(anyBusy).OnClick(func() {
+							a.launchExtensionLogin(c, m, authKind)
+						})
+					}
 				})
+			})
+
+			if loggedIn && len(extraDetails) > 0 {
+				for _, d := range extraDetails {
+					renderGroupDivider()
+					mui.Row().Style(
+						s.Width(s.Fill), s.MinWidth(0), s.MinHeight(40), s.Padding(8, 16),
+						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+					).Children(func() {
+						mui.Text(d.Label).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.SingleLine(true), s.MinWidth(0), s.MaxWidth(s.Percent(45))).TooltipTruncated()
+						mui.Text(d.Value).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
+					})
+				}
 			}
-			if strings.HasPrefix(m.Homepage, "http://") || strings.HasPrefix(m.Homepage, "https://") {
-				mui.Button("访问主页").Style(StBtnSecondary).OnClick(func() {
-					a.openExternalURL(c, m.Homepage)
-				})
-			}
-		})
-		mui.Button("卸载扩展").Style(StBtnCardDangerSecondary).OnClick(func() {
-			a.ExtUninstallTarget.Set(*found)
-			a.ExtUninstallOpen.Set(true)
 		})
 	})
 }
 
-func (a *App) renderExtensionProviderActions(c *mui.Context, ext companionsync.InstalledExtension) {
+func (a *App) renderExtensionStatusRow(c *mui.Context, ext companionsync.InstalledExtension) {
 	m := ext.Manifest
+	extID := m.ID
 	mui.Dynamic(func() {
 		_ = a.ExtRuntimeRev.Get()
-		_, actionBusy, activeActionID, details := a.extensionRuntimeSnapshot(m.ID)
-		mui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Wrap(true), s.Gap(8)).Children(func() {
-				for _, action := range m.Contributes.ProviderActions {
-					act := action
-					name := strings.TrimSpace(act.Name)
-					if name == "" || strings.TrimSpace(act.ID) == "" {
-						continue
+		_ = a.ExtWebLoginRev.Get()
+		enabled := false
+		for _, item := range a.Extensions.Get() {
+			if item.Manifest.ID == extID {
+				enabled = item.Enabled
+				break
+			}
+		}
+		if extensionNeedsLogin(m) && !a.isExtensionLoggedIn(m) {
+			return
+		}
+		_, actionBusy, _, details, actionMsg := a.extensionRuntimeSnapshotFull(extID)
+		inlineSummary, extraDetails := extractInlineActionSummary(details, actionMsg)
+
+		mui.Column().Style(StGroupSurface, s.MinWidth(0), s.NoShrink(true)).Children(func() {
+			mui.Row().Style(
+				s.Width(s.Fill), s.MinWidth(0), s.MinHeight(46), s.Padding(9, 16),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+			).Children(func() {
+				mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0), s.MinWidth(0)).Children(func() {
+					text := inlineSummary
+					col := ColText
+					if text == "" {
+						col = ColTextMuted
+						if actionBusy {
+							text = "正在获取状态…"
+						} else {
+							text = "状态"
+						}
 					}
-					isActive := actionBusy && activeActionID == act.ID
-					mui.ButtonBase().
-						Key("ext-action-"+m.ID+"-"+act.ID).
-						Label(name).
-						Disabled(!ext.Enabled || actionBusy).
-						Style(StBtnSecondary, s.Align(s.Center), s.Gap(6)).
-						OnClick(func() {
-							a.runExtensionProviderAction(c, m.ID, act.ID)
-						}).
-						Children(func() {
-							if isActive {
-								renderSmallSpinner(12, ColTextMuted)
-							}
-							mui.Text(name).Style(s.NoWrap(true))
-						})
-				}
+					mui.Text(text).Style(s.Width(s.Fill), s.MinWidth(0), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(col), s.SingleLine(true)).TooltipTruncated()
+				})
+				mui.ButtonBase().
+					Key("ext-refresh-status-"+extID).
+					Label("刷新").
+					Tooltip("刷新").
+					Disabled(!enabled || actionBusy).
+					Style(StBtnIcon, s.Width(26), s.Height(26), s.Radius(6)).
+					OnClick(func() {
+						a.runExtensionProviderActions(c, extID, false)
+					}).
+					Children(func() {
+						if actionBusy {
+							renderSmallSpinner(13, ColTextMuted)
+						} else {
+							mui.Icon(svgRefresh).Style(s.Width(14), s.Height(14))
+						}
+					})
 			})
 
-			if len(details) > 0 {
-				mui.Column().Style(StGroupSurface).Children(func() {
-					for i, d := range details {
-						if i > 0 {
-							renderGroupDivider()
-						}
-						mui.Row().Style(
-							s.Width(s.Fill), s.MinHeight(40), s.Padding(9, 16),
-							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
-						).Children(func() {
-							mui.Text(d.Label).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.NoWrap(true))
-							mui.Text(d.Value).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
-						})
-					}
+			for _, d := range extraDetails {
+				renderGroupDivider()
+				mui.Row().Style(
+					s.Width(s.Fill), s.MinWidth(0), s.MinHeight(40), s.Padding(8, 16),
+					s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+				).Children(func() {
+					mui.Text(d.Label).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.SingleLine(true), s.MinWidth(0), s.MaxWidth(s.Percent(45))).TooltipTruncated()
+					mui.Text(d.Value).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.SingleLine(true), s.MinWidth(0)).TooltipTruncated()
 				})
 			}
 		})
 	})
+}
+
+func (a *App) launchExtensionLogin(c *mui.Context, m companionsync.ExtensionManifest, authKind string) {
+	if authKind == "webLogin" {
+		a.launchExtensionWebLogin(c, m)
+		return
+	}
+	a.launchExtensionOAuthLogin(c, m)
+}
+
+func (a *App) launchExtensionOAuthLogin(c *mui.Context, m companionsync.ExtensionManifest) {
+	if a.SyncStore == nil {
+		return
+	}
+	a.flushExtensionSettings(c, m.ID)
+	targetURL := strings.TrimSpace(m.Auth.LoginURL)
+	if cfg := a.SyncStore.GetExtensionConfig(m.ID); cfg != nil {
+		if customURL := strings.TrimSpace(cfg["mcpUrl"]); customURL != "" {
+			targetURL = customURL
+		}
+	}
+	if targetURL == "" {
+		a.uiToast(c, "无法打开登录页面", "error")
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	if !a.beginExtensionLogin(m.ID, cancel) {
+		cancel()
+		return
+	}
+	go func() {
+		defer cancel()
+		_, err := a.SyncStore.RunMCPOAuthLogin(ctx, m.ID, targetURL, func(u string) {
+			postUI(c, func() { a.openExternalURL(c, u) })
+		})
+		a.finishExtensionLogin(c, m.ID)
+		postUI(c, func() {
+			if err != nil {
+				if msg := friendlyLoginError(err); msg != "" {
+					a.uiToast(c, msg, "error")
+				}
+				return
+			}
+			a.uiToast(c, "登录成功", "success")
+			a.onExtensionLoginSuccess(c, m.ID)
+		})
+	}()
 }
 
 func (a *App) renderExtensionModelsSection(c *mui.Context, ext companionsync.InstalledExtension) {
 	m := ext.Manifest
+	extID := m.ID
 	isDynamic := isDynamicModelsManifest(m)
+	needsLogin := extensionNeedsLogin(m)
 	mui.Dynamic(func() {
 		_ = a.ExtRuntimeRev.Get()
+		_ = a.ExtWebLoginRev.Get()
 		hiddenMap := a.ServiceHiddenImages.Get()
+		enabled := false
+		for _, item := range a.Extensions.Get() {
+			if item.Manifest.ID == extID {
+				enabled = item.Enabled
+				break
+			}
+		}
 		merged := a.mergedExtensionModels(ext)
 		if !isDynamic && len(merged) == 0 {
 			return
 		}
-		modelsLoading, _, _, _ := a.extensionRuntimeSnapshot(m.ID)
+		if needsLogin && !a.isExtensionLoggedIn(m) && len(merged) == 0 {
+			return
+		}
+		modelsLoading, _, _, _ := a.extensionRuntimeSnapshot(extID)
 
-		mui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		mui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.NoShrink(true), s.Gap(10)).Children(func() {
 			mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 				mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 					mui.Text("模型").Style(StSection)
 					if isDynamic {
 						mui.ButtonBase().
-							Key("ext-refresh-models-"+m.ID).
+							Key("ext-refresh-models-"+extID).
 							Label("刷新模型列表").
 							Tooltip("刷新模型列表").
-							Disabled(!ext.Enabled || modelsLoading).
+							Disabled(!enabled || modelsLoading).
 							Style(StBtnIcon).
 							OnClick(func() {
-								a.refreshExtensionModelsAsync(c, m.ID)
+								a.refreshExtensionModelsAsync(c, extID)
 							}).
 							Children(func() {
 								if modelsLoading {
@@ -892,10 +1140,10 @@ func (a *App) renderExtensionModelsSection(c *mui.Context, ext companionsync.Ins
 				if len(merged) > 0 {
 					mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 						mui.Button("全开").Style(StBtnGhost).OnClick(func() {
-							a.setAllExtensionModels(c, m.ID, merged, true)
+							a.setAllExtensionModels(c, extID, merged, true)
 						})
 						mui.Button("全关").Style(StBtnGhost).OnClick(func() {
-							a.setAllExtensionModels(c, m.ID, merged, false)
+							a.setAllExtensionModels(c, extID, merged, false)
 						})
 					})
 				}
@@ -904,7 +1152,7 @@ func (a *App) renderExtensionModelsSection(c *mui.Context, ext companionsync.Ins
 			if len(merged) == 0 {
 				emptyText := "暂无模型"
 				if modelsLoading {
-					emptyText = "刷新中…"
+					emptyText = "正在获取模型…"
 				}
 				mui.Column().Style(StGroupSurface).Children(func() {
 					mui.Row().Style(
@@ -920,13 +1168,47 @@ func (a *App) renderExtensionModelsSection(c *mui.Context, ext companionsync.Ins
 			items := make([]modelToggleItem, 0, len(merged))
 			for _, model := range merged {
 				items = append(items, modelToggleItem{
-					Key:    "ext-model-" + m.ID + "-" + model.ID,
-					FullID: companionsync.ExtensionModelFullID(m.ID, model.ID),
+					Key:    "ext-model-" + extID + "-" + model.ID,
+					FullID: companionsync.ExtensionModelFullID(extID, model.ID),
 					Name:   model.Name,
 					Badge:  extensionModelKindLabel(model.Kind),
 				})
 			}
 			a.renderModelToggleList(c, items, hiddenMap)
+		})
+	})
+}
+
+func (a *App) renderExtensionToolsSection(m companionsync.ExtensionManifest) {
+	names := make([]string, 0, len(m.Contributes.Tools)+len(m.Contributes.Commands))
+	for _, t := range m.Contributes.Tools {
+		if n := strings.TrimSpace(t.Name); n != "" {
+			names = append(names, n)
+		}
+	}
+	for _, cmd := range m.Contributes.Commands {
+		if n := strings.TrimSpace(cmd.Name); n != "" {
+			names = append(names, n)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+
+	mui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.NoShrink(true), s.Gap(10)).Children(func() {
+		mui.Text("工具").Style(StSection)
+		mui.Column().Style(StGroupSurface, s.MinWidth(0)).Children(func() {
+			for i, name := range names {
+				if i > 0 {
+					renderGroupDivider()
+				}
+				mui.Row().Style(
+					s.Width(s.Fill), s.MinWidth(0), s.Height(42), s.NoShrink(true), s.Padding(0, 16),
+					s.Align(s.Center),
+				).Children(func() {
+					mui.Text(name).Style(s.Grow(1), s.Width(0), s.MinWidth(0), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.SingleLine(true)).TooltipTruncated()
+				})
+			}
 		})
 	})
 }
@@ -965,218 +1247,128 @@ func (a *App) extRevealSignal(extID, fieldID string) *mui.Signal[bool] {
 	return sig
 }
 
-func (a *App) saveExtensionSettings(c *mui.Context, m companionsync.ExtensionManifest) {
-	if a.SyncStore == nil {
-		return
+func (a *App) extAdvancedOpenSignal(extID string) *mui.Signal[bool] {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	if a.ExtAdvancedOpen == nil {
+		a.ExtAdvancedOpen = map[string]*mui.Signal[bool]{}
 	}
-	cfg := a.SyncStore.GetExtensionConfig(m.ID)
-	for _, field := range m.Settings {
-		val := strings.TrimSpace(a.extDraftSignal(m.ID, field).Peek())
-		if field.Secret || strings.EqualFold(field.Type, "password") {
-			if err := a.SyncStore.SaveExtensionSecret(m.ID, field.ID, val); err != nil {
-				if c != nil {
-					c.Toast("保存密钥失败：" + err.Error())
-				}
-				return
-			}
-		} else {
-			cfg[field.ID] = val
+	if sig, ok := a.ExtAdvancedOpen[cleanID]; ok {
+		return sig
+	}
+	sig := mui.NewSignal(false)
+	a.ExtAdvancedOpen[cleanID] = sig
+	return sig
+}
+
+func (a *App) renderExtensionSettingField(c *mui.Context, m companionsync.ExtensionManifest, field companionsync.ExtensionSettingField) {
+	draft := a.extDraftSignal(m.ID, field)
+	isSecret := field.Secret || strings.EqualFold(field.Type, "password")
+	placeholder := field.Placeholder
+	if placeholder == "" {
+		placeholder = "输入 " + field.Label
+	}
+
+	mui.Column().Key("ext-setting-"+m.ID+"-"+field.ID).Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(6)).Children(func() {
+		if strings.EqualFold(field.Type, "boolean") {
+			mui.Row().Style(
+				s.Width(s.Fill), s.MinWidth(0), s.MinHeight(38), s.Padding(0, 2),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10),
+			).Children(func() {
+				mui.Text(field.Label).Style(s.Grow(1), s.Width(0), s.MinWidth(0), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted), s.SingleLine(true)).TooltipTruncated()
+				mui.Dynamic(func() {
+					on := strings.EqualFold(strings.TrimSpace(draft.Get()), "true")
+					renderSwitch(on, false, field.Label, func() {
+						if on {
+							draft.Set("false")
+						} else {
+							draft.Set("true")
+						}
+						a.scheduleExtensionSettingsSave(c, m)
+						a.flushExtensionSettings(c, m.ID)
+					})
+				})
+			})
+			return
 		}
-	}
-	if err := a.SyncStore.SaveExtensionConfig(m.ID, cfg); err != nil {
-		if c != nil {
-			c.Toast("保存配置失败：" + err.Error())
+
+		mui.Text(field.Label).Style(s.Width(s.Fill), s.MinWidth(0), s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted), s.SingleLine(true)).TooltipTruncated()
+		if isSecret {
+			reveal := a.extRevealSignal(m.ID, field.ID)
+			renderFlatSecretInput(draft, reveal, placeholder, func() {
+				a.scheduleExtensionSettingsSave(c, m)
+			})
+			return
 		}
-		return
-	}
-	a.evictExtensionInstance(m.ID)
-	if c != nil {
-		c.Toast("已保存配置，PS 悬浮窗将自动同步")
-	}
-	if strings.EqualFold(m.Auth.Type, "apiKey") && isDynamicModelsManifest(m) && a.isExtensionLoggedIn(m) {
-		a.onExtensionLoginSuccess(c, m.ID)
-	}
+		mui.TextInput(draft).
+			Placeholder(placeholder).
+			OnChange(func() { a.scheduleExtensionSettingsSave(c, m) }).
+			OnSubmit(func() {
+				a.scheduleExtensionSettingsSave(c, m)
+				a.flushExtensionSettings(c, m.ID)
+			}).
+			Style(StFlatInput, s.Width(s.Fill))
+	})
 }
 
 func (a *App) renderExtensionSettingsForm(c *mui.Context, m companionsync.ExtensionManifest) {
-	mui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
-		for _, f := range m.Settings {
-			field := f
-			draft := a.extDraftSignal(m.ID, field)
-			isSecret := field.Secret || strings.EqualFold(field.Type, "password")
-			mui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-				mui.Text(field.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
-				if isSecret {
-					reveal := a.extRevealSignal(m.ID, field.ID)
-					mui.Row().Style(
-						s.Width(s.Fill), s.Height(36), s.Radius(9),
-						s.Background(s.Hex("#141418")),
-						s.BorderWidth(1), s.BorderColor(ColBorderStrong),
-						s.Align(s.Center), s.Padding(0, 6, 0, 12), s.Gap(6),
-					).Children(func() {
-						placeholder := field.Placeholder
-						if placeholder == "" {
-							placeholder = "输入 " + field.Label
-						}
-						mui.DynamicOn(reveal.Get, func(shown bool) {
-							mui.TextInput(draft).
-								Placeholder(placeholder).
-								Password(!shown).
-								OnSubmit(func() { a.saveExtensionSettings(c, m) }).
-								Style(
-									s.Grow(1), s.Width(0), s.Height(32),
-									s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0),
-									s.FontSize(12), s.TextColor(ColText),
-								)
-						})
-						mui.Dynamic(func() {
-							shown := reveal.Get()
-							ico := svgEye
-							tip := "显示"
-							if shown {
-								ico = svgEyeOff
-								tip = "隐藏"
-							}
-							renderIconButton(ico, tip, StBtnIcon, func() { reveal.Set(!shown) })
-						})
-					})
-				} else {
-					placeholder := field.Placeholder
-					if placeholder == "" {
-						placeholder = "输入 " + field.Label
-					}
-					mui.TextInput(draft).
-						Placeholder(placeholder).
-						OnSubmit(func() { a.saveExtensionSettings(c, m) }).
-						Style(
-							s.Width(s.Fill), s.Height(36), s.Radius(9),
-							s.Background(s.Hex("#141418")),
-							s.BorderWidth(1), s.BorderColor(ColBorderStrong),
-							s.Padding(0, 12), s.FontSize(12), s.TextColor(ColText),
+	var basicFields, advancedFields []companionsync.ExtensionSettingField
+	for _, f := range m.Settings {
+		if f.Advanced {
+			advancedFields = append(advancedFields, f)
+		} else {
+			basicFields = append(basicFields, f)
+		}
+	}
+	if len(basicFields) == 0 && len(advancedFields) == 0 {
+		return
+	}
+
+	mui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.NoShrink(true), s.Gap(12)).Children(func() {
+		if len(basicFields) > 0 {
+			mui.Text("设置").Style(StSection)
+			for _, f := range basicFields {
+				a.renderExtensionSettingField(c, m, f)
+			}
+		}
+
+		if len(advancedFields) > 0 {
+			advOpen := a.extAdvancedOpenSignal(m.ID)
+			mui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(10)).Children(func() {
+				mui.ButtonBase().Key("ext-adv-toggle-"+m.ID).Label("高级设置").
+					Style(
+						s.AlignSelf(s.Start), s.Justify(s.Start), s.Align(s.Center),
+						s.Gap(6), s.Padding(4, 6, 4, 0),
+						s.Background(s.Transparent), s.TextColor(ColTextSubtle),
+						s.Cursor(s.CursorPointer), s.Hover(s.TextColor(ColTextMuted)),
+						s.Pressed(s.TextColor(ColText)),
+						mui.Animate(trControl),
+					).
+					OnClick(func() { advOpen.Set(!advOpen.Peek()) }).
+					Children(func() {
+						mui.Icon(svgChevronRight).Style(
+							s.Width(13), s.Height(13), s.NoShrink(true),
+							s.Rotate(func() float32 {
+								if advOpen.Get() {
+									return 90
+								}
+								return 0
+							}),
+							mui.Animate(trRotate),
 						)
-				}
+						mui.Text("高级设置").Style(s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true))
+					})
+				mui.Dynamic(func() {
+					if !advOpen.Get() {
+						return
+					}
+					mui.Column().Style(s.Width(s.Fill), s.MinWidth(0), s.Gap(12)).Children(func() {
+						for _, f := range advancedFields {
+							a.renderExtensionSettingField(c, m, f)
+						}
+					})
+				})
 			})
 		}
-		mui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
-			mui.PrimaryButton("保存配置").Style(StBtnCardPrimary).OnClick(func() {
-				a.saveExtensionSettings(c, m)
-			})
-		})
-	})
-}
-
-func (a *App) renderExtensionWebLoginRow(c *mui.Context, m companionsync.ExtensionManifest) {
-	mui.Row().Style(
-		s.Width(s.Fill), s.Padding(12, 16), s.Radius(11),
-		s.Background(ColGroup), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
-	).Children(func() {
-		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			mui.Text("网页登录").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
-			mui.Dynamic(func() {
-				_ = a.ExtWebLoginRev.Get()
-				loggedIn := a.SyncStore != nil && a.SyncStore.HasExtensionWebSession(m.ID)
-				if loggedIn {
-					renderStatusInline(ColSuccess, "已登录")
-				} else {
-					renderStatusInline(ColTextSubtle, "未登录")
-				}
-			})
-		})
-		mui.Dynamic(func() {
-			_ = a.ExtWebLoginRev.Get()
-			busy := a.ExtWebLoginBusy.Get()
-			loggedIn := a.SyncStore != nil && a.SyncStore.HasExtensionWebSession(m.ID)
-			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				if loggedIn {
-					mui.Button("退出登录").Style(StBtnGhost).Disabled(busy).OnClick(func() {
-						a.logoutExtension(c, m, "webLogin")
-					})
-				}
-				lbl := "打开登录窗"
-				if busy {
-					lbl = "等待登录完成…"
-				}
-				mui.PrimaryButton(lbl).Style(StBtnCardPrimary).Disabled(busy).OnClick(func() {
-					a.launchExtensionWebLogin(c, m)
-				})
-			})
-		})
-	})
-}
-
-func (a *App) renderExtensionMCPOAuthRow(c *mui.Context, m companionsync.ExtensionManifest) {
-	mui.Row().Style(
-		s.Width(s.Fill), s.Padding(12, 16), s.Radius(11),
-		s.Background(ColGroup), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
-	).Children(func() {
-		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			lbl := strings.TrimSpace(m.Auth.Label)
-			if lbl == "" {
-				lbl = "MCP 账号授权"
-			}
-			mui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
-			mui.Dynamic(func() {
-				_ = a.ExtWebLoginRev.Get()
-				authed := a.SyncStore != nil && a.SyncStore.HasExtensionOAuthSession(m.ID)
-				if authed {
-					renderStatusInline(ColSuccess, "已授权")
-				} else {
-					renderStatusInline(ColTextSubtle, "未授权")
-				}
-			})
-		})
-		mui.Dynamic(func() {
-			_ = a.ExtWebLoginRev.Get()
-			busy := a.ExtWebLoginBusy.Get()
-			authed := a.SyncStore != nil && a.SyncStore.HasExtensionOAuthSession(m.ID)
-			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-				if authed {
-					mui.Button("断开授权").Style(StBtnGhost).Disabled(busy).OnClick(func() {
-						a.logoutExtension(c, m, "oauth")
-					})
-				}
-				btnLabel := "授权登录"
-				if authed {
-					btnLabel = "重新授权"
-				}
-				if busy {
-					btnLabel = "等待浏览器授权…"
-				}
-				mui.PrimaryButton(btnLabel).Style(StBtnCardPrimary).Disabled(busy).OnClick(func() {
-					if a.SyncStore == nil {
-						return
-					}
-					targetURL := strings.TrimSpace(m.Auth.LoginURL)
-					if cfg := a.SyncStore.GetExtensionConfig(m.ID); cfg != nil {
-						if customURL := strings.TrimSpace(cfg["mcpUrl"]); customURL != "" {
-							targetURL = customURL
-						}
-					}
-					if targetURL == "" {
-						c.Toast("该扩展未配置 MCP 服务地址")
-						return
-					}
-					a.ExtWebLoginBusy.Set(true)
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-						defer cancel()
-						_, err := a.SyncStore.RunMCPOAuthLogin(ctx, m.ID, targetURL, func(u string) {
-							postUI(c, func() { a.openExternalURL(c, u) })
-						})
-						postUI(c, func() {
-							a.ExtWebLoginBusy.Set(false)
-							a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
-							if err != nil {
-								c.Toast("MCP 授权失败：" + err.Error())
-								return
-							}
-							c.Toast("MCP 授权成功，PS 悬浮窗已可调用")
-							a.onExtensionLoginSuccess(c, m.ID)
-						})
-					}()
-				})
-			})
-		})
 	})
 }
 
@@ -1184,9 +1376,9 @@ func (a *App) browseExtensionArchive(c *mui.Context) {
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent: a.Win,
-			Title:  "选择 .hjps 扩展包",
+			Title:  "选择扩展包",
 			Filters: []mygo.FileFilter{
-				{Name: "痕迹AI 扩展包 (*.hjps)", Extensions: []string{"hjps"}},
+				{Name: "扩展包 (*.hjps)", Extensions: []string{"hjps"}},
 			},
 		})
 		if err != nil || len(paths) == 0 {
@@ -1237,7 +1429,7 @@ func (a *App) openExternalHJPSOnUI(c *mui.Context, path string) {
 func (a *App) inspectAndPromptExtensionInstall(c *mui.Context, path string) {
 	if a.SyncStore == nil {
 		if c != nil {
-			c.Toast("当前环境不支持安装扩展")
+			c.Toast("当前暂不支持安装扩展")
 		}
 		return
 	}
@@ -1246,7 +1438,7 @@ func (a *App) inspectAndPromptExtensionInstall(c *mui.Context, path string) {
 		a.ExtInstallPreview.Set(nil)
 		a.ExtInstallError.Set(err.Error())
 		if c != nil {
-			c.Toast("扩展包无效：" + err.Error())
+			c.Toast("无法读取扩展包：" + err.Error())
 		}
 		return
 	}
@@ -1275,22 +1467,30 @@ func (a *App) renderExtInstallDialog(c *mui.Context) {
 				renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.ExtInstallOpen.Set(false) })
 			})
 
-			mui.Column().Style(StGroupSurface, s.Padding(12, 14), s.Gap(6)).Children(func() {
+			mui.Column().Style(StGroupSurface, s.Padding(12, 14), s.Gap(8)).Children(func() {
 				mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					mui.Text(m.Name).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(ColText))
-					mui.Text("v" + m.Version).Style(StMeta)
-					if author := strings.TrimSpace(m.Author); author != "" {
-						mui.Text("· " + author).Style(StMeta)
+					mui.Text(m.Name).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true)).TooltipTruncated()
+					if !prev.IsUpgrade && strings.TrimSpace(m.Version) != "" {
+						mui.Text("v" + strings.TrimPrefix(strings.TrimSpace(m.Version), "v")).Style(StMeta, s.NoShrink(true))
 					}
 				})
 				if prev.IsUpgrade && prev.ExistingVersion != "" {
-					mui.Text(fmt.Sprintf("已安装 v%s → 将更新至 v%s", prev.ExistingVersion, m.Version)).Style(StMeta)
+					fromVer := strings.TrimPrefix(strings.TrimSpace(prev.ExistingVersion), "v")
+					toVer := strings.TrimPrefix(strings.TrimSpace(m.Version), "v")
+					mui.Text(fmt.Sprintf("从 %s 更新到 %s", fromVer, toVer)).Style(StMeta)
 				}
-				if m.Description != "" {
-					mui.Text(m.Description).Style(StMuted)
+				if desc := strings.TrimSpace(m.Description); desc != "" {
+					mui.Text(desc).Style(StMuted)
 				}
-				if perms := m.PermissionBadges(); len(perms) > 0 {
-					mui.Text("权限：" + strings.Join(perms, " · ")).Style(StMeta)
+				if permLines := m.HumanPermissionLines(); len(permLines) > 0 {
+					mui.Column().Style(s.Width(s.Fill), s.Gap(4), s.Padding(4, 0, 0, 0)).Children(func() {
+						for _, line := range permLines {
+							mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+								renderDot(ColTextSubtle)
+								mui.Text(line).Style(s.FontSize(12), s.TextColor(ColTextMuted))
+							})
+						}
+					})
 				}
 			})
 
@@ -1301,6 +1501,7 @@ func (a *App) renderExtInstallDialog(c *mui.Context) {
 			mui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 				mui.Button("取消").Style(StBtnPillSecondary).OnClick(func() { a.ExtInstallOpen.Set(false) })
 				mui.PrimaryButton(btnLabel).Style(StBtnPrimary).OnClick(func() {
+					isUpgrade := prev.IsUpgrade
 					inst, err := a.confirmInstallExtension(c, prev)
 					if err != nil {
 						a.ExtInstallError.Set(err.Error())
@@ -1308,7 +1509,11 @@ func (a *App) renderExtInstallDialog(c *mui.Context) {
 					}
 					a.ExtInstallOpen.Set(false)
 					if c != nil {
-						c.Toast("已安装扩展：" + inst.Manifest.Name)
+						if isUpgrade {
+							c.Toast("已更新 " + inst.Manifest.Name)
+						} else {
+							c.Toast("已安装 " + inst.Manifest.Name)
+						}
 					}
 				})
 			})
@@ -1322,7 +1527,7 @@ func (a *App) renderExtUninstallDialog(c *mui.Context) {
 		mui.Text("卸载扩展").Style(StTitle)
 		mui.Text(func() string {
 			t := a.ExtUninstallTarget.Get()
-			return fmt.Sprintf("将移除「%s」扩展及其本地文件。", t.Manifest.Name)
+			return fmt.Sprintf("卸载后将移除「%s」及其本地数据。", t.Manifest.Name)
 		}).Style(StMuted)
 		mui.Row().Style(s.Width(s.Fill), s.Justify(s.End), s.Gap(8), s.Padding(4, 0, 0, 0)).Children(func() {
 			mui.Button("取消").Style(StBtnPillSecondary).OnClick(func() { a.ExtUninstallOpen.Set(false) })
@@ -1331,7 +1536,7 @@ func (a *App) renderExtUninstallDialog(c *mui.Context) {
 				a.ExtUninstallOpen.Set(false)
 				if err := a.uninstallExtension(c, t); err != nil {
 					if c != nil {
-						c.Toast("卸载失败：" + err.Error())
+						c.Toast("卸载失败，请重试")
 					}
 					return
 				}
@@ -1347,18 +1552,18 @@ func (a *App) renderExtSkillDialog(c *mui.Context) {
 	AnimatedDialog(a.ExtSkillDialogOpen, func(panel mui.Element) {
 		panel.Style(s.Width(440))
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
-			mui.Text("开发 .hjps 扩展").Style(StTitle)
+			mui.Text("制作扩展").Style(StTitle)
 			renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.ExtSkillDialogOpen.Set(false) })
 		})
 		mui.Column().Style(StGroupSurface, s.Padding(12, 14), s.Gap(6)).Children(func() {
-			mui.Text("将 AI 提示词发给编程助手，即可快速生成自定义服务商、MCP 或 Photoshop 工具扩展包（.hjps）。").Style(StMuted)
+			mui.Text("复制说明发给 AI 助手，即可生成新的扩展包。").Style(StMuted)
 			if a.SyncStore != nil && a.SyncStore.ExtensionsDir() != "" {
-				mui.Text("扩展目录：" + a.SyncStore.ExtensionsDir()).Style(StPath).TooltipTruncated()
+				mui.Text("扩展文件夹：" + a.SyncStore.ExtensionsDir()).Style(StPath).TooltipTruncated()
 			}
 		})
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			if a.SyncStore != nil && a.SyncStore.ExtensionsDir() != "" {
-				mui.Button("打开扩展目录").Style(StBtnGhost).OnClick(func() {
+				mui.Button("打开所在文件夹").Style(StBtnGhost).OnClick(func() {
 					a.openPSFolder(c, a.SyncStore.ExtensionsDir())
 				})
 			} else {
@@ -1366,7 +1571,7 @@ func (a *App) renderExtSkillDialog(c *mui.Context) {
 			}
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				mui.Button("关闭").Style(StBtnPillSecondary).OnClick(func() { a.ExtSkillDialogOpen.Set(false) })
-				mui.PrimaryButton("复制开发提示词").Style(StBtnPrimary).OnClick(func() {
+				mui.PrimaryButton("复制制作说明").Style(StBtnPrimary).OnClick(func() {
 					copyFn := a.writeClipboard
 					if copyFn == nil {
 						copyFn = func(ctx *mui.Context, text string, done func(error)) {
@@ -1378,12 +1583,12 @@ func (a *App) renderExtSkillDialog(c *mui.Context) {
 					copyFn(c, extensionSkillPromptTemplate, func(err error) {
 						if err != nil {
 							if c != nil {
-								c.Toast("复制失败：" + err.Error())
+								c.Toast("复制失败，请重试")
 							}
 							return
 						}
 						if c != nil {
-							c.Toast("已复制开发提示词")
+							c.Toast("已复制制作说明")
 						}
 					})
 				})

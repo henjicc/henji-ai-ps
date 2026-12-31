@@ -4,7 +4,6 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -15,22 +14,26 @@ import (
 
 func (a *App) launchExtensionWebLogin(c *mui.Context, m companionsync.ExtensionManifest) {
 	if a.SyncStore == nil || strings.TrimSpace(m.Auth.LoginURL) == "" {
-		c.Toast("该扩展未配置登录地址")
+		a.uiToast(c, "无法打开登录页面", "error")
 		return
 	}
-	a.ExtWebLoginBusy.Set(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	if !a.beginExtensionLogin(m.ID, cancel) {
+		cancel()
+		return
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		n, err := a.SyncStore.RunEphemeralWebLogin(ctx, m.ID, m.Auth.LoginURL, m.Auth.CookieDomains)
+		_, err := a.SyncStore.RunEphemeralWebLogin(ctx, m.ID, m.Auth.LoginURL, m.Auth.CookieDomains)
+		a.finishExtensionLogin(c, m.ID)
 		postUI(c, func() {
-			a.ExtWebLoginBusy.Set(false)
-			a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
 			if err != nil {
-				c.Toast("网页登录未完成：" + err.Error())
+				if msg := friendlyLoginError(err); msg != "" {
+					a.uiToast(c, msg, "error")
+				}
 				return
 			}
-			c.Toast(fmt.Sprintf("登录成功（已安全保存 %d 项会话凭据）", n))
+			a.uiToast(c, "登录成功", "success")
 			a.onExtensionLoginSuccess(c, m.ID)
 		})
 	}()

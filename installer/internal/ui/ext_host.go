@@ -25,23 +25,27 @@ type extProviderActionDetail struct {
 }
 
 type extProviderActionResult struct {
-	Success bool
-	Message string
-	Details []extProviderActionDetail
+	Success     bool
+	Message     string
+	AuthExpired bool
+	Details     []extProviderActionDetail
 }
 
 type extRuntimeState struct {
-	epoch          uint64
-	modelsLoading  bool
-	modelsCancel   context.CancelFunc
-	cachedModels   []exthost.ModelContrib
-	cacheLoaded    bool
-	cacheVersion   string
-	autoTriedVer   string
-	actionBusy     bool
-	activeActionID string
-	actionCancel   context.CancelFunc
-	actionDetails  []extProviderActionDetail
+	epoch              uint64
+	authExpired        bool
+	modelsLoading      bool
+	modelsCancel       context.CancelFunc
+	cachedModels       []exthost.ModelContrib
+	cacheLoaded        bool
+	cacheVersion       string
+	autoTriedVer       string
+	actionBusy         bool
+	activeActionID     string
+	actionCancel       context.CancelFunc
+	actionDetails      []extProviderActionDetail
+	actionMessage      string
+	actionAutoTriedVer string
 }
 
 // InitExtHost initializes the shared exthost.Manager used by the Manager UI.
@@ -82,8 +86,12 @@ func (a *App) InitExtHost(dllPath string, dllGzip []byte) {
 	})
 }
 
-// Close releases background extension runtime resources when the manager exits.
+// Close flushes pending extension settings and releases background extension runtime resources
+// when the manager exits.
 func (a *App) Close() {
+	a.FlushAllExtensionSettings()
+	a.cancelExtensionLogin(nil)
+
 	a.extStateMu.Lock()
 	for _, st := range a.extStates {
 		st.epoch++
@@ -177,6 +185,15 @@ func (a *App) bumpExtRuntimeRev(c *mui.Context) {
 	})
 }
 
+func (a *App) bumpExtWebLoginRev(c *mui.Context) {
+	if a.ExtWebLoginRev == nil {
+		return
+	}
+	a.runOnUI(c, func() {
+		a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
+	})
+}
+
 func (a *App) evictExtensionInstance(extID string) {
 	cleanID := strings.ToLower(strings.TrimSpace(extID))
 	if cleanID == "" {
@@ -211,11 +228,14 @@ func (a *App) invalidateExtensionState(c *mui.Context, extID string, clearCache 
 	st.actionBusy = false
 	st.activeActionID = ""
 	st.actionDetails = nil
+	st.actionMessage = ""
 	if clearCache {
+		st.authExpired = false
 		st.cachedModels = nil
 		st.cacheLoaded = false
 		st.cacheVersion = ""
 		st.autoTriedVer = ""
+		st.actionAutoTriedVer = ""
 	}
 	a.extStateMu.Unlock()
 	a.bumpExtRuntimeRev(c)
@@ -245,14 +265,51 @@ func isDynamicModelsManifest(m companionsync.ExtensionManifest) bool {
 	return m.Contributes.Provider != nil && m.Contributes.Provider.DynamicModels
 }
 
-func (a *App) isExtensionLoggedIn(m companionsync.ExtensionManifest) bool {
+// extensionAuthKind classifies interactive account login types ("webLogin", "oauth", or "").
+func extensionAuthKind(m companionsync.ExtensionManifest) string {
+	if strings.EqualFold(m.Auth.Type, "webLogin") || m.Permissions.WebLogin {
+		return "webLogin"
+	}
+	if strings.EqualFold(m.Auth.Type, "mcp-oauth") || (strings.EqualFold(m.Auth.Type, "oauth") && m.Permissions.MCP) {
+		return "oauth"
+	}
+	return ""
+}
+
+func extensionNeedsLogin(m companionsync.ExtensionManifest) bool {
+	return extensionAuthKind(m) != "" || strings.EqualFold(m.Auth.Type, "apiKey")
+}
+
+// extensionUsable reports whether an extension's sidebar status dot should show green.
+func extensionUsable(enabled, needsLogin, loggedIn bool) bool {
+	return enabled && (!needsLogin || loggedIn)
+}
+
+func (a *App) isExtensionUsable(ext companionsync.InstalledExtension) bool {
+	needsLogin := extensionNeedsLogin(ext.Manifest)
+	loggedIn := !needsLogin || a.isExtensionLoggedIn(ext.Manifest)
+	return extensionUsable(ext.Enabled, needsLogin, loggedIn)
+}
+
+func (a *App) isExtensionAuthExpired(extID string) bool {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	a.extStateMu.Lock()
+	defer a.extStateMu.Unlock()
+	st, ok := a.extStates[cleanID]
+	return ok && st.authExpired
+}
+
+func (a *App) hasStoredExtensionAuth(m companionsync.ExtensionManifest) bool {
+	if !extensionNeedsLogin(m) {
+		return true
+	}
 	if a.SyncStore == nil {
 		return false
 	}
-	if strings.EqualFold(m.Auth.Type, "webLogin") || m.Permissions.WebLogin {
+	switch extensionAuthKind(m) {
+	case "webLogin":
 		return a.SyncStore.HasExtensionWebSession(m.ID)
-	}
-	if strings.EqualFold(m.Auth.Type, "mcp-oauth") || (strings.EqualFold(m.Auth.Type, "oauth") && m.Permissions.MCP) {
+	case "oauth":
 		return a.SyncStore.HasExtensionOAuthSession(m.ID)
 	}
 	if strings.EqualFold(m.Auth.Type, "apiKey") {
@@ -271,6 +328,16 @@ func (a *App) isExtensionLoggedIn(m companionsync.ExtensionManifest) bool {
 		return a.SyncStore.GetExtensionSecret(m.ID, "apiKey") != ""
 	}
 	return true
+}
+
+func (a *App) isExtensionLoggedIn(m companionsync.ExtensionManifest) bool {
+	if !extensionNeedsLogin(m) {
+		return true
+	}
+	if extensionAuthKind(m) != "" && a.isExtensionAuthExpired(m.ID) {
+		return false
+	}
+	return a.hasStoredExtensionAuth(m)
 }
 
 func toExthostModels(src []companionsync.ExtensionModelContrib) []exthost.ModelContrib {
@@ -402,25 +469,35 @@ func (a *App) onEnterExtensionDetail(c *mui.Context, extID string) {
 	if !ok || !ext.Enabled {
 		return
 	}
-	_, staleOrEmpty := a.ensureExtensionCacheLoaded(ext)
-	if !isDynamicModelsManifest(ext.Manifest) {
-		return
-	}
-	if !staleOrEmpty || !a.isExtensionLoggedIn(ext.Manifest) {
-		return
-	}
-
 	cleanID := strings.ToLower(strings.TrimSpace(ext.Manifest.ID))
-	a.extStateMu.Lock()
-	st := a.extStateLocked(cleanID)
-	if st.modelsLoading || st.autoTriedVer == ext.Manifest.Version {
-		a.extStateMu.Unlock()
-		return
-	}
-	st.autoTriedVer = ext.Manifest.Version
-	a.extStateMu.Unlock()
+	loggedIn := a.isExtensionLoggedIn(ext.Manifest)
 
-	a.refreshExtensionModelsAsync(c, cleanID)
+	_, staleOrEmpty := a.ensureExtensionCacheLoaded(ext)
+	if isDynamicModelsManifest(ext.Manifest) && staleOrEmpty && loggedIn {
+		a.extStateMu.Lock()
+		st := a.extStateLocked(cleanID)
+		shouldRefresh := !st.modelsLoading && st.autoTriedVer != ext.Manifest.Version
+		if shouldRefresh {
+			st.autoTriedVer = ext.Manifest.Version
+		}
+		a.extStateMu.Unlock()
+		if shouldRefresh {
+			a.refreshExtensionModelsAsync(c, cleanID)
+		}
+	}
+
+	if len(ext.Manifest.Contributes.ProviderActions) > 0 && loggedIn {
+		a.extStateMu.Lock()
+		st := a.extStateLocked(cleanID)
+		shouldQuery := !st.actionBusy && st.actionAutoTriedVer != ext.Manifest.Version
+		if shouldQuery {
+			st.actionAutoTriedVer = ext.Manifest.Version
+		}
+		a.extStateMu.Unlock()
+		if shouldQuery {
+			a.runExtensionProviderActions(c, cleanID, true)
+		}
+	}
 }
 
 func (a *App) onExtensionLoginSuccess(c *mui.Context, extID string) {
@@ -429,17 +506,27 @@ func (a *App) onExtensionLoginSuccess(c *mui.Context, extID string) {
 
 	a.extStateMu.Lock()
 	st := a.extStateLocked(cleanID)
+	st.authExpired = false
 	st.autoTriedVer = ""
+	st.actionAutoTriedVer = ""
 	a.extStateMu.Unlock()
+	a.bumpExtWebLoginRev(c)
 
 	ext, ok := a.findInstalledExtension(cleanID)
-	if ok && ext.Enabled && isDynamicModelsManifest(ext.Manifest) {
+	if !ok || !ext.Enabled {
+		return
+	}
+	if isDynamicModelsManifest(ext.Manifest) {
 		a.refreshExtensionModelsAsync(c, cleanID)
+	}
+	if len(ext.Manifest.Contributes.ProviderActions) > 0 {
+		a.runExtensionProviderActions(c, cleanID, true)
 	}
 }
 
 func (a *App) refreshExtensionModelsAsync(c *mui.Context, extID string) {
 	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	a.flushExtensionSettings(c, cleanID)
 	ext, ok := a.findInstalledExtension(cleanID)
 	if !ok || !ext.Enabled {
 		return
@@ -447,7 +534,7 @@ func (a *App) refreshExtensionModelsAsync(c *mui.Context, extID string) {
 	spec, err := a.buildExtensionSpec(ext)
 	if err != nil {
 		if a.isViewingExtension(cleanID) {
-			a.uiToast(c, "刷新模型失败："+err.Error(), "error")
+			a.uiToast(c, "刷新模型失败："+friendlyActionError(err), "error")
 		}
 		return
 	}
@@ -456,7 +543,7 @@ func (a *App) refreshExtensionModelsAsync(c *mui.Context, extID string) {
 	if refreshFn == nil {
 		if a.ExtHost == nil {
 			if a.isViewingExtension(cleanID) {
-				a.uiToast(c, "刷新模型失败：扩展引擎未就绪", "error")
+				a.uiToast(c, "暂时无法刷新模型，请稍后重试", "error")
 			}
 			return
 		}
@@ -497,9 +584,9 @@ func (a *App) refreshExtensionModelsAsync(c *mui.Context, extID string) {
 			active := a.isExtensionActive(cleanID)
 			if staleEpoch || !active {
 				a.extStateMu.Unlock()
-				// If a late RefreshModels wrote a cache file after logout/uninstall, remove it.
+				// If a late RefreshModels wrote a cache file after explicit logout/uninstall, remove it.
 				if callErr == nil && extDir != "" {
-					if cur, exists := a.findInstalledExtension(cleanID); !exists || !a.isExtensionLoggedIn(cur.Manifest) {
+					if cur, exists := a.findInstalledExtension(cleanID); !exists || !a.hasStoredExtensionAuth(cur.Manifest) {
 						_ = exthost.DeleteModelCache(extDir, cleanID)
 					}
 				}
@@ -508,39 +595,71 @@ func (a *App) refreshExtensionModelsAsync(c *mui.Context, extID string) {
 				}
 				return
 			}
-			if callErr == nil && cache != nil {
-				st.cachedModels = append([]exthost.ModelContrib(nil), cache.Models...)
-				st.cacheLoaded = true
-				st.cacheVersion = strings.TrimSpace(cache.ExtVersion)
+			recoveredAuth := false
+			if callErr == nil {
+				if cache != nil {
+					st.cachedModels = append([]exthost.ModelContrib(nil), cache.Models...)
+					st.cacheLoaded = true
+					st.cacheVersion = strings.TrimSpace(cache.ExtVersion)
+				}
+				if st.authExpired {
+					st.authExpired = false
+					recoveredAuth = true
+				}
 			}
 			a.extStateMu.Unlock()
 
+			if recoveredAuth {
+				a.bumpExtWebLoginRev(c)
+			}
 			a.bumpExtRuntimeRev(c)
 			if callErr != nil && !errors.Is(callErr, context.Canceled) && a.isViewingExtension(cleanID) {
-				msg := callErr.Error()
-				if errors.Is(callErr, context.DeadlineExceeded) {
-					msg = "请求超时"
-				}
-				a.uiToast(c, "刷新模型失败："+msg, "error")
+				a.uiToast(c, "刷新模型失败："+friendlyActionError(callErr), "error")
 			}
 		})
 	}()
 }
 
 func (a *App) runExtensionProviderAction(c *mui.Context, extID, actionID string) {
-	cleanID := strings.ToLower(strings.TrimSpace(extID))
 	cleanAction := strings.TrimSpace(actionID)
-	if cleanID == "" || cleanAction == "" {
+	if cleanAction == "" {
 		return
 	}
+	a.runExtensionProviderActionList(c, extID, []string{cleanAction}, false)
+}
+
+func (a *App) runExtensionProviderActions(c *mui.Context, extID string, silent bool) {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	ext, ok := a.findInstalledExtension(cleanID)
+	if !ok || !ext.Enabled || len(ext.Manifest.Contributes.ProviderActions) == 0 {
+		return
+	}
+	ids := make([]string, 0, len(ext.Manifest.Contributes.ProviderActions))
+	for _, act := range ext.Manifest.Contributes.ProviderActions {
+		if id := strings.TrimSpace(act.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	a.runExtensionProviderActionList(c, cleanID, ids, silent)
+}
+
+func (a *App) runExtensionProviderActionList(c *mui.Context, extID string, actionIDs []string, silent bool) {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	if cleanID == "" || len(actionIDs) == 0 {
+		return
+	}
+	a.flushExtensionSettings(c, cleanID)
 	ext, ok := a.findInstalledExtension(cleanID)
 	if !ok || !ext.Enabled {
 		return
 	}
 	spec, err := a.buildExtensionSpec(ext)
 	if err != nil {
-		if a.isViewingExtension(cleanID) {
-			a.uiToast(c, err.Error(), "error")
+		if !silent && a.isViewingExtension(cleanID) {
+			a.uiToast(c, friendlyActionError(err), "error")
 		}
 		return
 	}
@@ -548,17 +667,12 @@ func (a *App) runExtensionProviderAction(c *mui.Context, extID, actionID string)
 	invokeFn := a.extInvokeFn
 	if invokeFn == nil {
 		if a.ExtHost == nil {
-			if a.isViewingExtension(cleanID) {
-				a.uiToast(c, "扩展引擎未就绪", "error")
+			if !silent && a.isViewingExtension(cleanID) {
+				a.uiToast(c, "暂时无法刷新，请稍后重试", "error")
 			}
 			return
 		}
 		invokeFn = a.ExtHost.Invoke
-	}
-
-	argsJSON, err := json.Marshal([]any{cleanAction})
-	if err != nil {
-		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), extInvokeTimeout)
@@ -571,17 +685,60 @@ func (a *App) runExtensionProviderAction(c *mui.Context, extID, actionID string)
 	}
 	startEpoch := st.epoch
 	st.actionBusy = true
-	st.activeActionID = cleanAction
+	st.activeActionID = actionIDs[0]
 	st.actionCancel = cancel
 	a.extStateMu.Unlock()
 	a.bumpExtRuntimeRev(c)
 
 	go func() {
 		defer cancel()
-		raw, callErr := invokeFn(ctx, spec, "runProviderAction", argsJSON)
-		var parsed extProviderActionResult
-		if callErr == nil {
-			parsed, callErr = parseProviderActionResult(raw)
+		var (
+			mergedDetails []extProviderActionDetail
+			lastMsg       string
+			firstErr      error
+			firstFailMsg  string
+			anySuccess    bool
+			authExpired   bool
+		)
+		for _, actID := range actionIDs {
+			argsJSON, mErr := json.Marshal([]any{actID})
+			if mErr != nil {
+				continue
+			}
+			raw, callErr := invokeFn(ctx, spec, "runProviderAction", argsJSON)
+			if callErr != nil {
+				if firstErr == nil {
+					firstErr = callErr
+				}
+				if errors.Is(callErr, context.Canceled) || errors.Is(callErr, context.DeadlineExceeded) {
+					break
+				}
+				continue
+			}
+			parsed, pErr := parseProviderActionResult(raw)
+			if pErr != nil {
+				if firstErr == nil {
+					firstErr = pErr
+				}
+				continue
+			}
+			if parsed.AuthExpired {
+				authExpired = true
+				continue
+			}
+			if !parsed.Success {
+				if firstFailMsg == "" {
+					firstFailMsg = strings.TrimSpace(parsed.Message)
+				}
+				continue
+			}
+			anySuccess = true
+			if len(parsed.Details) > 0 {
+				mergedDetails = append(mergedDetails, parsed.Details...)
+			}
+			if msg := strings.TrimSpace(parsed.Message); msg != "" {
+				lastMsg = msg
+			}
 		}
 
 		a.runOnUI(c, func() {
@@ -602,36 +759,45 @@ func (a *App) runExtensionProviderAction(c *mui.Context, extID, actionID string)
 				}
 				return
 			}
-			if callErr == nil && parsed.Success && len(parsed.Details) > 0 {
-				st.actionDetails = append([]extProviderActionDetail(nil), parsed.Details...)
+			recoveredAuth := false
+			if anySuccess && !authExpired {
+				if len(mergedDetails) > 0 {
+					st.actionDetails = mergedDetails
+				}
+				st.actionMessage = lastMsg
+				if st.authExpired {
+					st.authExpired = false
+					recoveredAuth = true
+				}
 			}
 			a.extStateMu.Unlock()
 
+			if authExpired && extensionAuthKind(ext.Manifest) != "" {
+				a.handleExtensionAuthExpired(c, ext.Manifest)
+				if !silent && viewing {
+					a.uiToast(c, "登录已失效，请重新登录", "error")
+				}
+				return
+			}
+
+			if recoveredAuth {
+				a.bumpExtWebLoginRev(c)
+			}
 			a.bumpExtRuntimeRev(c)
-			if !viewing {
+			if silent || !viewing || anySuccess {
 				return
 			}
-			if callErr != nil {
-				if errors.Is(callErr, context.Canceled) {
+			if firstErr != nil {
+				if errors.Is(firstErr, context.Canceled) {
 					return
 				}
-				if errors.Is(callErr, context.DeadlineExceeded) {
-					a.uiToast(c, "操作超时", "error")
-					return
-				}
-				a.uiToast(c, callErr.Error(), "error")
+				a.uiToast(c, friendlyActionError(firstErr), "error")
 				return
 			}
-			if !parsed.Success {
-				msg := strings.TrimSpace(parsed.Message)
-				if msg == "" {
-					msg = "操作失败"
-				}
-				a.uiToast(c, msg, "error")
-				return
-			}
-			if msg := strings.TrimSpace(parsed.Message); msg != "" {
-				a.uiToast(c, msg, "info")
+			if firstFailMsg != "" {
+				a.uiToast(c, sanitizeUserMessage(firstFailMsg, "刷新失败，请重试"), "error")
+			} else {
+				a.uiToast(c, "刷新失败，请重试", "error")
 			}
 		})
 	}()
@@ -642,9 +808,10 @@ func parseProviderActionResult(raw json.RawMessage) (extProviderActionResult, er
 		return extProviderActionResult{}, errors.New("返回结果为空")
 	}
 	var payload struct {
-		Success bool   `json:"success"`
-		Message string `json:"message"`
-		Details []struct {
+		Success     bool   `json:"success"`
+		Message     string `json:"message"`
+		AuthExpired bool   `json:"authExpired"`
+		Details     []struct {
 			Label string `json:"label"`
 			Value any    `json:"value"`
 		} `json:"details"`
@@ -655,8 +822,9 @@ func parseProviderActionResult(raw json.RawMessage) (extProviderActionResult, er
 		return extProviderActionResult{}, fmt.Errorf("返回格式无效：%w", err)
 	}
 	out := extProviderActionResult{
-		Success: payload.Success,
-		Message: strings.TrimSpace(payload.Message),
+		Success:     payload.Success,
+		Message:     strings.TrimSpace(payload.Message),
+		AuthExpired: payload.AuthExpired,
 	}
 	for _, d := range payload.Details {
 		label := strings.TrimSpace(d.Label)
@@ -689,6 +857,23 @@ func formatProviderActionValue(v any) string {
 	}
 }
 
+// handleExtensionAuthExpired switches the extension UI to logged-out state in memory only.
+// Stored credentials and cached models are preserved until explicit logout or uninstall.
+func (a *App) handleExtensionAuthExpired(c *mui.Context, m companionsync.ExtensionManifest) {
+	cleanID := strings.ToLower(strings.TrimSpace(m.ID))
+	if cleanID == "" {
+		return
+	}
+	a.extStateMu.Lock()
+	st := a.extStateLocked(cleanID)
+	st.authExpired = true
+	st.actionDetails = nil
+	st.actionMessage = ""
+	a.extStateMu.Unlock()
+	a.bumpExtRuntimeRev(c)
+	a.bumpExtWebLoginRev(c)
+}
+
 func (a *App) logoutExtension(c *mui.Context, m companionsync.ExtensionManifest, authKind string) {
 	if a.SyncStore == nil {
 		return
@@ -704,10 +889,185 @@ func (a *App) logoutExtension(c *mui.Context, m companionsync.ExtensionManifest,
 		_ = exthost.DeleteModelCache(dir, m.ID)
 	}
 	a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
-	if authKind == "oauth" {
-		a.uiToast(c, "已清除授权", "info")
-	} else {
-		a.uiToast(c, "已退出登录", "info")
+	a.uiToast(c, "已退出登录", "info")
+}
+
+func (a *App) beginExtensionLogin(extID string, cancel func()) bool {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	a.extLoginMu.Lock()
+	if a.ExtWebLoginBusy != nil && a.ExtWebLoginBusy.Peek() {
+		a.extLoginMu.Unlock()
+		return false
+	}
+	a.extLoginCancel = cancel
+	a.extLoginMu.Unlock()
+	if a.ExtLoginExtID != nil {
+		a.ExtLoginExtID.Set(cleanID)
+	}
+	if a.ExtWebLoginBusy != nil {
+		a.ExtWebLoginBusy.Set(true)
+	}
+	return true
+}
+
+func (a *App) finishExtensionLogin(c *mui.Context, extID string) {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	a.extLoginMu.Lock()
+	if a.ExtLoginExtID == nil || a.ExtLoginExtID.Peek() == cleanID {
+		a.extLoginCancel = nil
+	}
+	a.extLoginMu.Unlock()
+	a.runOnUI(c, func() {
+		if a.ExtLoginExtID != nil && (a.ExtLoginExtID.Peek() == cleanID || cleanID == "") {
+			a.ExtLoginExtID.Set("")
+		}
+		if a.ExtWebLoginBusy != nil {
+			a.ExtWebLoginBusy.Set(false)
+		}
+		if a.ExtWebLoginRev != nil {
+			a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
+		}
+	})
+}
+
+func (a *App) cancelExtensionLogin(c *mui.Context) {
+	a.extLoginMu.Lock()
+	cancel := a.extLoginCancel
+	a.extLoginCancel = nil
+	a.extLoginMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	a.runOnUI(c, func() {
+		if a.ExtLoginExtID != nil {
+			a.ExtLoginExtID.Set("")
+		}
+		if a.ExtWebLoginBusy != nil {
+			a.ExtWebLoginBusy.Set(false)
+		}
+	})
+}
+
+func (a *App) extSaveDebounceDuration() time.Duration {
+	if a.extSaveDebounce > 0 {
+		return a.extSaveDebounce
+	}
+	return 300 * time.Millisecond
+}
+
+func (a *App) scheduleExtensionSettingsSave(c *mui.Context, m companionsync.ExtensionManifest) {
+	cleanID := strings.ToLower(strings.TrimSpace(m.ID))
+	if cleanID == "" {
+		return
+	}
+	delay := a.extSaveDebounceDuration()
+	a.extSettingsMu.Lock()
+	if a.extSettingsTimers == nil {
+		a.extSettingsTimers = map[string]*time.Timer{}
+	}
+	if a.extSettingsDirty == nil {
+		a.extSettingsDirty = map[string]bool{}
+	}
+	a.extSettingsDirty[cleanID] = true
+	if prev := a.extSettingsTimers[cleanID]; prev != nil {
+		prev.Stop()
+	}
+	a.extSettingsTimers[cleanID] = time.AfterFunc(delay, func() {
+		a.flushExtensionSettings(c, cleanID)
+	})
+	a.extSettingsMu.Unlock()
+}
+
+func (a *App) cancelPendingExtensionSettingsSave(extID string) {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	a.extSettingsMu.Lock()
+	if t := a.extSettingsTimers[cleanID]; t != nil {
+		t.Stop()
+		delete(a.extSettingsTimers, cleanID)
+	}
+	delete(a.extSettingsDirty, cleanID)
+	a.extSettingsMu.Unlock()
+}
+
+func (a *App) flushExtensionSettings(c *mui.Context, extID string) {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	if cleanID == "" {
+		return
+	}
+	a.extSettingsMu.Lock()
+	if t := a.extSettingsTimers[cleanID]; t != nil {
+		t.Stop()
+		delete(a.extSettingsTimers, cleanID)
+	}
+	dirty := a.extSettingsDirty[cleanID]
+	delete(a.extSettingsDirty, cleanID)
+	a.extSettingsMu.Unlock()
+	if !dirty {
+		return
+	}
+	ext, ok := a.findInstalledExtension(cleanID)
+	if !ok {
+		return
+	}
+	a.persistExtensionSettings(c, ext.Manifest)
+}
+
+// FlushAllExtensionSettings synchronously writes any debounced extension setting edits
+// before switching pages or closing the window so the last keystroke is never lost.
+func (a *App) FlushAllExtensionSettings() {
+	a.extSettingsMu.Lock()
+	dirtyIDs := make([]string, 0, len(a.extSettingsDirty))
+	for id, t := range a.extSettingsTimers {
+		if t != nil {
+			t.Stop()
+		}
+		delete(a.extSettingsTimers, id)
+	}
+	for id, dirty := range a.extSettingsDirty {
+		if dirty {
+			dirtyIDs = append(dirtyIDs, id)
+		}
+		delete(a.extSettingsDirty, id)
+	}
+	a.extSettingsMu.Unlock()
+
+	for _, id := range dirtyIDs {
+		if ext, ok := a.findInstalledExtension(id); ok {
+			a.persistExtensionSettings(nil, ext.Manifest)
+		}
+	}
+}
+
+func (a *App) persistExtensionSettings(c *mui.Context, m companionsync.ExtensionManifest) {
+	if a.SyncStore == nil || len(m.Settings) == 0 {
+		return
+	}
+	wasLoggedIn := a.isExtensionLoggedIn(m)
+	cfg := a.SyncStore.GetExtensionConfig(m.ID)
+	for _, field := range m.Settings {
+		val := strings.TrimSpace(a.extDraftSignal(m.ID, field).Peek())
+		if field.Secret || strings.EqualFold(field.Type, "password") {
+			if err := a.SyncStore.SaveExtensionSecret(m.ID, field.ID, val); err != nil {
+				a.uiToast(c, "保存失败，请重试", "error")
+				return
+			}
+		} else {
+			cfg[field.ID] = val
+		}
+	}
+	if err := a.SyncStore.SaveExtensionConfig(m.ID, cfg); err != nil {
+		a.uiToast(c, "保存失败，请重试", "error")
+		return
+	}
+	a.evictExtensionInstance(m.ID)
+	nowLoggedIn := a.isExtensionLoggedIn(m)
+	a.runOnUI(c, func() {
+		if a.ExtWebLoginRev != nil {
+			a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
+		}
+	})
+	if strings.EqualFold(m.Auth.Type, "apiKey") && !wasLoggedIn && nowLoggedIn {
+		a.onExtensionLoginSuccess(c, m.ID)
 	}
 }
 
@@ -715,8 +1075,11 @@ func (a *App) setExtensionEnabled(c *mui.Context, extID string, enabled bool) {
 	if a.SyncStore == nil {
 		return
 	}
+	if enabled {
+		a.flushExtensionSettings(c, extID)
+	}
 	if err := a.SyncStore.SetExtensionEnabled(extID, enabled); err != nil {
-		a.uiToast(c, "操作失败："+err.Error(), "error")
+		a.uiToast(c, "操作失败，请重试", "error")
 		return
 	}
 	if !enabled {
@@ -730,7 +1093,8 @@ func (a *App) setExtensionEnabled(c *mui.Context, extID string, enabled bool) {
 }
 
 func (a *App) clearExtensionFieldSignals(extID string) {
-	prefix := strings.ToLower(strings.TrimSpace(extID)) + ":"
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	prefix := cleanID + ":"
 	for k := range a.ExtFieldDrafts {
 		if strings.HasPrefix(strings.ToLower(k), prefix) {
 			delete(a.ExtFieldDrafts, k)
@@ -741,10 +1105,15 @@ func (a *App) clearExtensionFieldSignals(extID string) {
 			delete(a.ExtFieldReveal, k)
 		}
 	}
+	delete(a.ExtAdvancedOpen, cleanID)
 }
 
 func (a *App) uninstallExtension(c *mui.Context, target companionsync.InstalledExtension) error {
 	cleanID := strings.ToLower(strings.TrimSpace(target.Manifest.ID))
+	a.cancelPendingExtensionSettingsSave(cleanID)
+	if a.ExtLoginExtID != nil && a.ExtLoginExtID.Peek() == cleanID {
+		a.cancelExtensionLogin(c)
+	}
 	a.invalidateExtensionState(c, cleanID, true)
 	a.evictExtensionInstance(cleanID)
 	a.clearExtensionFieldSignals(cleanID)
@@ -819,13 +1188,62 @@ func (a *App) setAllExtensionModels(c *mui.Context, extID string, models []extho
 }
 
 func (a *App) extensionRuntimeSnapshot(extID string) (modelsLoading, actionBusy bool, activeActionID string, details []extProviderActionDetail) {
+	modelsLoading, actionBusy, activeActionID, details, _ = a.extensionRuntimeSnapshotFull(extID)
+	return
+}
+
+func (a *App) extensionRuntimeSnapshotFull(extID string) (modelsLoading, actionBusy bool, activeActionID string, details []extProviderActionDetail, actionMessage string) {
 	cleanID := strings.ToLower(strings.TrimSpace(extID))
 	a.extStateMu.Lock()
 	defer a.extStateMu.Unlock()
 	st, ok := a.extStates[cleanID]
 	if !ok {
-		return false, false, "", nil
+		return false, false, "", nil, ""
 	}
 	details = append([]extProviderActionDetail(nil), st.actionDetails...)
-	return st.modelsLoading, st.actionBusy, st.activeActionID, details
+	return st.modelsLoading, st.actionBusy, st.activeActionID, details, st.actionMessage
+}
+
+func containsInternalJargon(text string) bool {
+	lower := strings.ToLower(text)
+	for _, kw := range []string{"mcp", "oauth", "cookie", "cdp", "rfc ", "pkce", "token", "授权", "会话"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func sanitizeUserMessage(raw, fallback string) string {
+	msg := strings.TrimSpace(raw)
+	if msg == "" || containsInternalJargon(msg) {
+		return fallback
+	}
+	return msg
+}
+
+func friendlyActionError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "连接超时，请稍后重试"
+	}
+	if errors.Is(err, context.Canceled) {
+		return ""
+	}
+	return sanitizeUserMessage(err.Error(), "请求失败，请稍后重试")
+}
+
+func friendlyLoginError(err error) string {
+	if err == nil {
+		return ""
+	}
+	if errors.Is(err, context.Canceled) {
+		return ""
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "登录超时，请重试"
+	}
+	return sanitizeUserMessage(err.Error(), "登录未完成，请重试")
 }

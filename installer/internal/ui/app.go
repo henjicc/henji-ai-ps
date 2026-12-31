@@ -110,9 +110,17 @@ type App struct {
 	ExtUninstallTarget     *mui.Signal[companionsync.InstalledExtension]
 	ExtFieldDrafts         map[string]*mui.Signal[string]
 	ExtFieldReveal         map[string]*mui.Signal[bool]
+	ExtAdvancedOpen        map[string]*mui.Signal[bool]
 	ExtWebLoginBusy        *mui.Signal[bool]
+	ExtLoginExtID          *mui.Signal[string]
 	ExtWebLoginRev         *mui.Signal[int]
 	lastLoadedServiceProv  string
+	extLoginMu             sync.Mutex
+	extLoginCancel         func()
+	extSettingsMu          sync.Mutex
+	extSettingsTimers      map[string]*time.Timer
+	extSettingsDirty       map[string]bool
+	extSaveDebounce        time.Duration
 	extStateMu             sync.Mutex
 	extStates              map[string]*extRuntimeState
 	extRefreshFn           func(ctx context.Context, spec exthost.ExtensionSpec) (*exthost.ModelCache, error)
@@ -300,8 +308,13 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		ExtUninstallTarget:     mui.NewSignalFunc[companionsync.InstalledExtension](companionsync.InstalledExtension{}, nil),
 		ExtFieldDrafts:         map[string]*mui.Signal[string]{},
 		ExtFieldReveal:         map[string]*mui.Signal[bool]{},
+		ExtAdvancedOpen:        map[string]*mui.Signal[bool]{},
 		ExtWebLoginBusy:        mui.NewSignal(false),
+		ExtLoginExtID:          mui.NewSignal(""),
 		ExtWebLoginRev:         mui.NewSignal(0),
+		extSettingsTimers:      map[string]*time.Timer{},
+		extSettingsDirty:       map[string]bool{},
+		extSaveDebounce:        300 * time.Millisecond,
 		extStates:              map[string]*extRuntimeState{},
 		HomeUseAPI:             mui.NewSignal(true),
 		HomeUseComfy:           mui.NewSignal(false),
@@ -1273,6 +1286,9 @@ func (a *App) renderTopBar(c *mui.Context) {
 								return StTopTab
 							})).
 							OnClick(func() {
+								if a.ActiveTab.Peek() == "services" && tID != "services" {
+									a.FlushAllExtensionSettings()
+								}
 								if tID == "services" {
 									a.RefreshServices()
 									if sec := a.ServiceSection.Peek(); strings.HasPrefix(sec, "ext:") {

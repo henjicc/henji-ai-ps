@@ -27,9 +27,26 @@ type MCPOAuthSession struct {
 	Scope         string `json:"scope,omitempty"`
 }
 
-// HasExtensionOAuthSession reports whether extID currently holds a stored MCP OAuth token.
+// HasExtensionOAuthSession reports whether extID currently holds a valid stored OAuth token.
 func (s *Store) HasExtensionOAuthSession(extID string) bool {
-	return s.GetExtensionSecret(extID, "oauth_token") != ""
+	raw := s.GetExtensionSecret(extID, "oauth_token")
+	if raw == "" {
+		return false
+	}
+	if !strings.HasPrefix(raw, "{") {
+		return true
+	}
+	var sess MCPOAuthSession
+	if err := json.Unmarshal([]byte(raw), &sess); err != nil {
+		return false
+	}
+	if strings.TrimSpace(sess.AccessToken) == "" {
+		return false
+	}
+	if sess.ExpiresAt > 0 && time.Now().Unix() >= sess.ExpiresAt && strings.TrimSpace(sess.RefreshToken) == "" {
+		return false
+	}
+	return true
 }
 
 // ClearExtensionOAuthSession clears stored MCP OAuth credentials for extID.
@@ -68,7 +85,7 @@ func (s *Store) RunMCPOAuthLogin(
 	}
 	parsedMCP, err := url.Parse(strings.TrimSpace(mcpURL))
 	if err != nil || (parsedMCP.Scheme != "https" && parsedMCP.Scheme != "http") || parsedMCP.Host == "" {
-		return nil, errors.New("无效的 MCP 服务地址")
+		return nil, errors.New("无效的服务地址")
 	}
 
 	httpClient := &http.Client{Timeout: 20 * time.Second}
@@ -77,26 +94,26 @@ func (s *Store) RunMCPOAuthLogin(
 	// 1. Discover OAuth authorization server via RFC 9728 Protected Resource Metadata.
 	var prMeta oauthProtectedResourceMeta
 	if err := fetchJSON(ctx, httpClient, origin+"/.well-known/oauth-protected-resource", &prMeta); err != nil {
-		return nil, fmt.Errorf("发现 MCP 授权服务失败：%w", err)
+		return nil, fmt.Errorf("连接登录服务失败：%w", err)
 	}
 	if len(prMeta.AuthorizationServers) == 0 {
-		return nil, errors.New("该 MCP 服务未公布 OAuth 授权服务器地址")
+		return nil, errors.New("当前服务暂不支持网页登录")
 	}
 	authServerBase := strings.TrimRight(strings.TrimSpace(prMeta.AuthorizationServers[0]), "/")
 
 	// 2. Fetch RFC 8414 Authorization Server Metadata.
 	var asMeta oauthAuthServerMeta
 	if err := fetchJSON(ctx, httpClient, authServerBase+"/.well-known/oauth-authorization-server", &asMeta); err != nil {
-		return nil, fmt.Errorf("读取 OAuth 元数据失败：%w", err)
+		return nil, fmt.Errorf("获取登录信息失败：%w", err)
 	}
 	if asMeta.AuthorizationEndpoint == "" || asMeta.TokenEndpoint == "" {
-		return nil, errors.New("OAuth 元数据缺少 authorization_endpoint 或 token_endpoint")
+		return nil, errors.New("登录服务配置不完整")
 	}
 
 	// 3. Start ephemeral 127.0.0.1 callback server.
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return nil, fmt.Errorf("启动本地回调端口失败：%w", err)
+		return nil, fmt.Errorf("启动本地登录回调失败：%w", err)
 	}
 	defer ln.Close()
 	port := ln.Addr().(*net.TCPAddr).Port
@@ -104,7 +121,7 @@ func (s *Store) RunMCPOAuthLogin(
 
 	// 4. Dynamic Client Registration (RFC 7591) for a public PKCE client.
 	if asMeta.RegistrationEndpoint == "" {
-		return nil, errors.New("OAuth 授权服务器不支持动态客户端注册 (RFC 7591)")
+		return nil, errors.New("当前服务不支持自动登录")
 	}
 	regBody, _ := json.Marshal(map[string]any{
 		"client_name":                "痕迹AI - PS版",
@@ -120,18 +137,18 @@ func (s *Store) RunMCPOAuthLogin(
 	reqReg.Header.Set("Content-Type", "application/json")
 	respReg, err := httpClient.Do(reqReg)
 	if err != nil {
-		return nil, fmt.Errorf("注册 MCP OAuth 客户端失败：%w", err)
+		return nil, fmt.Errorf("连接登录服务失败：%w", err)
 	}
 	rawReg, _ := io.ReadAll(io.LimitReader(respReg.Body, 1<<20))
 	_ = respReg.Body.Close()
 	if respReg.StatusCode < 200 || respReg.StatusCode >= 300 {
-		return nil, fmt.Errorf("OAuth 客户端注册返回 HTTP %d：%s", respReg.StatusCode, strings.TrimSpace(string(rawReg)))
+		return nil, fmt.Errorf("登录初始化失败（%d）", respReg.StatusCode)
 	}
 	var regResp struct {
 		ClientID string `json:"client_id"`
 	}
 	if err := json.Unmarshal(rawReg, &regResp); err != nil || strings.TrimSpace(regResp.ClientID) == "" {
-		return nil, errors.New("OAuth 客户端注册未返回 client_id")
+		return nil, errors.New("登录初始化失败")
 	}
 
 	// 5. Generate PKCE S256 verifier/challenge + random state and open browser.
@@ -175,25 +192,25 @@ func (s *Store) RunMCPOAuthLogin(
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if errParam := r.URL.Query().Get("error"); errParam != "" {
 			desc := r.URL.Query().Get("error_description")
-			_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><body style="background:#0d0d10;color:#f4f4f6;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0"><div><h2>授权未完成</h2><p>可以关闭此页面并返回「痕迹AI - PS版」。</p></div></body>`))
+			_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><body style="background:#0d0d10;color:#f4f4f6;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0"><div><h2>登录未完成</h2><p>可以关闭此页面并返回「痕迹AI - PS版」。</p></div></body>`))
 			select {
-			case cbCh <- cbResult{err: fmt.Errorf("授权被拒绝：%s %s", errParam, desc)}:
+			case cbCh <- cbResult{err: fmt.Errorf("登录已取消：%s %s", errParam, desc)}:
 			default:
 			}
 			return
 		}
 		if r.URL.Query().Get("state") != state {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte("Invalid OAuth state"))
+			_, _ = w.Write([]byte("Invalid state"))
 			return
 		}
 		code := strings.TrimSpace(r.URL.Query().Get("code"))
 		if code == "" {
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte("Missing authorization code"))
+			_, _ = w.Write([]byte("Missing code"))
 			return
 		}
-		_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><body style="background:#0d0d10;color:#f4f4f6;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2 style="color:#3dd68c">授权成功</h2><p style="color:#9ca3af">可以关闭此标签页，返回「痕迹AI - PS版」继续使用。</p></div></body>`))
+		_, _ = w.Write([]byte(`<!doctype html><meta charset="utf-8"><body style="background:#0d0d10;color:#f4f4f6;font-family:sans-serif;display:grid;place-items:center;height:100vh;margin:0"><div style="text-align:center"><h2 style="color:#3dd68c">登录成功</h2><p style="color:#9ca3af">可以关闭此标签页，返回「痕迹AI - PS版」继续使用。</p></div></body>`))
 		select {
 		case cbCh <- cbResult{code: code}:
 		default:
@@ -213,7 +230,7 @@ func (s *Store) RunMCPOAuthLogin(
 	var authCode string
 	select {
 	case <-ctx.Done():
-		return nil, errors.New("等待浏览器授权超时或已取消")
+		return nil, ctx.Err()
 	case res := <-cbCh:
 		if res.err != nil {
 			return nil, res.err
@@ -239,12 +256,12 @@ func (s *Store) RunMCPOAuthLogin(
 	reqTok.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	respTok, err := httpClient.Do(reqTok)
 	if err != nil {
-		return nil, fmt.Errorf("换取 OAuth Token 失败：%w", err)
+		return nil, fmt.Errorf("完成登录失败：%w", err)
 	}
 	rawTok, _ := io.ReadAll(io.LimitReader(respTok.Body, 1<<20))
 	_ = respTok.Body.Close()
 	if respTok.StatusCode < 200 || respTok.StatusCode >= 300 {
-		return nil, fmt.Errorf("换取 OAuth Token 返回 HTTP %d：%s", respTok.StatusCode, strings.TrimSpace(string(rawTok)))
+		return nil, fmt.Errorf("完成登录失败（%d）", respTok.StatusCode)
 	}
 
 	var tokResp struct {
@@ -255,7 +272,7 @@ func (s *Store) RunMCPOAuthLogin(
 		Scope        string `json:"scope"`
 	}
 	if err := json.Unmarshal(rawTok, &tokResp); err != nil || strings.TrimSpace(tokResp.AccessToken) == "" {
-		return nil, errors.New("OAuth Token 响应缺少 access_token")
+		return nil, errors.New("登录结果无效，请重试")
 	}
 
 	var expiresAt int64
@@ -276,7 +293,7 @@ func (s *Store) RunMCPOAuthLogin(
 		return nil, err
 	}
 	if err := s.SaveExtensionSecret(extID, "oauth_token", string(rawSession)); err != nil {
-		return nil, fmt.Errorf("保存授权凭据失败：%w", err)
+		return nil, fmt.Errorf("保存登录信息失败：%w", err)
 	}
 	return session, nil
 }

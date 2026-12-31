@@ -4,10 +4,10 @@ package ui
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -22,12 +22,12 @@ import (
 // encrypted into OS Credential Manager and the ephemeral session is wiped immediately.
 func (a *App) launchExtensionWebLogin(c *mui.Context, m companionsync.ExtensionManifest) {
 	if a.SyncStore == nil || strings.TrimSpace(m.Auth.LoginURL) == "" {
-		c.Toast("该扩展未配置登录地址")
+		a.uiToast(c, "无法打开登录页面", "error")
 		return
 	}
 	parsed, err := url.Parse(strings.TrimSpace(m.Auth.LoginURL))
 	if err != nil || (parsed.Scheme != "https" && parsed.Scheme != "http") || parsed.Host == "" {
-		c.Toast("无效的登录地址")
+		a.uiToast(c, "登录地址无效", "error")
 		return
 	}
 
@@ -61,7 +61,14 @@ func (a *App) launchExtensionWebLogin(c *mui.Context, m companionsync.ExtensionM
 		_ = win.SetIcon(iconPNG)
 	}
 
-	a.ExtWebLoginBusy.Set(true)
+	var canceled atomic.Bool
+	if !a.beginExtensionLogin(m.ID, func() {
+		canceled.Store(true)
+		win.Close()
+	}) {
+		win.Close()
+		return
+	}
 
 	var (
 		mu       sync.Mutex
@@ -106,26 +113,36 @@ func (a *App) launchExtensionWebLogin(c *mui.Context, m companionsync.ExtensionM
 	}()
 
 	win.OnClose(func(_ *mygo.CloseEvent) {
-		snapshotCookies()
+		if !canceled.Load() {
+			snapshotCookies()
+		}
 	})
 
 	win.OnClosed(func() {
 		stopOnce.Do(func() { close(stopCh) })
+		if canceled.Load() {
+			go func() {
+				_ = sess.ClearData(mygo.SiteDataAll)
+				a.finishExtensionLogin(c, m.ID)
+			}()
+			return
+		}
 		mu.Lock()
 		captured := append([]companionsync.CapturedCookie(nil), latest...)
 		mu.Unlock()
 
 		go func() {
-			n, saveErr := a.SyncStore.SaveCapturedWebCookies(m.ID, parsed.String(), m.Auth.CookieDomains, captured)
+			_, saveErr := a.SyncStore.SaveCapturedWebCookies(m.ID, parsed.String(), m.Auth.CookieDomains, captured)
 			_ = sess.ClearData(mygo.SiteDataAll)
+			a.finishExtensionLogin(c, m.ID)
 			postUI(c, func() {
-				a.ExtWebLoginBusy.Set(false)
-				a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
 				if saveErr != nil {
-					c.Toast("网页登录未完成：" + saveErr.Error())
+					if msg := friendlyLoginError(saveErr); msg != "" {
+						a.uiToast(c, msg, "error")
+					}
 					return
 				}
-				c.Toast(fmt.Sprintf("登录成功（已安全保存 %d 项会话凭据）", n))
+				a.uiToast(c, "登录成功", "success")
 				a.onExtensionLoginSuccess(c, m.ID)
 			})
 		}()
@@ -133,19 +150,23 @@ func (a *App) launchExtensionWebLogin(c *mui.Context, m companionsync.ExtensionM
 }
 
 func (a *App) launchExtensionWebLoginFallbackCDP(c *mui.Context, m companionsync.ExtensionManifest) {
-	a.ExtWebLoginBusy.Set(true)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	if !a.beginExtensionLogin(m.ID, cancel) {
+		cancel()
+		return
+	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		n, err := a.SyncStore.RunEphemeralWebLogin(ctx, m.ID, m.Auth.LoginURL, m.Auth.CookieDomains)
+		_, err := a.SyncStore.RunEphemeralWebLogin(ctx, m.ID, m.Auth.LoginURL, m.Auth.CookieDomains)
+		a.finishExtensionLogin(c, m.ID)
 		postUI(c, func() {
-			a.ExtWebLoginBusy.Set(false)
-			a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
 			if err != nil {
-				c.Toast("网页登录未完成：" + err.Error())
+				if msg := friendlyLoginError(err); msg != "" {
+					a.uiToast(c, msg, "error")
+				}
 				return
 			}
-			c.Toast(fmt.Sprintf("登录成功（已安全保存 %d 项会话凭据）", n))
+			a.uiToast(c, "登录成功", "success")
 			a.onExtensionLoginSuccess(c, m.ID)
 		})
 	}()

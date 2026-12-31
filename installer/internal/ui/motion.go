@@ -14,6 +14,10 @@ var (
 		Animation: mui.Animation{Duration: 120 * time.Millisecond, Ease: mui.EaseOut},
 		Colors:    true,
 	}
+	trRotate = &mui.Transition{
+		Animation: mui.Animation{Duration: 140 * time.Millisecond, Ease: mui.EaseOut},
+		Pose:      true,
+	}
 	trMenuItem = &mui.Transition{
 		Animation: mui.Animation{Duration: 90 * time.Millisecond, Ease: mui.EaseOut},
 		Colors:    true,

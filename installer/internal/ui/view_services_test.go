@@ -44,7 +44,7 @@ func (m *testMemSecrets) Delete(key string) error {
 func TestNewVectorIconsAndProviderBrandSVGsSupported(t *testing.T) {
 	for i, svg := range []*mui.SVG{
 		svgEye, svgEyeOff, svgExternalLink, svgLink, svgPuzzle,
-		svgBook, svgUpload, svgChevronLeft, svgChevronRight, svgChevronDown,
+		svgBook, svgUpload, svgMoreHorizontal, svgChevronLeft, svgChevronRight, svgChevronDown,
 		svgQQGroupQR, svgHJPSFile,
 	} {
 		if svg == nil || len(svg.Unsupported()) > 0 {
@@ -600,5 +600,322 @@ func TestExtensionLateAsyncResultsDoNotLeakAcrossSwitchDisableOrUninstall(t *tes
 	time.Sleep(30 * time.Millisecond)
 	if got := attempts.Load(); got != 1 {
 		t.Fatalf("expected failed auto-refresh to run once without retrying, got %d", got)
+	}
+}
+
+func TestExtensionAutoSaveFlushesOnSwitchAndClose(t *testing.T) {
+	tmp := t.TempDir()
+	extDir := filepath.Join(tmp, "extensions")
+	sec := &testMemSecrets{data: map[string][]byte{}}
+	store := companionsync.NewStore(filepath.Join(tmp, "companion"), extDir, sec)
+
+	pkgA := makeTestHJPSArchive(t, tmp, "save-a.hjps", `{
+		"schemaVersion": 1,
+		"id": "save-a",
+		"name": "Save A",
+		"version": "1.0.0",
+		"settings": [
+			{ "id": "baseUrl", "label": "URL", "type": "url" },
+			{ "id": "apiKey", "label": "Key", "type": "password", "secret": true },
+			{ "id": "extra", "label": "Extra", "type": "text", "advanced": true }
+		]
+	}`, `export default {};`)
+	pkgB := makeTestHJPSArchive(t, tmp, "save-b.hjps", `{
+		"schemaVersion": 1,
+		"id": "save-b",
+		"name": "Save B",
+		"version": "1.0.0",
+		"settings": [
+			{ "id": "model", "label": "Model", "type": "text" }
+		]
+	}`, `export default {};`)
+
+	instA, err := store.InstallArchive(pkgA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	instB, err := store.InstallArchive(pkgB)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestApp()
+	app.SyncStore = store
+	// Use a long debounce so timers will NOT fire on their own during the test;
+	// persistence must happen synchronously on section switch and window close.
+	app.extSaveDebounce = 30 * time.Second
+	app.RefreshServices()
+
+	// 1. Edit ext-a and immediately switch to ext-b before debounce expires.
+	app.selectServiceSection("ext:save-a")
+	app.extDraftSignal("save-a", instA.Manifest.Settings[0]).Set("https://api.example.com/v1")
+	app.extDraftSignal("save-a", instA.Manifest.Settings[1]).Set("sk-last-keystroke")
+	app.extDraftSignal("save-a", instA.Manifest.Settings[2]).Set("adv-val")
+	app.scheduleExtensionSettingsSave(nil, instA.Manifest)
+
+	app.selectServiceSection("ext:save-b")
+
+	cfgA := store.GetExtensionConfig("save-a")
+	if cfgA["baseUrl"] != "https://api.example.com/v1" || cfgA["extra"] != "adv-val" {
+		t.Fatalf("expected save-a config flushed on switch, got %+v", cfgA)
+	}
+	if gotKey := store.GetExtensionSecret("save-a", "apiKey"); gotKey != "sk-last-keystroke" {
+		t.Fatalf("expected save-a secret flushed on switch, got %q", gotKey)
+	}
+
+	// 2. Edit ext-b and immediately close the app before debounce expires.
+	app.extDraftSignal("save-b", instB.Manifest.Settings[0]).Set("model-final")
+	app.scheduleExtensionSettingsSave(nil, instB.Manifest)
+	app.Close()
+
+	cfgB := store.GetExtensionConfig("save-b")
+	if cfgB["model"] != "model-final" {
+		t.Fatalf("expected save-b config flushed on Close, got %+v", cfgB)
+	}
+}
+
+func TestExtensionUsableDotState(t *testing.T) {
+	tmp := t.TempDir()
+	extDir := filepath.Join(tmp, "extensions")
+	sec := &testMemSecrets{data: map[string][]byte{}}
+	store := companionsync.NewStore(filepath.Join(tmp, "companion"), extDir, sec)
+
+	app := newTestApp()
+	app.SyncStore = store
+
+	noAuthExt := companionsync.InstalledExtension{
+		Enabled: true,
+		Manifest: companionsync.ExtensionManifest{
+			ID:   "offline-tool",
+			Auth: companionsync.ExtensionAuth{Type: "none"},
+		},
+	}
+	if !app.isExtensionUsable(noAuthExt) {
+		t.Fatal("expected enabled no-auth extension to be usable")
+	}
+	noAuthExt.Enabled = false
+	if app.isExtensionUsable(noAuthExt) {
+		t.Fatal("expected disabled no-auth extension not to be usable")
+	}
+
+	webExt := companionsync.InstalledExtension{
+		Enabled: true,
+		Manifest: companionsync.ExtensionManifest{
+			ID:   "web-ext",
+			Auth: companionsync.ExtensionAuth{Type: "webLogin"},
+		},
+	}
+	if app.isExtensionUsable(webExt) {
+		t.Fatal("expected logged-out webLogin extension not to be usable")
+	}
+	if err := store.SaveExtensionSecret("web-ext", "web_cookies", `[{"name":"sid","value":"1"}]`); err != nil {
+		t.Fatal(err)
+	}
+	if !app.isExtensionUsable(webExt) {
+		t.Fatal("expected logged-in enabled webLogin extension to be usable")
+	}
+	webExt.Enabled = false
+	if app.isExtensionUsable(webExt) {
+		t.Fatal("expected logged-in disabled webLogin extension not to be usable")
+	}
+
+	oauthExt := companionsync.InstalledExtension{
+		Enabled: true,
+		Manifest: companionsync.ExtensionManifest{
+			ID:          "oauth-ext",
+			Auth:        companionsync.ExtensionAuth{Type: "mcp-oauth"},
+			Permissions: companionsync.ExtensionPermissions{MCP: true},
+		},
+	}
+	if app.isExtensionUsable(oauthExt) {
+		t.Fatal("expected logged-out oauth extension not to be usable")
+	}
+	validTok, _ := json.Marshal(companionsync.MCPOAuthSession{
+		AccessToken: "tok-1",
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+	if err := store.SaveExtensionSecret("oauth-ext", "oauth_token", string(validTok)); err != nil {
+		t.Fatal(err)
+	}
+	if !app.isExtensionUsable(oauthExt) {
+		t.Fatal("expected valid oauth extension to be usable")
+	}
+	expiredTok, _ := json.Marshal(companionsync.MCPOAuthSession{
+		AccessToken: "tok-old",
+		ExpiresAt:   time.Now().Add(-time.Hour).Unix(),
+	})
+	if err := store.SaveExtensionSecret("oauth-ext", "oauth_token", string(expiredTok)); err != nil {
+		t.Fatal(err)
+	}
+	if app.isExtensionUsable(oauthExt) {
+		t.Fatal("expected expired oauth extension without refresh token not to be usable")
+	}
+
+	keyExt := companionsync.InstalledExtension{
+		Enabled: true,
+		Manifest: companionsync.ExtensionManifest{
+			ID:   "key-ext",
+			Auth: companionsync.ExtensionAuth{Type: "apiKey"},
+			Settings: []companionsync.ExtensionSettingField{
+				{ID: "apiKey", Type: "password", Secret: true},
+			},
+		},
+	}
+	if app.isExtensionUsable(keyExt) {
+		t.Fatal("expected apiKey extension without secret not to be usable")
+	}
+	if err := store.SaveExtensionSecret("key-ext", "apiKey", "sk-123"); err != nil {
+		t.Fatal(err)
+	}
+	if !app.isExtensionUsable(keyExt) {
+		t.Fatal("expected apiKey extension with secret to be usable")
+	}
+}
+
+func TestExtensionAuthExpiredPreservesCredentialsAndIgnoresTextErrors(t *testing.T) {
+	tmp := t.TempDir()
+	extDir := filepath.Join(tmp, "extensions")
+	sec := &testMemSecrets{data: map[string][]byte{}}
+	store := companionsync.NewStore(filepath.Join(tmp, "companion"), extDir, sec)
+
+	pkg := makeTestHJPSArchive(t, tmp, "auth-ext.hjps", `{
+		"schemaVersion": 1,
+		"id": "auth-ext",
+		"name": "Auth Ext",
+		"version": "1.0.0",
+		"auth": { "type": "webLogin", "loginUrl": "https://example.com/login" },
+		"permissions": { "webLogin": true },
+		"contributes": {
+			"provider": { "id": "auth", "name": "Auth", "dynamicModels": true },
+			"providerActions": [{ "id": "balance", "name": "Balance" }]
+		}
+	}`, `export default {};`)
+
+	inst, err := store.InstallArchive(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveExtensionSecret("auth-ext", "web_cookies", `[{"name":"sid","value":"abc"}]`); err != nil {
+		t.Fatal(err)
+	}
+	if err := exthost.WriteModelCache(extDir, "auth-ext", exthost.ModelCache{
+		ExtVersion: "1.0.0",
+		Models:     []exthost.ModelContrib{{ID: "m1", Name: "Model 1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cachePath, err := exthost.ModelCachePath(extDir, "auth-ext")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestApp()
+	app.SyncStore = store
+	app.RefreshServices()
+	app.selectServiceSection("ext:auth-ext")
+
+	waitIdle := func() {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			ml, ab, _, _ := app.extensionRuntimeSnapshot("auth-ext")
+			if !ml && !ab {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("timed out waiting for extension async task")
+	}
+
+	// 1. listModels error containing "401" and login words must not change login state or delete credentials/cache.
+	app.extRefreshFn = func(_ context.Context, _ exthost.ExtensionSpec) (*exthost.ModelCache, error) {
+		return nil, errors.New("req 40100: unauthorized 未登录")
+	}
+	app.refreshExtensionModelsAsync(nil, "auth-ext")
+	waitIdle()
+	if !app.isExtensionLoggedIn(inst.Manifest) {
+		t.Fatal("listModels error with 401 text must not mark extension logged out")
+	}
+	if !store.HasExtensionWebSession("auth-ext") {
+		t.Fatal("listModels error must not delete stored credentials")
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("listModels error must not delete model cache: %v", err)
+	}
+
+	// 2. runProviderAction error or failure message containing "401" (without authExpired: true) must not change login state.
+	app.extInvokeFn = func(_ context.Context, _ exthost.ExtensionSpec, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		return nil, errors.New("trace 40199 failed")
+	}
+	app.runExtensionProviderAction(nil, "auth-ext", "balance")
+	waitIdle()
+	if !app.isExtensionLoggedIn(inst.Manifest) || !store.HasExtensionWebSession("auth-ext") {
+		t.Fatal("provider action error containing 401 must not alter login state or credentials")
+	}
+
+	app.extInvokeFn = func(_ context.Context, _ exthost.ExtensionSpec, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"success":false,"message":"code 401 未登录"}`), nil
+	}
+	app.runExtensionProviderAction(nil, "auth-ext", "balance")
+	waitIdle()
+	if !app.isExtensionLoggedIn(inst.Manifest) || !store.HasExtensionWebSession("auth-ext") {
+		t.Fatal("provider action text message containing 401 must not alter login state or credentials")
+	}
+
+	// 3. Structured authExpired: true switches UI state to logged out in memory without deleting credentials or model cache.
+	app.extInvokeFn = func(_ context.Context, _ exthost.ExtensionSpec, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"success":false,"authExpired":true}`), nil
+	}
+	app.runExtensionProviderAction(nil, "auth-ext", "balance")
+	waitIdle()
+	if app.isExtensionLoggedIn(inst.Manifest) {
+		t.Fatal("expected structured authExpired: true to switch login state to logged out")
+	}
+	if app.isExtensionUsable(*inst) {
+		t.Fatal("expected extension not usable while authExpired is active")
+	}
+	if !store.HasExtensionWebSession("auth-ext") {
+		t.Fatal("authExpired must not delete stored credentials")
+	}
+	if _, err := os.Stat(cachePath); err != nil {
+		t.Fatalf("authExpired must not delete disk model cache: %v", err)
+	}
+	if models := app.mergedExtensionModels(*inst); len(models) != 1 || models[0].ID != "m1" {
+		t.Fatalf("authExpired must keep cached models intact, got %+v", models)
+	}
+
+	// 4. Manual refresh success restores logged-in state.
+	app.extInvokeFn = func(_ context.Context, _ exthost.ExtensionSpec, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		return json.RawMessage(`{"success":true,"details":[{"label":"Balance","value":"42"}]}`), nil
+	}
+	app.runExtensionProviderAction(nil, "auth-ext", "balance")
+	waitIdle()
+	if !app.isExtensionLoggedIn(inst.Manifest) {
+		t.Fatal("expected successful provider action refresh to restore login state")
+	}
+
+	// 5. Model refresh success also restores logged-in state after authExpired.
+	app.handleExtensionAuthExpired(nil, inst.Manifest)
+	if app.isExtensionLoggedIn(inst.Manifest) {
+		t.Fatal("expected authExpired active before model refresh")
+	}
+	app.extRefreshFn = func(_ context.Context, spec exthost.ExtensionSpec) (*exthost.ModelCache, error) {
+		return &exthost.ModelCache{
+			ExtVersion: spec.Version,
+			Models:     []exthost.ModelContrib{{ID: "m1", Name: "Model 1"}},
+		}, nil
+	}
+	app.refreshExtensionModelsAsync(nil, "auth-ext")
+	waitIdle()
+	if !app.isExtensionLoggedIn(inst.Manifest) {
+		t.Fatal("expected successful model refresh to restore login state")
+	}
+
+	// 6. Re-login success restores logged-in state after authExpired.
+	app.handleExtensionAuthExpired(nil, inst.Manifest)
+	app.onExtensionLoginSuccess(nil, "auth-ext")
+	waitIdle()
+	if !app.isExtensionLoggedIn(inst.Manifest) {
+		t.Fatal("expected re-login success to restore login state")
 	}
 }

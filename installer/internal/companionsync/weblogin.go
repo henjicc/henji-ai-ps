@@ -56,7 +56,7 @@ func (s *Store) RunEphemeralWebLogin(ctx context.Context, extID, loginURL string
 
 	browserBin := findChromiumBrowser()
 	if browserBin == "" {
-		return 0, errors.New("未找到本机 Edge 或 Chrome 浏览器，请改用手动粘贴 Cookie 方式登录")
+		return 0, errors.New("未找到可用的 Edge 或 Chrome 浏览器")
 	}
 
 	port, err := pickFreeLocalPort()
@@ -116,7 +116,7 @@ func (s *Store) RunEphemeralWebLogin(ctx context.Context, extID, loginURL string
 		time.Sleep(250 * time.Millisecond)
 	}
 	if browserWS == "" {
-		return 0, errors.New("临时登录窗口启动超时，请重试或使用手动 Cookie")
+		return 0, errors.New("登录窗口启动超时，请重试")
 	}
 
 	defer func() {
@@ -196,14 +196,14 @@ func (s *Store) RunEphemeralWebLogin(ctx context.Context, extID, loginURL string
 
 func (s *Store) finalizeCapturedCookies(extID string, cookies []CapturedCookie) (int, error) {
 	if len(cookies) == 0 {
-		return 0, errors.New("未捕获到登录凭据，请在网页中完成登录后再关闭窗口")
+		return 0, errors.New("未检测到登录状态，请在网页完成登录后再关闭窗口")
 	}
 	raw, err := json.Marshal(cookies)
 	if err != nil {
 		return 0, err
 	}
 	if err := s.SaveExtensionSecret(extID, "web_cookies", string(raw)); err != nil {
-		return 0, fmt.Errorf("保存登录凭据失败：%w", err)
+		return 0, fmt.Errorf("保存登录信息失败：%w", err)
 	}
 	return len(cookies), nil
 }

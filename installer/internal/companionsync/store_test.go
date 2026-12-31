@@ -291,3 +291,40 @@ func TestExtensionManifestNewFieldsTrustIgnoredAndHiddenModelID(t *testing.T) {
 		t.Fatalf("expected only %s hidden after re-enabling %s", fullB, fullA)
 	}
 }
+
+func TestExtensionSettingAdvancedFieldParsing(t *testing.T) {
+	tmp := t.TempDir()
+	st := NewStore(filepath.Join(tmp, "companion"), filepath.Join(tmp, "extensions"), newMemSecrets())
+
+	pkg := makeSyntheticHJPS(t, tmp, "adv.hjps", map[string]string{
+		"manifest.json": `{
+			"schemaVersion": 1,
+			"id": "adv-ext",
+			"name": "Adv Ext",
+			"version": "1.0.0",
+			"settings": [
+				{ "id": "apiKey", "label": "API Key", "type": "password", "secret": true },
+				{ "id": "endpoint", "label": "Endpoint", "type": "url", "advanced": true },
+				{ "id": "timeout", "label": "Timeout", "type": "text", "advanced": false }
+			]
+		}`,
+		"connector.js": `export default {};`,
+	})
+
+	prev, err := st.InspectArchive(pkg)
+	if err != nil {
+		t.Fatalf("InspectArchive: %v", err)
+	}
+	if len(prev.Manifest.Settings) != 3 {
+		t.Fatalf("expected 3 settings, got %d", len(prev.Manifest.Settings))
+	}
+	if prev.Manifest.Settings[0].Advanced {
+		t.Fatal("expected omitted advanced field to default false")
+	}
+	if !prev.Manifest.Settings[1].Advanced {
+		t.Fatal("expected advanced:true field to parse as true")
+	}
+	if prev.Manifest.Settings[2].Advanced {
+		t.Fatal("expected advanced:false field to parse as false")
+	}
+}
