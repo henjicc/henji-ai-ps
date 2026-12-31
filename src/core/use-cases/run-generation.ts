@@ -405,16 +405,20 @@ export async function runGeneration(
     return runComfyUiGeneration(input, prompt, refImages, controls, providerKey);
   }
 
-  const sdkBridge =
-    input.sdkGenerationBridge ?? getDefaultSdkGenerationBridge();
-  if (!getSdkGenerationBinding(model.id) || !sdkBridge.supports(model.id)) {
-    throw new AiRuntimeError(
-      "sdk_binding_missing",
-      `Registered Photoshop model has no SDK binding: ${model.id}`,
-    );
+  const isExtensionModel = isExtensionModelId(model.id);
+  const sdkBridge = isExtensionModel
+    ? null
+    : (input.sdkGenerationBridge ?? getDefaultSdkGenerationBridge());
+  if (!isExtensionModel) {
+    if (!getSdkGenerationBinding(model.id) || !sdkBridge!.supports(model.id)) {
+      throw new AiRuntimeError(
+        "sdk_binding_missing",
+        `Registered Photoshop model has no SDK binding: ${model.id}`,
+      );
+    }
+    throwIfCancelled(isCancelled);
+    await sdkBridge!.assertCanSubmit?.(model.id);
   }
-  throwIfCancelled(isCancelled);
-  await sdkBridge.assertCanSubmit?.(model.id);
   throwIfCancelled(isCancelled);
 
   const preflightRatios = await model.resolveSupportedRatios?.({
@@ -750,8 +754,9 @@ export async function runGeneration(
           effectiveRefImages = [...refImages, fullCanvasDataUrl];
           const fullCanvasImageIndex = effectiveRefImages.length + 1;
           const forceEnglish =
+            !isExtensionModel &&
             getManifestEntryById(model.id)?.sdkModel.meta?.promptLanguage ===
-            "en";
+              "en";
           effectivePrompt = appendFullCanvasContextPrompt(
             prompt,
             fullCanvasImageIndex,
@@ -940,16 +945,33 @@ export async function runGeneration(
         },
         run: async () => {
           throwIfCancelled(isCancelled);
-          const urls = isExtensionModelId(model.id)
+          const urls = isExtensionModel
             ? await executeExtensionImageGeneration(
                 model.id,
-                { ...payload },
+                {
+                  ...payload,
+                  ...(Array.isArray(payload._imagesToUpload)
+                    ? { _imagesToUpload: [...payload._imagesToUpload] }
+                    : {}),
+                  ...(payload._extRawOptions &&
+                  typeof payload._extRawOptions === "object" &&
+                  !Array.isArray(payload._extRawOptions)
+                    ? {
+                        _extRawOptions: {
+                          ...(payload._extRawOptions as Record<
+                            string,
+                            unknown
+                          >),
+                        },
+                      }
+                    : {}),
+                },
                 {
                   requestId: `${baseRequestId}#${slotIndex}`,
                   isCancelled,
                 },
               )
-            : await sdkBridge.generate({
+            : await sdkBridge!.generate({
                 legacyModelId: model.id,
                 payload: { ...payload },
                 requestId: `${baseRequestId}#${slotIndex}`,

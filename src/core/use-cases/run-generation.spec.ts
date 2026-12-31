@@ -1,5 +1,5 @@
 import { NO_DOCUMENT_ID } from "../types/artboard";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Model } from "../types";
 
 const {
@@ -106,6 +106,12 @@ import {
 } from "../../infrastructure/comfyui";
 import { saveComfyUiConfig } from "../../infrastructure/storage";
 import { ProviderConcurrencyScheduler } from "../scheduler/provider-concurrency";
+import { ModelManager } from "../models/model-manager";
+import {
+  clearLoadedExtensions,
+  hydrateExtensions,
+  type ExtensionDesktopBridge,
+} from "../../infrastructure/extensions/runtime";
 import {
   HENJI_BRIDGE_SCHEMA_VERSION,
   type HenjiWorkflowPackage,
@@ -1629,5 +1635,203 @@ describe("resolveEffectiveComfySizeConstraint (VRAM+RAM safety guard & K-tiers)"
     expect(
       result.comfyToolResult?.outputs.map((item) => item.resultIndex),
     ).toEqual([0, 1, 2]);
+  });
+});
+
+describe("runGeneration extension models", () => {
+  afterEach(() => {
+    clearLoadedExtensions();
+  });
+
+  async function mountTestExtension(code: string) {
+    const fetchPayloads: unknown[] = [];
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string, ...args: unknown[]) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-ext-test",
+            extensions: [
+              {
+                id: "demo-ext",
+                installDir: "/ext/demo-ext",
+                hasWebSession: false,
+                config: { endpoint: "https://api.example.com/gen" },
+                manifest: {
+                  schemaVersion: 1,
+                  id: "demo-ext",
+                  name: "Demo Extension",
+                  version: "1.0.0",
+                  entry: "connector.js",
+                  permissions: { network: ["api.example.com"] },
+                  contributes: {
+                    provider: { id: "demo-ext", name: "Demo Extension" },
+                    models: [
+                      {
+                        id: "img-v1",
+                        name: "Demo Ext Model",
+                        capabilities: ["generate", "edit", "ref_images"],
+                      },
+                    ],
+                  },
+                },
+                code,
+              },
+            ],
+          } as never;
+        }
+        if (method === "DesktopHost.ExtFetch") {
+          fetchPayloads.push(args[0]);
+          return {
+            status: 200,
+            statusText: "200 OK",
+            headers: { "content-type": "application/json" },
+            bodyText: JSON.stringify({ ok: true }),
+            isBinary: false,
+          } as never;
+        }
+        return null as never;
+      },
+    };
+    await hydrateExtensions(bridge);
+    const model = ModelManager.getModel("ext:demo-ext:img-v1");
+    expect(model).toBeDefined();
+    return { model: model!, fetchPayloads };
+  }
+
+  it("runs text-to-image for an extension model without SDK binding or assertCanSubmit", async () => {
+    const { model, fetchPayloads } = await mountTestExtension(`
+      export async function generateImage(ctx, req) {
+        await ctx.http.fetchJson(ctx.config.endpoint, {
+          method: "POST",
+          body: {
+            modelId: req.modelId,
+            prompt: req.prompt,
+            isEditMode: req.isEditMode,
+            inputImages: req.inputImages,
+          },
+        });
+        return ["data:image/png;base64,AA=="];
+      }
+    `);
+
+    const sdkBridge = {
+      supports: vi.fn(() => false),
+      assertCanSubmit: vi.fn(async () => {
+        throw new Error("assertCanSubmit must not be called for extension models");
+      }),
+      generate: vi.fn(async () => {
+        throw new Error("sdkBridge.generate must not be called for extension models");
+      }),
+    } as unknown as SdkGenerationBridge;
+
+    const result = await runGeneration({
+      model,
+      prompt: "draw a mountain",
+      isEditMode: false,
+      snapRatio: false,
+      requestId: "ext-t2i-1",
+      sdkGenerationBridge: sdkBridge,
+    });
+
+    expect(result.resultUrls).toEqual(["data:image/png;base64,AA=="]);
+    expect(result.prompt).toBe("draw a mountain");
+    expect(result.bounds).toMatchObject({ width: 1600, height: 900 });
+    expect(sdkBridge.supports).not.toHaveBeenCalled();
+    expect(sdkBridge.assertCanSubmit).not.toHaveBeenCalled();
+    expect(sdkBridge.generate).not.toHaveBeenCalled();
+    expect(fetchPayloads).toHaveLength(1);
+    expect(
+      JSON.parse(String((fetchPayloads[0] as { bodyText: string }).bodyText)),
+    ).toEqual({
+      modelId: "img-v1",
+      prompt: "draw a mountain",
+      isEditMode: false,
+      inputImages: [],
+    });
+  });
+
+  it("passes captured selection image and reference images to extension model in edit mode", async () => {
+    const { model, fetchPayloads } = await mountTestExtension(`
+      export async function generateImage(ctx, req) {
+        await ctx.http.fetchJson(ctx.config.endpoint, {
+          method: "POST",
+          body: {
+            isEditMode: req.isEditMode,
+            inputImages: req.inputImages,
+          },
+        });
+        return ["https://result.example/ext-edit.png"];
+      }
+    `);
+
+    getSelectionCapture.mockResolvedValue({
+      base64: "data:image/jpeg;base64,SEL_IMG",
+      registrationReference: null,
+    });
+
+    const sdkBridge = {
+      supports: vi.fn(() => false),
+      assertCanSubmit: vi.fn(async () => {
+        throw new Error("assertCanSubmit must not be called for extension models");
+      }),
+      generate: vi.fn(async () => {
+        throw new Error("sdkBridge.generate must not be called for extension models");
+      }),
+    } as unknown as SdkGenerationBridge;
+
+    const result = await runGeneration({
+      model,
+      prompt: "make sky golden",
+      referenceImages: ["data:image/png;base64,REF_IMG"],
+      isEditMode: true,
+      snapRatio: false,
+      targetDocumentId: 7,
+      requestId: "ext-edit-1",
+      sdkGenerationBridge: sdkBridge,
+    });
+
+    expect(result.resultUrls).toEqual(["https://result.example/ext-edit.png"]);
+    expect(getSelectionCapture).toHaveBeenCalledTimes(1);
+    expect(sdkBridge.supports).not.toHaveBeenCalled();
+    expect(sdkBridge.assertCanSubmit).not.toHaveBeenCalled();
+    expect(sdkBridge.generate).not.toHaveBeenCalled();
+    expect(fetchPayloads).toHaveLength(1);
+    expect(
+      JSON.parse(String((fetchPayloads[0] as { bodyText: string }).bodyText)),
+    ).toEqual({
+      isEditMode: true,
+      inputImages: [
+        "data:image/jpeg;base64,SEL_IMG",
+        "data:image/png;base64,REF_IMG",
+      ],
+    });
+  });
+
+  it("still throws sdk_binding_missing for a built-in model without SDK binding", async () => {
+    const registered = MODELS.find(
+      (candidate) => candidate.id === "apimart-gpt-image-2",
+    )!;
+    const missingBindingModel: Model = {
+      ...registered,
+      id: "apimart-missing-binding-fixture",
+    };
+
+    const sdkBridge = {
+      supports: vi.fn(() => false),
+      assertCanSubmit: vi.fn(async () => undefined),
+      generate: vi.fn(async () => []),
+    } as unknown as SdkGenerationBridge;
+
+    await expect(
+      runGeneration({
+        model: missingBindingModel,
+        prompt: "built-in check",
+        isEditMode: false,
+        snapRatio: false,
+        sdkGenerationBridge: sdkBridge,
+      }),
+    ).rejects.toMatchObject({ code: "sdk_binding_missing" });
+    expect(sdkBridge.assertCanSubmit).not.toHaveBeenCalled();
+    expect(sdkBridge.generate).not.toHaveBeenCalled();
   });
 });
