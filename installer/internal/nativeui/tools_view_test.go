@@ -1,6 +1,7 @@
 package nativeui
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -84,4 +85,394 @@ func TestOutpaintToolRendersModelControlsWithNilRatioField(t *testing.T) {
 	})
 	tt.Frame()
 	_ = tt.Image()
+}
+
+type pendingRPC struct {
+	method string
+	args   map[string]any
+	out    any
+	onDone func(error)
+}
+
+func (p pendingRPC) resolve(v any, err error) {
+	if err == nil && v != nil && p.out != nil {
+		raw, _ := json.Marshal(v)
+		_ = json.Unmarshal(raw, p.out)
+	}
+	if p.onDone != nil {
+		p.onDone(err)
+	}
+}
+
+func TestGenericToolLateResultsAndParamsDoNotBleedAcrossTools(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	var pending []pendingRPC
+	a.rpcAsyncOverride = func(method string, args any, out any, onDone func(err error)) {
+		m, _ := args.(map[string]any)
+		pending = append(pending, pendingRPC{method: method, args: m, out: out, onDone: onDone})
+	}
+	popByMethod := func(method string) pendingRPC {
+		t.Helper()
+		for i, req := range pending {
+			if req.method == method {
+				pending = append(pending[:i], pending[i+1:]...)
+				return req
+			}
+		}
+		t.Fatalf("expected pending RPC %q, queue=%d", method, len(pending))
+		return pendingRPC{}
+	}
+
+	snap := &HostSnapshot{
+		Tools: []SerializedToolDef{
+			{
+				ID: "ext:a", Name: "Tool A",
+				Parameters: []ToolParamDef{{ID: "note", Type: "textfield", Label: "Note"}},
+			},
+			{
+				ID: "ext:b", Name: "Tool B",
+				Parameters: []ToolParamDef{{ID: "note", Type: "textfield", Label: "Note"}},
+			},
+			{ID: "ext:compact", Name: "No Params"},
+		},
+		Settings: HostSettingsSnapshot{Language: "zh"},
+	}
+	a.Snapshot.Set(snap)
+	tc := NewToolsController()
+	tc.SelectedToolID.Set("ext:a")
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.Frame()
+
+	// 1. Capture Tool A's in-flight getParams and run RPCs.
+	getParamsA := popByMethod("tools.getParams")
+	if getParamsA.args["toolId"] != "ext:a" {
+		t.Fatalf("first getParams toolId=%v, want ext:a", getParamsA.args["toolId"])
+	}
+
+	// Trigger Tool A run by clicking the primary button.
+	runBtn, ok := tt.AccessByRole(ui.RoleButton, a.T("btn_run_tool"))
+	if !ok {
+		t.Fatal("expected run button for generic tool")
+	}
+	if err := tt.Click(runBtn.Name); err != nil {
+		t.Fatalf("click run button: %v", err)
+	}
+	tt.Frame()
+	runA := popByMethod("tools.run")
+	if runA.args["toolId"] != "ext:a" {
+		t.Fatalf("run toolId=%v, want ext:a", runA.args["toolId"])
+	}
+
+	// 2. Switch to Tool B before Tool A finishes.
+	tc.SelectedToolID.Set("ext:b")
+	tt.Frame()
+	getParamsB := popByMethod("tools.getParams")
+	if getParamsB.args["toolId"] != "ext:b" {
+		t.Fatalf("second getParams toolId=%v, want ext:b", getParamsB.args["toolId"])
+	}
+	getParamsB.resolve(map[string]any{"note": "from-b"}, nil)
+	tt.Frame()
+
+	// 3. Deliver Tool A's late getParams and late run result: neither may bleed into Tool B.
+	getParamsA.resolve(map[string]any{"note": "stale-from-a"}, nil)
+	runA.resolve(map[string]any{"success": true, "message": "line1\nline2\nfrom-a"}, nil)
+	tt.Frame()
+
+	if got := tc.GenericParams.Peek()["note"]; got != "from-b" {
+		t.Fatalf("late getParams overwrote active tool params: got %v, want from-b", got)
+	}
+	if got := tc.genericTextDraft("note", "").Peek(); got != "from-b" {
+		t.Fatalf("late getParams overwrote text draft: got %q, want from-b", got)
+	}
+	if tc.GenericResult.Peek() != nil {
+		t.Fatalf("late run result bled into Tool B: %+v", tc.GenericResult.Peek())
+	}
+	if len(a.Toasts.Peek()) != 0 {
+		t.Fatalf("late run result must not push toast to Tool B: %+v", a.Toasts.Peek())
+	}
+
+	// 4. Run Tool B with multi-line output -> shown inline; switch away -> cleared.
+	if err := tt.Click(runBtn.Name); err != nil {
+		t.Fatalf("click run button on Tool B: %v", err)
+	}
+	tt.Frame()
+	runB := popByMethod("tools.run")
+	runB.resolve(map[string]any{"success": true, "message": "row 1\nrow 2"}, nil)
+	tt.Frame()
+	res := tc.GenericResult.Peek()
+	if res == nil || res.ToolID != "ext:b" || res.Message != "row 1\nrow 2" {
+		t.Fatalf("expected inline result on Tool B, got %+v", res)
+	}
+
+	// Switch to parameterless compact tool: previous result clears cleanly and renders without panic.
+	tc.SelectedToolID.Set("ext:compact")
+	tt.Frame()
+	if tc.GenericResult.Peek() != nil {
+		t.Fatalf("switching tool must clear previous inline result, got %+v", tc.GenericResult.Peek())
+	}
+
+	// Short result on parameterless tool uses toast rather than inline panel.
+	if err := tt.Click(runBtn.Name); err != nil {
+		t.Fatalf("click run button on compact tool: %v", err)
+	}
+	tt.Frame()
+	runCompact := popByMethod("tools.run")
+	runCompact.resolve(map[string]any{"success": true, "message": "done"}, nil)
+	tt.Frame()
+	if tc.GenericResult.Peek() != nil {
+		t.Fatalf("short result should use toast, got inline %+v", tc.GenericResult.Peek())
+	}
+	if len(a.Toasts.Peek()) == 0 {
+		t.Fatal("expected short result toast to be pushed")
+	}
+}
+
+func TestGenericToolTextFieldPreservesCaretAndIMEDuringEditsAndSnapshotTicks(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	a.rpcOverride = func(method string, _ any, out any) error {
+		if method == "tools.getParams" {
+			if dst, ok := out.(*map[string]any); ok {
+				*dst = map[string]any{"prefix": ""}
+			}
+		}
+		return nil
+	}
+	makeSnap := func(rev int) *HostSnapshot {
+		return &HostSnapshot{
+			CanvasRevision: rev,
+			Tools: []SerializedToolDef{
+				{
+					ID: "ext:rename", Name: "Rename",
+					Parameters: []ToolParamDef{{ID: "prefix", Type: "textfield", Label: "Prefix"}},
+				},
+			},
+			Settings: HostSettingsSnapshot{Language: "zh"},
+		}
+	}
+	a.Snapshot.Set(makeSnap(1))
+	tc := NewToolsController()
+	tc.SelectedToolID.Set("ext:rename")
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.Frame()
+
+	// Focus the text field via pointer click on the single RoleTextField node.
+	if _, ok := tt.AccessByRole(ui.RoleTextField, ""); !ok {
+		t.Fatal("expected textfield in generic tool")
+	}
+	// Tab from selector or click inside the field via Tester.Focus / Key(Tab).
+	tt.Key(0, ui.KeyTab)
+	tt.Frame()
+	for i := 0; i < 4 && tt.TextInputState().Client == nil; i++ {
+		tt.Key(0, ui.KeyTab)
+		tt.Frame()
+	}
+	if tt.TextInputState().Client == nil {
+		t.Fatal("expected textfield to receive focus")
+	}
+
+	// Type "ab", move caret left, insert "X" -> must stay focused and produce "aXb".
+	tt.Type("ab")
+	tt.Frame()
+	tt.Key(0, ui.KeyLeft)
+	tt.Frame()
+	tt.Type("X")
+	tt.Frame()
+	if got := tc.GenericParams.Peek()["prefix"]; got != "aXb" {
+		t.Fatalf("mid-string edit lost caret or focus: got %v, want aXb", got)
+	}
+
+	// Simulate Chinese IME composition while a host snapshot tick arrives.
+	client := tt.TextInputState().Client
+	if client == nil {
+		t.Fatal("expected active TextInputClient after typing")
+	}
+	client.SetMarkedText(nil, "zhongwen", ui.TextInputRange{Start: 8, End: 8})
+	tt.Frame()
+	a.Snapshot.Set(makeSnap(2))
+	tt.Frame()
+	if tt.TextInputState().Client == nil {
+		t.Fatal("snapshot tick tore down active TextInput during IME composition")
+	}
+	client.ReplaceText(nil, "中文")
+	tt.Frame()
+	if got := tc.GenericParams.Peek()["prefix"]; got != "aX中文b" {
+		t.Fatalf("IME commit interrupted: got %v, want aX中文b", got)
+	}
+}
+
+func TestUpscaleToolReinitializesWhenModelReplacedWithSameCount(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	initCalls := 0
+	nextModel := "m1"
+	a.rpcOverride = func(method string, _ any, out any) error {
+		if method == "upscale.getInit" {
+			initCalls++
+			raw, _ := json.Marshal(map[string]any{
+				"modelId":       nextModel,
+				"destination":   "new-document",
+				"params":        map[string]any{},
+				"visibleParams": []SerializedUpscaleParam{},
+			})
+			_ = json.Unmarshal(raw, out)
+		}
+		return nil
+	}
+
+	makeSnap := func(rev int, ids ...string) *HostSnapshot {
+		models := make([]SerializedUpscaleModel, 0, len(ids))
+		for _, id := range ids {
+			models = append(models, SerializedUpscaleModel{ID: id, Name: id, Provider: "P", ProviderID: "p"})
+		}
+		return &HostSnapshot{
+			CanvasRevision: rev,
+			Tools:          []SerializedToolDef{{ID: "image-upscale", Name: "Upscale"}},
+			UpscaleModels:  models,
+			Settings:       HostSettingsSnapshot{Language: "zh"},
+		}
+	}
+
+	a.Snapshot.Set(makeSnap(1, "m1", "m2"))
+	tc := NewToolsController()
+	tc.SelectedToolID.Set("image-upscale")
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.Frame()
+	if initCalls != 1 {
+		t.Fatalf("initial upscale.getInit calls=%d, want 1", initCalls)
+	}
+
+	// Same model IDs on another snapshot tick must not re-init.
+	a.Snapshot.Set(makeSnap(2, "m1", "m2"))
+	tt.Frame()
+	if initCalls != 1 {
+		t.Fatalf("unchanged model IDs triggered duplicate upscale.getInit: calls=%d", initCalls)
+	}
+
+	// Replace m2 with ext:m3 (same count=2, different IDs) -> must re-init.
+	nextModel = "ext:m3"
+	a.Snapshot.Set(makeSnap(3, "m1", "ext:m3"))
+	tt.Frame()
+	if initCalls != 2 {
+		t.Fatalf("replaced model with same count did not re-init: calls=%d, want 2", initCalls)
+	}
+	if got := tc.UpscaleModelID.Peek(); got != "ext:m3" {
+		t.Fatalf("UpscaleModelID=%q, want ext:m3", got)
+	}
+}
+
+func TestEraseToolClearsSelectionWhenEmptyAndRestoresWithoutPersisting(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	setModelCalls := 0
+	a.rpcOverride = func(method string, _ any, _ any) error {
+		if method == "erase.setModelId" {
+			setModelCalls++
+		}
+		return nil
+	}
+
+	makeSnap := func(models []SerializedEraseModel) *HostSnapshot {
+		return &HostSnapshot{
+			Tools:       []SerializedToolDef{{ID: "image-erase", Name: "Erase"}},
+			EraseModels: models,
+			Settings:    HostSettingsSnapshot{Language: "zh", EraseModelID: "ext:erase-2"},
+		}
+	}
+	allModels := []SerializedEraseModel{
+		{ID: "builtin-1", Name: "Builtin 1", Provider: "P", ProviderID: "p"},
+		{ID: "ext:erase-2", Name: "Ext Erase 2", Provider: "Ext", ProviderID: "ext"},
+	}
+
+	a.Snapshot.Set(makeSnap(allModels))
+	tc := NewToolsController()
+	tc.SelectedToolID.Set("image-erase")
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.Frame()
+	if got := tc.EraseModelID.Peek(); got != "ext:erase-2" {
+		t.Fatalf("initial EraseModelID=%q, want ext:erase-2", got)
+	}
+
+	// Models become empty: UI selection must clear without calling erase.setModelId.
+	a.Snapshot.Set(makeSnap(nil))
+	tt.Frame()
+	if got := tc.EraseModelID.Peek(); got != "" {
+		t.Fatalf("empty list must clear EraseModelID, got %q", got)
+	}
+	if setModelCalls != 0 {
+		t.Fatalf("clearing empty erase list must not persist via erase.setModelId, got %d calls", setModelCalls)
+	}
+
+	// Extension reloads later: saved selection restores automatically.
+	a.Snapshot.Set(makeSnap(allModels))
+	tt.Frame()
+	if got := tc.EraseModelID.Peek(); got != "ext:erase-2" {
+		t.Fatalf("restored EraseModelID=%q, want ext:erase-2", got)
+	}
+	if setModelCalls != 0 {
+		t.Fatalf("unexpected erase.setModelId calls=%d", setModelCalls)
+	}
+}
+
+func TestOutpaintToolStateKeyDetectsReplacedModelsWithoutDuplicateCalls(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	getStateCalls := 0
+	a.rpcOverride = func(method string, _ any, out any) error {
+		if method == "outpaint.getState" {
+			getStateCalls++
+			if dst, ok := out.(*OutpaintStateResult); ok {
+				*dst = OutpaintStateResult{}
+			}
+		}
+		return nil
+	}
+
+	makeSnap := func(tasks []SerializedTask, models ...SerializedModelSummary) *HostSnapshot {
+		return &HostSnapshot{
+			Tools:         []SerializedToolDef{{ID: "outpaint", Name: "Outpaint"}},
+			Providers:     []SerializedProviderInfo{{ID: "kie", Enabled: true, HasKey: true}},
+			VisibleModels: models,
+			Tasks:         tasks,
+			Settings:      HostSettingsSnapshot{Language: "zh"},
+		}
+	}
+
+	m1 := SerializedModelSummary{ID: "m1", Name: "M1", Provider: "P", ProviderID: "kie", EditEnabled: true}
+	m2 := SerializedModelSummary{ID: "m2", Name: "M2", Provider: "P", ProviderID: "kie", EditEnabled: true}
+	mExt := SerializedModelSummary{ID: "ext:demo:m3", Name: "Ext M3", Provider: "Ext", ProviderID: "ext:demo", EditEnabled: true}
+
+	a.Snapshot.Set(makeSnap(nil, m1, m2))
+	tc := NewToolsController()
+	tc.SelectedToolID.Set("outpaint")
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.Frame()
+	if getStateCalls != 1 {
+		t.Fatalf("initial outpaint.getState calls=%d, want 1", getStateCalls)
+	}
+
+	// Unrelated snapshot update (task progress tick) must not trigger duplicate outpaint.getState.
+	a.Snapshot.Set(makeSnap([]SerializedTask{{TaskID: "t1", Status: "running", Progress: 0.5}}, m1, m2))
+	tt.Frame()
+	if getStateCalls != 1 {
+		t.Fatalf("task tick triggered duplicate outpaint.getState: calls=%d", getStateCalls)
+	}
+
+	// Replace m2 with extension model ext:demo:m3 (same model count=2) -> must refresh once.
+	a.Snapshot.Set(makeSnap([]SerializedTask{{TaskID: "t1", Status: "running", Progress: 0.5}}, m1, mExt))
+	tt.Frame()
+	if getStateCalls != 2 {
+		t.Fatalf("extension model replacement did not trigger outpaint.getState: calls=%d, want 2", getStateCalls)
+	}
 }

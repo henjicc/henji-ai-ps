@@ -114,6 +114,7 @@ type AppState struct {
 	onFlushSettings     func()
 	onFlushSettingsSync func(context.Context)
 	rpcOverride         func(method string, args any, out any) error
+	rpcAsyncOverride    func(method string, args any, out any, onDone func(err error))
 
 	// Toasts
 	Toasts   *ui.Signal[[]ToastEntry]
@@ -403,6 +404,10 @@ func fallbackText(key string) string {
 // RPC invokes any typed host RPC asynchronously on a worker goroutine and delivers results
 // back onto the UI thread cleanly.
 func (a *AppState) RPC(method string, args any, out any, onDone func(err error)) {
+	if a.rpcAsyncOverride != nil {
+		a.rpcAsyncOverride(method, args, out, onDone)
+		return
+	}
 	if a.rpcOverride != nil {
 		err := a.rpcOverride(method, args, out)
 		if onDone != nil {

@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
@@ -79,15 +80,27 @@ type ToolsController struct {
 	lastLayerPrice     string
 
 	// Generic / Quick Save tools
-	GenericParams      *ui.Signal[map[string]any]
-	GenericRunning     *ui.Signal[bool]
-	QuickSaveArtboard  *ui.Signal[bool]
-	lastGenericTool    string
-	lastArtboardKey    string
+	GenericParams     *ui.Signal[map[string]any]
+	GenericRunning    *ui.Signal[bool]
+	GenericResult     *ui.Signal[*GenericToolResult]
+	QuickSaveArtboard *ui.Signal[bool]
+	lastSelectedTool  string
+	lastGenericTool   string
+	lastArtboardKey   string
+	genericParamsSeq  uint64
+	genericRunSeq     uint64
+	genericTextDrafts map[string]*ui.Signal[string]
 
 	// Right-click cancel confirm dialog
-	CancelDialogTitle  *ui.Signal[string]
-	CancelDialogIDs    *ui.Signal[[]string]
+	CancelDialogTitle *ui.Signal[string]
+	CancelDialogIDs   *ui.Signal[[]string]
+}
+
+// GenericToolResult stores a multi-line or long execution output rendered inline in the panel.
+type GenericToolResult struct {
+	ToolID  string
+	Tone    string // "success" | "error"
+	Message string
 }
 
 // NewToolsController creates a ToolsController with Photoshop defaults.
@@ -136,12 +149,180 @@ func NewToolsController() *ToolsController {
 		LayerBusy:          ui.NewSignal(false),
 		LayerMsg:           ui.NewSignal(""),
 		LayerQueued:        ui.NewSignal(false),
-		GenericParams:      ui.NewSignalFunc[map[string]any](map[string]any{}, nil),
-		GenericRunning:     ui.NewSignal(false),
-		QuickSaveArtboard:  ui.NewSignal(false),
-		CancelDialogTitle:  ui.NewSignal(""),
-		CancelDialogIDs:    ui.NewSignalFunc[[]string](nil, nil),
+		GenericParams:     ui.NewSignalFunc[map[string]any](map[string]any{}, nil),
+		GenericRunning:    ui.NewSignal(false),
+		GenericResult:     ui.NewSignalFunc[*GenericToolResult](nil, nil),
+		QuickSaveArtboard: ui.NewSignal(false),
+		genericTextDrafts: map[string]*ui.Signal[string]{},
+		CancelDialogTitle: ui.NewSignal(""),
+		CancelDialogIDs:   ui.NewSignalFunc[[]string](nil, nil),
 	}
+}
+
+func (tc *ToolsController) onLeaveGenericTool() {
+	tc.genericParamsSeq++
+	tc.genericRunSeq++
+	tc.lastGenericTool = ""
+	tc.GenericRunning.Set(false)
+	tc.GenericResult.Set(nil)
+	tc.GenericParams.Set(map[string]any{})
+	clear(tc.genericTextDrafts)
+}
+
+func (tc *ToolsController) genericTextDraft(paramID string, initial string) *ui.Signal[string] {
+	if tc.genericTextDrafts == nil {
+		tc.genericTextDrafts = map[string]*ui.Signal[string]{}
+	}
+	if sig, ok := tc.genericTextDrafts[paramID]; ok {
+		return sig
+	}
+	sig := ui.NewSignal(initial)
+	tc.genericTextDrafts[paramID] = sig
+	return sig
+}
+
+func (tc *ToolsController) syncGenericTextDrafts(tool *SerializedToolDef, params map[string]any) {
+	if tool == nil {
+		return
+	}
+	for _, d := range tool.Parameters {
+		if d.Type != "textfield" && d.Type != "number" {
+			continue
+		}
+		var val any
+		if params != nil {
+			val = params[d.ID]
+		}
+		next := formatGenericFieldValue(val, d.Default)
+		sig := tc.genericTextDraft(d.ID, next)
+		if sig.Peek() != next {
+			sig.Set(next)
+		}
+	}
+}
+
+func formatGenericFieldValue(val any, fallback any) string {
+	if val == nil {
+		val = fallback
+	}
+	if val == nil {
+		return ""
+	}
+	switch v := val.(type) {
+	case string:
+		return v
+	case float64:
+		return strconv.FormatFloat(v, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(v), 'f', -1, 32)
+	default:
+		return fmt.Sprintf("%v", v)
+	}
+}
+
+func isLongToolResult(msg string) bool {
+	if strings.ContainsAny(msg, "\n\r") {
+		return true
+	}
+	cols := 0
+	for _, r := range msg {
+		if r > 0x7f {
+			cols += 2
+		} else {
+			cols++
+		}
+		if cols > 56 {
+			return true
+		}
+	}
+	return false
+}
+
+func toolsListSig(tools []SerializedToolDef) string {
+	var b strings.Builder
+	for i, tl := range tools {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(tl.ID)
+		b.WriteByte('=')
+		b.WriteString(tl.Name)
+	}
+	return b.String()
+}
+
+func genericToolSchemaSig(tool *SerializedToolDef) string {
+	if tool == nil {
+		return ""
+	}
+	raw, err := json.Marshal(struct {
+		Custom        bool           `json:"c"`
+		HideRunButton bool           `json:"h"`
+		Parameters    []ToolParamDef `json:"p"`
+	}{
+		Custom:        tool.Custom,
+		HideRunButton: tool.HideRunButton,
+		Parameters:    tool.Parameters,
+	})
+	if err != nil {
+		return tool.ID
+	}
+	return string(raw)
+}
+
+func upscaleModelsKey(models []SerializedUpscaleModel) string {
+	if len(models) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	for i, m := range models {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(m.ID)
+	}
+	return b.String()
+}
+
+func outpaintStateKey(snap *HostSnapshot) string {
+	docID := -1
+	if snap.ActiveDocumentID != nil {
+		docID = *snap.ActiveDocumentID
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%d:%d:%v:%v:%s:%v|",
+		docID, snap.CanvasRevision,
+		snap.OutpaintState.IsCropSessionActive, snap.OutpaintState.CropCommitted,
+		snap.Settings.Language, snap.Settings.ComfyConfig.Enabled,
+	)
+	for i, pr := range snap.Providers {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(pr.ID)
+		b.WriteByte(':')
+		if pr.Enabled {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+		if pr.HasKey {
+			b.WriteByte('1')
+		} else {
+			b.WriteByte('0')
+		}
+	}
+	b.WriteByte('|')
+	for i, m := range snap.VisibleModels {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(m.ID)
+		if m.EditEnabled {
+			b.WriteString(":e")
+		}
+	}
+	return b.String()
 }
 
 // RenderEraseOverlay renders full-panel Erase Drawing or Selection Adjustment takeovers.
@@ -307,23 +488,34 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 			return ""
 		}
 		id := tc.SelectedToolID.Get()
-		resolved := ""
+		var resolvedTool *SerializedToolDef
 		for i := range snap.Tools {
 			if snap.Tools[i].ID == id {
-				resolved = id
+				resolvedTool = &snap.Tools[i]
 				break
 			}
 		}
-		if resolved == "" && len(snap.Tools) > 0 {
-			resolved = snap.Tools[0].ID
+		if resolvedTool == nil && len(snap.Tools) > 0 {
+			resolvedTool = &snap.Tools[0]
 		}
-		if resolved == "" {
+		if resolvedTool == nil {
 			return ""
 		}
-		if resolved == "outpaint" {
+		resolved := resolvedTool.ID
+		switch resolved {
+		case "outpaint":
 			return resolved + "|" + snap.Settings.Language + "|" + string(a.Theme.Get())
+		case "image-erase", "image-upscale", "layer-decomposition":
+			return resolved
+		default:
+			// Generic tools use fine-grained reactive blocks so typing in text/number
+			// fields and 1s snapshot ticks never rebuild the input tree or break IME.
+			abFlag := "0"
+			if resolved == "quick-save" && tc.QuickSaveArtboard.Get() {
+				abFlag = "1"
+			}
+			return resolved + "|" + snap.Settings.Language + "|" + string(a.Theme.Get()) + "|" + abFlag + "|" + genericToolSchemaSig(resolvedTool)
 		}
-		return resolved
 	}, func(key string) {
 		if key == "" {
 			return
@@ -335,6 +527,13 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 		if tc.SelectedToolID.Peek() != toolID {
 			target := toolID
 			a.PostUI(func() { tc.SelectedToolID.Set(target) })
+		}
+		if toolID != tc.lastSelectedTool {
+			prev := tc.lastSelectedTool
+			tc.lastSelectedTool = toolID
+			if prev != "" {
+				tc.onLeaveGenericTool()
+			}
 		}
 
 		renderToolSelectorFromSnap := func(tools []SerializedToolDef) {
@@ -354,17 +553,45 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 			})
 		}
 
-		// Outpaint uses fine-grained internal reactive blocks so task progress ticks
-		// and live side-input edits never rebuild the 100+ node subtree or drop focus.
-		if toolID == "outpaint" {
-			renderToolSelector := func() {
+		renderReactiveToolSelector := func() {
+			ui.DynamicOn(func() string {
+				snap := a.Snapshot.Get()
+				if snap == nil {
+					return ""
+				}
+				return toolsListSig(snap.Tools) + "|" + snap.Settings.Language + "|" + string(a.Theme.Get())
+			}, func(sk string) {
+				if sk == "" {
+					return
+				}
 				snap := a.Snapshot.Peek()
 				if snap == nil {
 					return
 				}
 				renderToolSelectorFromSnap(snap.Tools)
+			})
+		}
+
+		// Outpaint uses fine-grained internal reactive blocks so task progress ticks
+		// and live side-input edits never rebuild the 100+ node subtree or drop focus.
+		if toolID == "outpaint" {
+			renderOutpaintTool(a, tc, active, renderReactiveToolSelector, miniDock)
+			return
+		}
+
+		if toolID != "image-erase" && toolID != "image-upscale" && toolID != "layer-decomposition" {
+			snap := a.Snapshot.Peek()
+			var currentTool *SerializedToolDef
+			if snap != nil {
+				for i := range snap.Tools {
+					if snap.Tools[i].ID == toolID {
+						cp := snap.Tools[i]
+						currentTool = &cp
+						break
+					}
+				}
 			}
-			renderOutpaintTool(a, tc, active, renderToolSelector, miniDock)
+			renderGenericTool(a, tc, active, currentTool, renderReactiveToolSelector, miniDock)
 			return
 		}
 
@@ -374,14 +601,6 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 				return
 			}
 			tools := snap.Tools
-			var currentTool *SerializedToolDef
-			for i := range tools {
-				if tools[i].ID == toolID {
-					cp := tools[i]
-					currentTool = &cp
-					break
-				}
-			}
 			renderToolSelector := func() { renderToolSelectorFromSnap(tools) }
 
 			switch toolID {
@@ -391,8 +610,6 @@ func RenderToolsView(a *AppState, tc *ToolsController, active bool, miniDock fun
 				renderUpscaleTool(a, tc, snap, renderToolSelector, miniDock)
 			case "layer-decomposition":
 				renderLayerDecompTool(a, tc, snap, renderToolSelector, miniDock)
-			default:
-				renderGenericTool(a, tc, snap, active, currentTool, renderToolSelector, miniDock)
 			}
 		})
 	})
@@ -433,6 +650,7 @@ func renderToolShell(a *AppState, selector func(), body func(), miniDock func(),
 	c := ui.Current()
 	reduce := c != nil && c.Preferences().ReduceMotion
 	p := a.PalettePeek()
+	compact := body == nil
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		bodyScroll := ui.ScrollView().Style(
 			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
@@ -441,12 +659,18 @@ func renderToolShell(a *AppState, selector func(), body func(), miniDock func(),
 		AttachSmoothScroll(bodyScroll, "tools-body", reduce)
 		bodyScroll.Children(func() {
 			selector()
-			body()
+			if compact {
+				if footer != nil {
+					ui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(footer)
+				}
+			} else {
+				body()
+			}
 		})
 		if miniDock != nil {
 			miniDock()
 		}
-		if footer != nil {
+		if !compact && footer != nil {
 			ui.Column().Style(
 				s.Width(s.Fill), s.Padding(8, 12, 10, 12), s.Gap(6),
 				s.BorderWidth(1, 0, 0, 0), s.BorderColor(p.Divider), s.Background(p.Bg), s.Shrink(0),
@@ -477,23 +701,37 @@ func renderImageEraseTool(a *AppState, tc *ToolsController, snap *HostSnapshot, 
 			break
 		}
 	}
-	if model == nil && len(models) > 0 {
-		fallback := snap.Settings.EraseModelID
-		picked := models[0]
-		for _, m := range models {
-			if m.ID == fallback {
-				picked = m
-				break
+	if model == nil {
+		if len(models) > 0 {
+			fallback := snap.Settings.EraseModelID
+			picked := models[0]
+			for _, m := range models {
+				if m.ID == fallback {
+					picked = m
+					break
+				}
 			}
+			model = &picked
+			curID = picked.ID
+			tc.EraseModelID.Set(curID)
+			opts := map[string]string{}
+			for _, o := range picked.Options {
+				opts[o.ID] = o.Default
+			}
+			tc.EraseOptions.Set(opts)
+		} else if curID != "" {
+			// Clear local UI selection only; do not write back to persisted settings so
+			// the user's choice restores once extension models load or re-enable.
+			curID = ""
+			tc.EraseModelID.Set("")
+			if len(tc.EraseOptions.Peek()) > 0 {
+				tc.EraseOptions.Set(map[string]string{})
+			}
+			if tc.ErasePrice.Peek() != nil {
+				tc.ErasePrice.Set(nil)
+			}
+			tc.lastErasePriceKey = ""
 		}
-		model = &picked
-		curID = picked.ID
-		tc.EraseModelID.Set(curID)
-		opts := map[string]string{}
-		for _, o := range picked.Options {
-			opts[o.ID] = o.Default
-		}
-		tc.EraseOptions.Set(opts)
 	}
 
 	optVals := tc.EraseOptions.Get()
@@ -513,12 +751,12 @@ func renderImageEraseTool(a *AppState, tc *ToolsController, snap *HostSnapshot, 
 				if err == nil && est.Text != "" {
 					cp := est
 					tc.ErasePrice.Set(&cp)
-				} else {
+				} else if tc.ErasePrice.Peek() != nil {
 					tc.ErasePrice.Set(nil)
 				}
 			})
 		}
-	} else {
+	} else if tc.ErasePrice.Peek() != nil {
 		tc.ErasePrice.Set(nil)
 	}
 
@@ -765,33 +1003,13 @@ func renderOutpaintTool(a *AppState, tc *ToolsController, active bool, selector,
 		if !active || snap == nil {
 			return
 		}
-		docID := -1
-		if snap.ActiveDocumentID != nil {
-			docID = *snap.ActiveDocumentID
-		}
-		var provSig strings.Builder
-		for _, pr := range snap.Providers {
-			if pr.Enabled {
-				provSig.WriteByte('1')
-			} else {
-				provSig.WriteByte('0')
-			}
-			if pr.HasKey {
-				provSig.WriteByte('1')
-			} else {
-				provSig.WriteByte('0')
-			}
-		}
-		stateKey := fmt.Sprintf("%d:%d:%v:%v:%s:%d:%s",
-			docID, snap.CanvasRevision,
-			snap.OutpaintState.IsCropSessionActive, snap.OutpaintState.CropCommitted,
-			snap.Settings.Language, len(snap.VisibleModels), provSig.String(),
-		)
+		stateKey := outpaintStateKey(snap)
 		if stateKey != tc.lastOutpaintKey {
 			tc.lastOutpaintKey = stateKey
+			reqKey := stateKey
 			var res OutpaintStateResult
 			a.RPC("outpaint.getState", map[string]any{}, &res, func(err error) {
-				if err == nil {
+				if err == nil && reqKey == tc.lastOutpaintKey {
 					applyState(&res)
 				}
 			})
@@ -1735,9 +1953,10 @@ func renderOutpaintTool(a *AppState, tc *ToolsController, active bool, selector,
 func renderUpscaleTool(a *AppState, tc *ToolsController, snap *HostSnapshot, selector, miniDock func()) {
 	p := a.Palette()
 	models := snap.UpscaleModels
-	initKey := fmt.Sprintf("%d|%s", len(models), snap.Settings.Language)
+	initKey := upscaleModelsKey(models) + "|" + snap.Settings.Language
 	if initKey != tc.lastUpscaleInit {
 		tc.lastUpscaleInit = initKey
+		reqKey := initKey
 		var init struct {
 			ModelID       string                   `json:"modelId"`
 			Destination   string                   `json:"destination"`
@@ -1745,7 +1964,7 @@ func renderUpscaleTool(a *AppState, tc *ToolsController, snap *HostSnapshot, sel
 			VisibleParams []SerializedUpscaleParam `json:"visibleParams"`
 		}
 		a.RPC("upscale.getInit", nil, &init, func(err error) {
-			if err == nil {
+			if err == nil && reqKey == tc.lastUpscaleInit {
 				tc.UpscaleModelID.Set(init.ModelID)
 				if init.Destination != "" {
 					tc.UpscaleDest.Set(init.Destination)
@@ -2088,35 +2307,58 @@ func renderLayerDecompTool(a *AppState, tc *ToolsController, snap *HostSnapshot,
 	})
 }
 
-func renderGenericTool(a *AppState, tc *ToolsController, snap *HostSnapshot, active bool, tool *SerializedToolDef, selector, miniDock func()) {
-	p := a.Palette()
+func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *SerializedToolDef, selector, miniDock func()) {
+	p := a.PalettePeek()
 	if tool == nil {
-		renderToolShell(a, selector, func() {}, miniDock, nil)
+		renderToolShell(a, selector, nil, miniDock, nil)
 		return
 	}
-	if tool.ID != tc.lastGenericTool {
-		tc.lastGenericTool = tool.ID
+	toolDef := *tool
+	if toolDef.ID != tc.lastGenericTool {
+		tc.lastGenericTool = toolDef.ID
+		tc.genericParamsSeq++
+		reqSeq := tc.genericParamsSeq
+		reqToolID := toolDef.ID
+		tc.GenericParams.Set(map[string]any{})
+		clear(tc.genericTextDrafts)
 		var saved map[string]any
-		a.RPC("tools.getParams", map[string]any{"toolId": tool.ID}, &saved, func(err error) {
+		a.RPC("tools.getParams", map[string]any{"toolId": reqToolID}, &saved, func(err error) {
+			if reqSeq != tc.genericParamsSeq || tc.lastSelectedTool != reqToolID {
+				return
+			}
+			if sel := tc.SelectedToolID.Peek(); sel != "" && sel != reqToolID {
+				return
+			}
+			next := map[string]any{}
 			if err == nil && saved != nil {
-				tc.GenericParams.Set(saved)
-			} else {
-				tc.GenericParams.Set(map[string]any{})
+				next = saved
+			}
+			tc.GenericParams.Set(next)
+			tc.syncGenericTextDrafts(&toolDef, next)
+		})
+	}
+
+	if toolDef.ID == "quick-save" {
+		ui.Effect(func() {
+			sNow := a.Snapshot.Get()
+			if !active || sNow == nil {
+				return
+			}
+			docID := -1
+			if sNow.ActiveDocumentID != nil {
+				docID = *sNow.ActiveDocumentID
+			}
+			ak := fmt.Sprintf("%d:%d", docID, sNow.CanvasRevision)
+			if ak != tc.lastArtboardKey {
+				tc.lastArtboardKey = ak
+				var abCtx ArtboardDocumentContext
+				a.RPC("canvas.getArtboardContext", nil, &abCtx, func(err error) {
+					tc.QuickSaveArtboard.Set(err == nil && abCtx.IsArtboardDocument && len(abCtx.Artboards) > 0)
+				})
 			}
 		})
 	}
-	if active && tool.ID == "quick-save" {
-		ak := fmt.Sprintf("%v:%d", snap.ActiveDocumentID, snap.CanvasRevision)
-		if ak != tc.lastArtboardKey {
-			tc.lastArtboardKey = ak
-			var abCtx ArtboardDocumentContext
-			a.RPC("canvas.getArtboardContext", nil, &abCtx, func(err error) {
-				tc.QuickSaveArtboard.Set(err == nil && abCtx.IsArtboardDocument && len(abCtx.Artboards) > 0)
-			})
-		}
-	}
 
-	params := tc.GenericParams.Get()
 	patchParam := func(id string, val any) {
 		next := map[string]any{}
 		for k, v := range tc.GenericParams.Peek() {
@@ -2124,9 +2366,12 @@ func renderGenericTool(a *AppState, tc *ToolsController, snap *HostSnapshot, act
 		}
 		next[id] = val
 		tc.GenericParams.Set(next)
-		a.RPC("tools.saveParams", map[string]any{"toolId": tool.ID, "params": next}, nil, nil)
+		a.RPC("tools.saveParams", map[string]any{"toolId": toolDef.ID, "params": next}, nil, nil)
 	}
 	runTool := func(override map[string]any) {
+		tc.genericRunSeq++
+		runSeq := tc.genericRunSeq
+		runToolID := toolDef.ID
 		tc.GenericRunning.Set(true)
 		pArg := override
 		if pArg == nil {
@@ -2136,157 +2381,330 @@ func renderGenericTool(a *AppState, tc *ToolsController, snap *HostSnapshot, act
 			Success *bool  `json:"success"`
 			Message string `json:"message"`
 		}
-		a.RPC("tools.run", map[string]any{"toolId": tool.ID, "params": pArg}, &res, func(err error) {
-			tc.GenericRunning.Set(false)
-			if err != nil {
-				a.PushToast("error", err.Error())
+		a.RPC("tools.run", map[string]any{"toolId": runToolID, "params": pArg}, &res, func(err error) {
+			if runSeq != tc.genericRunSeq || tc.lastSelectedTool != runToolID {
 				return
 			}
-			if res.Message != "" {
-				tone := "success"
-				if res.Success != nil && !*res.Success {
-					tone = "error"
-				}
-				a.PushToast(tone, res.Message)
+			if sel := tc.SelectedToolID.Peek(); sel != "" && sel != runToolID {
+				return
 			}
+			tc.GenericRunning.Set(false)
+			tone := "success"
+			msg := res.Message
+			if err != nil {
+				tone = "error"
+				msg = err.Error()
+			} else if res.Success != nil && !*res.Success {
+				tone = "error"
+			}
+			if strings.TrimSpace(msg) == "" {
+				tc.GenericResult.Set(nil)
+				return
+			}
+			if isLongToolResult(msg) {
+				tc.GenericResult.Set(&GenericToolResult{
+					ToolID:  runToolID,
+					Tone:    tone,
+					Message: msg,
+				})
+				return
+			}
+			tc.GenericResult.Set(nil)
+			a.PushToast(tone, msg)
 		})
 	}
 
+	renderResult := func() {
+		renderGenericToolResult(a, tc, toolDef.ID)
+	}
+
+	showRunButton := !toolDef.Custom && !toolDef.HideRunButton
+	hasParams := len(toolDef.Parameters) > 0 || (toolDef.ID == "quick-save" && tc.QuickSaveArtboard.Peek())
+
+	var body func()
 	var footer func()
-	if !tool.Custom && !tool.HideRunButton {
-		footer = func() {
-			lbl := a.T("btn_run_tool")
-			if tc.GenericRunning.Get() {
-				lbl = a.T("btn_running")
+
+	if hasParams {
+		body = func() {
+			if toolDef.ID == "quick-save" && tc.QuickSaveArtboard.Peek() {
+				ui.Dynamic(func() {
+					params := tc.GenericParams.Get()
+					scope := "active"
+					if params["artboardScope"] == "all" {
+						scope = "all"
+					}
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(a.T("label_export_scope")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						PsRadioButtons(a, []RadioOption{
+							{Value: "active", Label: a.T("export_scope_active_artboard")},
+							{Value: "all", Label: a.T("export_scope_all_artboards")},
+						}, scope, false, func(v string) { patchParam("artboardScope", v) })
+					})
+				})
 			}
-			PsButton(a, ButtonOptions{
-				Label: lbl, Variant: BtnPrimary, FullWidth: true,
-				Disabled: tc.GenericRunning.Get(), Loading: tc.GenericRunning.Get(),
-				OnClick: func() { runTool(nil) },
-			})
+
+			for _, def := range toolDef.Parameters {
+				d := def
+				switch d.Type {
+				case "checkbox":
+					ui.Dynamic(func() {
+						val := tc.GenericParams.Get()[d.ID]
+						PsCheckbox(a, val == true, d.Label, false, func(v bool) { patchParam(d.ID, v) })
+					})
+				case "slider":
+					ui.Dynamic(func() {
+						val := tc.GenericParams.Get()[d.ID]
+						minV, maxV, stepV := 0.0, 100.0, 1.0
+						if d.Min != nil {
+							minV = *d.Min
+						}
+						if d.Max != nil {
+							maxV = *d.Max
+						}
+						if d.Step != nil && *d.Step > 0 {
+							stepV = *d.Step
+						}
+						PsSliderField(a, d.Label, toFloat64(val), minV, maxV, stepV, "", false, func(v float64) { patchParam(d.ID, v) })
+					})
+				case "select":
+					opts := d.ParseOptions()
+					selOpts := make([]SelectOption, 0, len(opts))
+					for _, o := range opts {
+						selOpts = append(selOpts, SelectOption{Value: o.Value, Label: o.Label})
+					}
+					ui.Dynamic(func() {
+						val := tc.GenericParams.Get()[d.ID]
+						ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+							if d.Label != "" {
+								ui.Text(d.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+							}
+							PsSelect(a, SelectOptions{
+								Value: formatGenericFieldValue(val, d.Default), Options: selOpts,
+								OnChange: func(v string) { patchParam(d.ID, v) },
+							})
+						})
+					})
+				case "textfield", "number":
+					initVal := formatGenericFieldValue(tc.GenericParams.Peek()[d.ID], d.Default)
+					sig := tc.genericTextDraft(d.ID, initVal)
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						if d.Label != "" {
+							ui.Text(d.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+						}
+						PsTextField(a, TextFieldOptions{
+							Key:         "generic-field-" + toolDef.ID + "-" + d.ID,
+							Value:       sig,
+							Placeholder: d.Placeholder,
+							OnChange: func(v string) {
+								if d.Type == "number" {
+									if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+										patchParam(d.ID, n)
+									}
+									return
+								}
+								patchParam(d.ID, v)
+							},
+						})
+					})
+				case "save_target_list":
+					ui.Dynamic(func() {
+						val := tc.GenericParams.Get()[d.ID]
+						rawTargets, _ := json.Marshal(val)
+						var targets []map[string]any
+						_ = json.Unmarshal(rawTargets, &targets)
+						ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+							if d.Label != "" {
+								ui.Text(d.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
+							}
+							for i, tgt := range targets {
+								idx := i
+								item := tgt
+								name, _ := item["name"].(string)
+								ui.Row().Style(
+									s.Width(s.Fill), s.Padding(5, 8), s.Radius(4),
+									s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border),
+									s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
+								).Children(func() {
+									ui.Text(name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.Text))
+									ui.Row().Style(s.Gap(3), s.Shrink(0)).Children(func() {
+										PsIconButton(a, IconDownload, a.T("btn_save_to"), 22, false, func() {
+											cp := map[string]any{}
+											for k, v := range tc.GenericParams.Peek() {
+												cp[k] = v
+											}
+											cp["_actionTarget"] = item
+											runTool(cp)
+										})
+										PsIconButton(a, IconTrash, a.T("btn_delete"), 22, false, func() {
+											next := append([]map[string]any(nil), targets...)
+											next = append(next[:idx], next[idx+1:]...)
+											patchParam(d.ID, next)
+										})
+									})
+								})
+							}
+							PsButton(a, ButtonOptions{
+								Label: a.T("btn_add_target"), Icon: IconPlus, Variant: BtnSecondary, FullWidth: true,
+								OnClick: func() {
+									var picked map[string]any
+									a.RPC("tools.pickFolder", nil, &picked, func(err error) {
+										if err != nil {
+											a.PushToast("error", err.Error())
+											return
+										}
+										if len(picked) > 0 {
+											next := append(append([]map[string]any(nil), targets...), picked)
+											patchParam(d.ID, next)
+										}
+									})
+								},
+							})
+						})
+					})
+				}
+			}
+
+			renderResult()
+		}
+		if showRunButton {
+			footer = func() {
+				ui.Dynamic(func() {
+					running := tc.GenericRunning.Get()
+					lbl := a.T("btn_run_tool")
+					if running {
+						lbl = a.T("btn_running")
+					}
+					PsButton(a, ButtonOptions{
+						Label: lbl, Variant: BtnPrimary, FullWidth: true,
+						Disabled: running, Loading: running,
+						OnClick: func() { runTool(nil) },
+					})
+				})
+			}
+		}
+	} else {
+		footer = func() {
+			if showRunButton {
+				ui.Dynamic(func() {
+					running := tc.GenericRunning.Get()
+					lbl := a.T("btn_run_tool")
+					if running {
+						lbl = a.T("btn_running")
+					}
+					PsButton(a, ButtonOptions{
+						Label: lbl, Variant: BtnPrimary, FullWidth: true,
+						Disabled: running, Loading: running,
+						OnClick: func() { runTool(nil) },
+					})
+				})
+			}
+			renderResult()
 		}
 	}
 
-	renderToolShell(a, selector, func() {
-		if tool.ID == "quick-save" && tc.QuickSaveArtboard.Get() {
-			scope := "active"
-			if params["artboardScope"] == "all" {
-				scope = "all"
-			}
-			ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-				ui.Text(a.T("label_export_scope")).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-				PsRadioButtons(a, []RadioOption{
-					{Value: "active", Label: a.T("export_scope_active_artboard")},
-					{Value: "all", Label: a.T("export_scope_all_artboards")},
-				}, scope, false, func(v string) { patchParam("artboardScope", v) })
-			})
+	renderToolShell(a, selector, body, miniDock, footer)
+}
+
+func renderGenericToolResult(a *AppState, tc *ToolsController, toolID string) {
+	ui.Dynamic(func() {
+		res := tc.GenericResult.Get()
+		if res == nil || res.ToolID != toolID || strings.TrimSpace(res.Message) == "" {
+			return
+		}
+		copied := ui.NewSignal(false)
+		var copySeq uint64
+		p := a.Palette()
+		isErr := res.Tone == "error"
+		bg := p.Surface
+		border := p.Border
+		icon := IconCheck
+		iconCol := p.Success
+		textCol := p.Text
+		if isErr {
+			bg = p.DangerSoft
+			border = p.Danger.Alpha(0.45)
+			icon = IconAlertTriangle
+			iconCol = p.DangerText
+			textCol = p.DangerText
+		}
+		msg := res.Message
+		copyTitle := "复制"
+		if snap := a.Snapshot.Peek(); snap != nil && snap.Settings.Language == "en" {
+			copyTitle = "Copy"
 		}
 
-		for _, def := range tool.Parameters {
-			d := def
-			val := params[d.ID]
-			switch d.Type {
-			case "checkbox":
-				PsCheckbox(a, val == true, d.Label, false, func(v bool) { patchParam(d.ID, v) })
-			case "slider":
-				minV, maxV, stepV := 0.0, 100.0, 1.0
-				if d.Min != nil {
-					minV = *d.Min
-				}
-				if d.Max != nil {
-					maxV = *d.Max
-				}
-				if d.Step != nil && *d.Step > 0 {
-					stepV = *d.Step
-				}
-				PsSliderField(a, d.Label, toFloat64(val), minV, maxV, stepV, "", false, func(v float64) { patchParam(d.ID, v) })
-			case "select":
-				opts := d.ParseOptions()
-				selOpts := make([]SelectOption, 0, len(opts))
-				for _, o := range opts {
-					selOpts = append(selOpts, SelectOption{Value: o.Value, Label: o.Label})
-				}
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					if d.Label != "" {
-						ui.Text(d.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					}
-					PsSelect(a, SelectOptions{
-						Value: fmt.Sprintf("%v", val), Options: selOpts,
-						OnChange: func(v string) { patchParam(d.ID, v) },
-					})
-				})
-			case "textfield", "number":
-				sig := ui.NewSignal(fmt.Sprintf("%v", val))
-				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
-					if d.Label != "" {
-						ui.Text(d.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					}
-					PsTextField(a, TextFieldOptions{
-						Value: sig, Placeholder: d.Placeholder,
-						OnChange: func(v string) {
-							if d.Type == "number" {
-								if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-									patchParam(d.ID, n)
-								}
-								return
-							}
-							patchParam(d.ID, v)
-						},
-					})
-				})
-			case "save_target_list":
-				rawTargets, _ := json.Marshal(val)
-				var targets []map[string]any
-				_ = json.Unmarshal(rawTargets, &targets)
-				ui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
-					if d.Label != "" {
-						ui.Text(d.Label).Style(s.FontSize(12), s.TextColor(p.TextMuted))
-					}
-					for i, tgt := range targets {
-						idx := i
-						item := tgt
-						name, _ := item["name"].(string)
-						ui.Row().Style(
-							s.Width(s.Fill), s.Padding(5, 8), s.Radius(4),
-							s.Background(p.Surface), s.BorderWidth(1), s.BorderColor(p.Border),
-							s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
-						).Children(func() {
-							ui.Text(name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.Text))
-							ui.Row().Style(s.Gap(3), s.Shrink(0)).Children(func() {
-								PsIconButton(a, IconDownload, a.T("btn_save_to"), 22, false, func() {
-									cp := map[string]any{}
-									for k, v := range tc.GenericParams.Peek() {
-										cp[k] = v
-									}
-									cp["_actionTarget"] = item
-									runTool(cp)
-								})
-								PsIconButton(a, IconTrash, a.T("btn_delete"), 22, false, func() {
-									next := append([]map[string]any(nil), targets...)
-									next = append(next[:idx], next[idx+1:]...)
-									patchParam(d.ID, next)
-								})
-							})
-						})
-					}
-					PsButton(a, ButtonOptions{
-						Label: a.T("btn_add_target"), Icon: IconPlus, Variant: BtnSecondary, FullWidth: true,
-						OnClick: func() {
-							var picked map[string]any
-							a.RPC("tools.pickFolder", nil, &picked, func(err error) {
-								if err != nil {
-									a.PushToast("error", err.Error())
-									return
-								}
-								if len(picked) > 0 {
-									next := append(append([]map[string]any(nil), targets...), picked)
-									patchParam(d.ID, next)
-								}
-							})
-						},
-					})
-				})
+		activated := false
+		releaseFocus := func() {
+			if activated {
+				activated = false
+				a.OnTextInputFocusChange(false)
 			}
 		}
-	}, miniDock, footer)
+
+		ui.Column().Style(
+			s.Width(s.Fill),
+			s.Padding(8, 10),
+			s.Gap(6),
+			s.Radius(6),
+			s.Background(bg),
+			s.BorderWidth(1),
+			s.BorderColor(border),
+		).Children(func() {
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Align(s.Center),
+				s.Justify(s.SpaceBetween),
+				s.Gap(6),
+			).Children(func() {
+				if svg := a.Icons.Get(icon); svg != nil {
+					ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(iconCol), s.Shrink(0))
+				}
+				ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Shrink(0)).Children(func() {
+					ui.Dynamic(func() {
+						cIcon := IconCopy
+						if copied.Get() {
+							cIcon = IconCheck
+						}
+						PsIconButton(a, cIcon, copyTitle, 20, copied.Get(), func() {
+							mygo.Clipboard.WriteText(msg)
+							copySeq++
+							seq := copySeq
+							copied.Set(true)
+							go func() {
+								time.Sleep(1200 * time.Millisecond)
+								a.PostUI(func() {
+									if copySeq == seq {
+										copied.Set(false)
+									}
+								})
+							}()
+						})
+					})
+					PsIconButton(a, IconX, a.T("btn_close"), 20, false, func() {
+						releaseFocus()
+						tc.GenericResult.Set(nil)
+					})
+				})
+			})
+
+			txt := ui.Text(msg).Selectable().Style(
+				s.Width(s.Fill),
+				s.FontSize(11.5),
+				s.LineHeight(1.45),
+				s.BreakAll(true),
+				s.TextColor(textCol),
+			)
+			txt.OnPointer(func(ev ui.PointerEvent) {
+				if ev.Kind == ui.PointerPress {
+					if !activated {
+						activated = true
+						a.OnTextInputFocusChange(true)
+					} else {
+						a.ActivateTextInput()
+					}
+				}
+			})
+			txt.OnFocusLeave(releaseFocus)
+		})
+	})
 }
