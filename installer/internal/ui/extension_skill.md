@@ -126,6 +126,7 @@
   - `photoshop`：按需声明 `"read"`（读取文档/图层/导出图层）、`"batchPlay"`（执行批处理动作）、`"write"`（置入图片与修改文档）。不要写 `"*"`。
 - **`contributes.models` 与 `listModels`**：
   - `kind` 决定模型入口：`"image"`（默认）进「创作」；`"upscale"` 只进「放大」工具；`"outpaint"` 只进「扩图」工具；`"erase"` 只进「擦除」工具。非法 `kind` 会被丢弃。
+  - 可选布尔字段 `defaultHidden`（非布尔值忽略）：设为 `true` 时模型默认隐藏并收进管理器「其他模型」折叠组，用户手动打开后会记住，所有 `kind` 均适用。
   - `provider.dynamicModels: true` 时，宿主会调用导出的 `listModels(ctx)` 获取动态模型数组（结构与 `contributes.models` 元素相同），与静态 `models` 按 `id` 合并且动态优先。每扩展最多 200 个模型，`id` ≤ 160 字符（允许含 `/` 和 `:`），`name` ≤ 120 字符。
   - `listModels` 失败或返回空数组时，宿主保留上次缓存；退出登录或卸载时删除缓存。
 - **`contributes.providerActions`**：
@@ -530,6 +531,7 @@ export async function generateImage(ctx, req) {
 - [ ] `manifest.json` 位于 ZIP 根目录，含 `schemaVersion: 1`、合规 `id`、`name`、`version`、`entry`，且不含 `trust` 字段。
 - [ ] `permissions.network` / `permissions.photoshop` 坚持最小权限，未写 `"*"`。
 - [ ] 模型正确设置了 `kind`（`"image"` / `"upscale"` / `"outpaint"` / `"erase"`）；余额/状态类操作写在 `providerActions`，未混入 `tools`。
+- [ ] 同系列存在新旧多版本模型时，仅保留最新版默认显示，旧版本标记 `defaultHidden: true`。
 - [ ] 代码不使用 Node API、DOM、全局 `fetch` 或 npm 包；仅按 `res.status === 401` 判断登录失效，不把 403 当失效。
 - [ ] 密钥只发给服务自己的接口地址，下载结果图片时不携带 `Authorization` 等用户密钥。
 - [ ] 异步生图不会重复提交扣费任务，支持 `req.isCancelled()` 并在取消收尾期停止远端任务，短期图片链接已及时下载为 data URL。

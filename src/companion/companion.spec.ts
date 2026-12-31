@@ -832,5 +832,25 @@ describe("companion desktop adapters", () => {
     });
     expect(onModel).toHaveBeenCalledTimes(1);
     expect(onBroadcast).toHaveBeenCalledTimes(1);
+
+    // 5. shown_extension_models external update triggers model refresh & snapshot broadcast.
+    onModel.mockClear();
+    onBroadcast.mockClear();
+    nextDiff = {
+      changed: true,
+      set: { shown_extension_models: '["ext:acme:legacy"]' },
+    };
+    const shownExtRes = await ctrl.syncExternalPrefs();
+    expect(shownExtRes.changedKeys).toEqual(["shown_extension_models"]);
+    expect(storage.localStorage.getItem("shown_extension_models")).toBe(
+      '["ext:acme:legacy"]',
+    );
+    dispatchExternalPrefsRefresh(shownExtRes, {
+      extensionsReloaded: false,
+      onModelAvailabilityChange: onModel,
+      onBroadcastSnapshot: onBroadcast,
+    });
+    expect(onModel).toHaveBeenCalledTimes(1);
+    expect(onBroadcast).toHaveBeenCalledTimes(1);
   });
 });

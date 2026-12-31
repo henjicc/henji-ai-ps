@@ -176,6 +176,7 @@ export interface Model {
   apiModelId?: string;
   sortFamily?: string;
   sortVersion?: string;
+  defaultHidden?: boolean;
 
   capabilities: ModelCapabilities;
   defaultParams?: Record<string, unknown>;

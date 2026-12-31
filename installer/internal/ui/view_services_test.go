@@ -984,3 +984,83 @@ func TestExtensionSelectSettingDropdownAndAutoSave(t *testing.T) {
 	}
 	assertNoUntracked(t, tester)
 }
+
+func TestExtensionDetailDefaultHiddenGroupAndBulkScope(t *testing.T) {
+	tmp := t.TempDir()
+	extDir := filepath.Join(tmp, "extensions")
+	sec := &testMemSecrets{data: map[string][]byte{}}
+	store := companionsync.NewStore(filepath.Join(tmp, "companion"), extDir, sec)
+
+	pkg := makeTestHJPSArchive(t, tmp, "dh-ui.hjps", `{
+		"schemaVersion": 1,
+		"id": "dh-ui",
+		"name": "DH UI",
+		"version": "1.0.0",
+		"contributes": {
+			"provider": { "id": "dh-ui", "name": "DH UI" },
+			"models": [
+				{ "id": "new-v2", "name": "Model V2", "kind": "image" },
+				{ "id": "old-v1", "name": "Model V1", "kind": "image", "defaultHidden": true },
+				{ "id": "old-up", "name": "Old Upscale", "kind": "upscale", "defaultHidden": true }
+			]
+		}
+	}`, `export default {};`)
+
+	inst, err := store.InstallArchive(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestApp()
+	app.SyncStore = store
+	app.RefreshServices()
+	app.ActiveTab.Set("services")
+	app.selectServiceSection("ext:dh-ui")
+
+	merged := app.mergedExtensionModels(*inst)
+	idNew := companionsync.ExtensionModelFullID("dh-ui", "new-v2")
+	idOld := companionsync.ExtensionModelFullID("dh-ui", "old-v1")
+	idOldUp := companionsync.ExtensionModelFullID("dh-ui", "old-up")
+
+	// When "其他模型" is collapsed, bulk All Off / All On must only touch primary models.
+	app.ServiceOtherModelsOpen.Set(false)
+	app.setAllExtensionModels(nil, "dh-ui", merged, false)
+	if !store.HiddenImageModels()[idNew] {
+		t.Fatal("expected primary model hidden on bulk off")
+	}
+	if store.ShownExtensionModels()[idOld] || store.HiddenImageModels()[idOld] {
+		t.Fatal("expected collapsed defaultHidden model untouched on bulk off")
+	}
+
+	app.setAllExtensionModels(nil, "dh-ui", merged, true)
+	if store.HiddenImageModels()[idNew] {
+		t.Fatal("expected primary model visible on bulk on")
+	}
+	if store.ShownExtensionModels()[idOld] || store.ShownExtensionModels()[idOldUp] {
+		t.Fatal("expected collapsed defaultHidden models untouched on bulk on")
+	}
+
+	// Render detail page, verify "其他模型 (2)" disclosure, expand it, and bulk enable all.
+	tester := mui.NewTester(app.View, 960, 640)
+	defer tester.Close()
+	tester.Advance(100 * time.Millisecond)
+
+	mustClick(t, tester, "其他模型 (2)")
+	tester.Advance(50 * time.Millisecond)
+	if !app.ServiceOtherModelsOpen.Peek() {
+		t.Fatal("expected 其他模型 (2) group to open on click")
+	}
+
+	app.setAllExtensionModels(nil, "dh-ui", merged, true)
+	shown := store.ShownExtensionModels()
+	if !shown[idOld] || !shown[idOldUp] {
+		t.Fatalf("expected expanded bulk on to enable defaultHidden models, got shown=%+v", shown)
+	}
+
+	// Toggle one defaultHidden model off: removed from shown, not added to hidden.
+	app.toggleExtensionModel(nil, idOld, true, false)
+	if store.ShownExtensionModels()[idOld] || store.HiddenImageModels()[idOld] {
+		t.Fatalf("expected idOld removed from shown and absent from hidden; shown=%+v hidden=%+v", store.ShownExtensionModels(), store.HiddenImageModels())
+	}
+	assertNoUntracked(t, tester)
+}

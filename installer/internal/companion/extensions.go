@@ -84,11 +84,32 @@ type ExtModelContrib struct {
 	ID                string         `json:"id"`
 	Name              string         `json:"name"`
 	Kind              string         `json:"kind,omitempty"`
+	DefaultHidden     bool           `json:"defaultHidden,omitempty"`
 	Capabilities      any            `json:"capabilities,omitempty"`
 	SupportedRatios   []string       `json:"supportedRatios,omitempty"`
 	ResolutionOptions []string       `json:"resolutionOptions,omitempty"`
 	QualityOptions    []string       `json:"qualityOptions,omitempty"`
 	DefaultParams     map[string]any `json:"defaultParams,omitempty"`
+}
+
+// UnmarshalJSON ignores non-boolean defaultHidden values instead of failing decoding.
+func (m *ExtModelContrib) UnmarshalJSON(data []byte) error {
+	type alias ExtModelContrib
+	var aux struct {
+		alias
+		DefaultHidden json.RawMessage `json:"defaultHidden"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*m = ExtModelContrib(aux.alias)
+	var b bool
+	if err := json.Unmarshal(aux.DefaultHidden, &b); err == nil {
+		m.DefaultHidden = b
+	} else {
+		m.DefaultHidden = false
+	}
+	return nil
 }
 
 // ExtModelCacheSnapshot holds cached dynamic models read from disk.

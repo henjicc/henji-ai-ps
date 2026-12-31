@@ -350,6 +350,7 @@ func toExthostModels(src []companionsync.ExtensionModelContrib) []exthost.ModelC
 			ID:                m.ID,
 			Name:              m.Name,
 			Kind:              m.Kind,
+			DefaultHidden:     m.DefaultHidden,
 			Capabilities:      m.Capabilities,
 			SupportedRatios:   m.SupportedRatios,
 			ResolutionOptions: m.ResolutionOptions,
@@ -1156,35 +1157,67 @@ func (a *App) confirmInstallExtension(c *mui.Context, prev *companionsync.Extens
 	return inst, nil
 }
 
-func (a *App) setAllExtensionModels(c *mui.Context, extID string, models []exthost.ModelContrib, enabled bool) {
-	if len(models) == 0 {
+func (a *App) setExtensionModelsVisibility(
+	c *mui.Context,
+	targets []companionsync.ExtensionModelVisibilityTarget,
+	enabled bool,
+) {
+	if len(targets) == 0 {
 		return
 	}
-	fullIDs := make([]string, 0, len(models))
-	for _, m := range models {
-		fullIDs = append(fullIDs, companionsync.ExtensionModelFullID(extID, m.ID))
-	}
 	if a.SyncStore != nil {
-		if err := a.SyncStore.SetImageModelsEnabled(fullIDs, enabled); err != nil {
+		if err := a.SyncStore.SetExtensionModelsEnabled(targets, enabled); err != nil {
 			a.uiToast(c, "保存失败："+err.Error(), "error")
 			return
 		}
 		a.ServiceHiddenImages.Set(a.SyncStore.HiddenImageModels())
+		a.ServiceShownExtModels.Set(a.SyncStore.ShownExtensionModels())
 		return
 	}
-	prev := a.ServiceHiddenImages.Peek()
-	next := make(map[string]bool, len(prev)+len(fullIDs))
-	for k, v := range prev {
-		next[k] = v
-	}
-	for _, id := range fullIDs {
-		if enabled {
-			delete(next, id)
-		} else {
-			next[id] = true
+	prevHidden := a.ServiceHiddenImages.Peek()
+	nextHidden := make(map[string]bool, len(prevHidden)+len(targets))
+	for k, v := range prevHidden {
+		if v {
+			nextHidden[k] = true
 		}
 	}
-	a.ServiceHiddenImages.Set(next)
+	prevShown := a.ServiceShownExtModels.Peek()
+	nextShown := make(map[string]bool, len(prevShown)+len(targets))
+	for k, v := range prevShown {
+		if v {
+			nextShown[k] = true
+		}
+	}
+	if !companionsync.ApplyExtensionModelsVisibility(nextHidden, nextShown, targets, enabled) {
+		return
+	}
+	a.ServiceHiddenImages.Set(nextHidden)
+	a.ServiceShownExtModels.Set(nextShown)
+}
+
+func (a *App) toggleExtensionModel(c *mui.Context, fullID string, defaultHidden bool, enabled bool) {
+	a.setExtensionModelsVisibility(c, []companionsync.ExtensionModelVisibilityTarget{{
+		FullID:        fullID,
+		DefaultHidden: defaultHidden,
+	}}, enabled)
+}
+
+func (a *App) setAllExtensionModels(c *mui.Context, extID string, models []exthost.ModelContrib, enabled bool) {
+	if len(models) == 0 {
+		return
+	}
+	includeLegacy := a.ServiceOtherModelsOpen.Peek()
+	targets := make([]companionsync.ExtensionModelVisibilityTarget, 0, len(models))
+	for _, m := range models {
+		if !includeLegacy && m.DefaultHidden {
+			continue
+		}
+		targets = append(targets, companionsync.ExtensionModelVisibilityTarget{
+			FullID:        companionsync.ExtensionModelFullID(extID, m.ID),
+			DefaultHidden: m.DefaultHidden,
+		})
+	}
+	a.setExtensionModelsVisibility(c, targets, enabled)
 }
 
 func (a *App) extensionRuntimeSnapshot(extID string) (modelsLoading, actionBusy bool, activeActionID string, details []extProviderActionDetail) {

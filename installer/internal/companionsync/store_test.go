@@ -540,3 +540,91 @@ func TestSaveAPIKeyNotifiesCompanionPrefPollWithoutLeakingSecret(t *testing.T) {
 		t.Fatalf("expected second poll to stabilize, got %+v", diff2)
 	}
 }
+
+func TestExtensionModelDefaultHiddenVisibilityState(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "companion")
+	st := NewStore(cfgDir, filepath.Join(tmp, "extensions"), newMemSecrets())
+
+	// Non-bool defaultHidden in manifest must be ignored without error.
+	pkg := makeSyntheticHJPS(t, tmp, "dh.hjps", map[string]string{
+		"manifest.json": `{
+			"schemaVersion": 1,
+			"id": "dh-ext",
+			"name": "DH Ext",
+			"version": "1.0.0",
+			"contributes": {
+				"provider": { "id": "dh", "name": "DH" },
+				"models": [
+					{ "id": "new", "name": "New" },
+					{ "id": "old", "name": "Old", "defaultHidden": true },
+					{ "id": "bad", "name": "Bad", "defaultHidden": "true" }
+				]
+			}
+		}`,
+		"connector.js": `export default {};`,
+	})
+	prev, err := st.InspectArchive(pkg)
+	if err != nil {
+		t.Fatalf("InspectArchive: %v", err)
+	}
+	if prev.Manifest.Contributes.Models[0].DefaultHidden ||
+		!prev.Manifest.Contributes.Models[1].DefaultHidden ||
+		prev.Manifest.Contributes.Models[2].DefaultHidden {
+		t.Fatalf("unexpected manifest defaultHidden flags: %+v", prev.Manifest.Contributes.Models)
+	}
+
+	idNew := ExtensionModelFullID("dh-ext", "new")
+	idOld := ExtensionModelFullID("dh-ext", "old")
+
+	// Initial state: new is visible, old (defaultHidden) is hidden.
+	if IsExtensionModelHidden(idNew, false, st.HiddenImageModels(), st.ShownExtensionModels()) {
+		t.Fatal("expected primary extension model visible initially")
+	}
+	if !IsExtensionModelHidden(idOld, true, st.HiddenImageModels(), st.ShownExtensionModels()) {
+		t.Fatal("expected defaultHidden extension model hidden initially")
+	}
+
+	// Simulate legacy hidden_models entry on idOld before enabling: enable must remove from hidden and add to shown in one write.
+	if err := st.SetImageModelEnabled(idOld, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetExtensionModelEnabled(idOld, true, true); err != nil {
+		t.Fatalf("SetExtensionModelEnabled(old, true): %v", err)
+	}
+	if st.HiddenImageModels()[idOld] || !st.ShownExtensionModels()[idOld] {
+		t.Fatalf("expected old removed from hidden and added to shown; hidden=%v shown=%v", st.HiddenImageModels()[idOld], st.ShownExtensionModels()[idOld])
+	}
+	if IsExtensionModelHidden(idOld, true, st.HiddenImageModels(), st.ShownExtensionModels()) {
+		t.Fatal("expected enabled defaultHidden model to be visible")
+	}
+
+	// Disabling defaultHidden model removes it from shown without polluting hidden_models.
+	if err := st.SetExtensionModelEnabled(idOld, true, false); err != nil {
+		t.Fatalf("SetExtensionModelEnabled(old, false): %v", err)
+	}
+	if st.HiddenImageModels()[idOld] || st.ShownExtensionModels()[idOld] {
+		t.Fatalf("expected old absent from both hidden and shown; hidden=%v shown=%v", st.HiddenImageModels()[idOld], st.ShownExtensionModels()[idOld])
+	}
+	if !IsExtensionModelHidden(idOld, true, st.HiddenImageModels(), st.ShownExtensionModels()) {
+		t.Fatal("expected disabled defaultHidden model to be hidden")
+	}
+
+	// Batch disable/enable mixes primary and defaultHidden models atomically.
+	targets := []ExtensionModelVisibilityTarget{
+		{FullID: idNew, DefaultHidden: false},
+		{FullID: idOld, DefaultHidden: true},
+	}
+	if err := st.SetExtensionModelsEnabled(targets, false); err != nil {
+		t.Fatal(err)
+	}
+	if !st.HiddenImageModels()[idNew] || st.HiddenImageModels()[idOld] || st.ShownExtensionModels()[idOld] {
+		t.Fatalf("unexpected batch-off state: hidden=%+v shown=%+v", st.HiddenImageModels(), st.ShownExtensionModels())
+	}
+	if err := st.SetExtensionModelsEnabled(targets, true); err != nil {
+		t.Fatal(err)
+	}
+	if st.HiddenImageModels()[idNew] || st.HiddenImageModels()[idOld] || !st.ShownExtensionModels()[idOld] || st.ShownExtensionModels()[idNew] {
+		t.Fatalf("unexpected batch-on state: hidden=%+v shown=%+v", st.HiddenImageModels(), st.ShownExtensionModels())
+	}
+}

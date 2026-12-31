@@ -4,12 +4,18 @@ import type { ParamSchema } from "./param-schema";
 import {
   getHiddenModels,
   setHiddenModels,
+  getShownExtensionModels,
+  setShownExtensionModels,
   getDefaultModel,
   setDefaultModel,
   getProviders,
   isProviderEnabled,
 } from "../../infrastructure/storage";
-import { isExtensionProviderEnabled } from "../../infrastructure/extensions/runtime";
+import {
+  isExtensionModelDefaultHidden,
+  isExtensionModelId,
+  isExtensionProviderEnabled,
+} from "../../infrastructure/extensions/runtime";
 import type { Model } from "../types";
 
 type Listener = () => void;
@@ -263,28 +269,27 @@ class ModelManagerClass {
   }
 
   isModelHidden(id: string): boolean {
-    return this.getHiddenModelIds().includes(id);
+    if (this.getPersistedHiddenModelIds().includes(id)) return true;
+    if (isExtensionModelId(id) && this.isModelDefaultHidden(id)) {
+      return !getShownExtensionModels().includes(id);
+    }
+    return false;
   }
 
   isModelDefaultHidden(id: string): boolean {
-    return ModelManagerClass.DEFAULT_HIDDEN_MODEL_IDS.has(id);
+    if (ModelManagerClass.DEFAULT_HIDDEN_MODEL_IDS.has(id)) return true;
+    if (isExtensionModelId(id)) {
+      const registered = this.getRegisteredModel(id);
+      if (registered) return registered.defaultHidden === true;
+      return isExtensionModelDefaultHidden(id);
+    }
+    return false;
   }
 
   /** Toggle visibility; returns false if it would hide every model. */
   toggleModelVisibility(id: string): boolean {
-    const hidden = this.getHiddenModelIds();
-    const newHidden = hidden.includes(id)
-      ? hidden.filter((h) => h !== id)
-      : [...hidden, id];
-
-    if (newHidden.length >= this.getAllRegisteredModels().length) {
-      return false;
-    }
-
-    setHiddenModels(newHidden);
-    this.reconcileDefaultModel();
-    this.notifyListeners();
-    return true;
+    const currentlyHidden = this.isModelHidden(id);
+    return this.applyModelsVisibility([{ id, enabled: currentlyHidden }]);
   }
 
   /** Batch show/hide registered models of a provider (optionally scoped to `modelIds`). */
@@ -305,18 +310,64 @@ class ModelManagerClass {
       .map((model) => model.id);
     if (targetIds.length === 0) return false;
 
-    const targetSet = new Set(targetIds);
-    const hidden = new Set(this.getHiddenModelIds());
-    if (visible) {
-      for (const id of targetIds) hidden.delete(id);
-    } else {
-      for (const id of targetIds) hidden.add(id);
-      if (hidden.size >= all.length) {
+    return this.applyModelsVisibility(
+      targetIds.map((id) => ({ id, enabled: visible })),
+    );
+  }
+
+  private applyModelsVisibility(
+    targets: ReadonlyArray<{ id: string; enabled: boolean }>,
+  ): boolean {
+    if (targets.length === 0) return false;
+    const persistedHidden = new Set(this.getPersistedHiddenModelIds());
+    const shownExt = new Set(getShownExtensionModels());
+    let hiddenTouched = false;
+    let shownTouched = false;
+
+    for (const { id, enabled } of targets) {
+      if (isExtensionModelId(id)) {
+        const defaultHidden = this.isModelDefaultHidden(id);
+        if (enabled) {
+          if (persistedHidden.delete(id)) hiddenTouched = true;
+          if (defaultHidden && !shownExt.has(id)) {
+            shownExt.add(id);
+            shownTouched = true;
+          }
+        } else {
+          if (shownExt.delete(id)) shownTouched = true;
+          if (!defaultHidden && !persistedHidden.has(id)) {
+            persistedHidden.add(id);
+            hiddenTouched = true;
+          }
+        }
+      } else if (enabled) {
+        if (persistedHidden.delete(id)) hiddenTouched = true;
+      } else if (!persistedHidden.has(id)) {
+        persistedHidden.add(id);
+        hiddenTouched = true;
+      }
+    }
+
+    const allRegistered = this.getAllRegisteredModels();
+    if (allRegistered.length > 0) {
+      const allHidden = allRegistered.every(
+        (model) =>
+          persistedHidden.has(model.id) ||
+          (isExtensionModelId(model.id) &&
+            model.defaultHidden === true &&
+            !shownExt.has(model.id)),
+      );
+      if (allHidden) {
         return false;
       }
     }
 
-    setHiddenModels([...hidden].filter((id) => !targetSet.has(id) || !visible));
+    if (hiddenTouched) {
+      setHiddenModels([...persistedHidden].sort());
+    }
+    if (shownTouched) {
+      setShownExtensionModels([...shownExt].sort());
+    }
     this.reconcileDefaultModel();
     this.notifyListeners();
     return true;
@@ -390,11 +441,26 @@ class ModelManagerClass {
     return this.getAllRegisteredModels().find((model) => model.id === id);
   }
 
-  getHiddenModelIds(): string[] {
+  private getPersistedHiddenModelIds(): string[] {
     const defaultIds = this.models
       .filter((model) => ModelManagerClass.DEFAULT_HIDDEN_MODEL_IDS.has(model.id))
       .map((model) => model.id);
     return getHiddenModels(defaultIds, true);
+  }
+
+  getHiddenModelIds(): string[] {
+    const hiddenSet = new Set(this.getPersistedHiddenModelIds());
+    const shownSet = new Set(getShownExtensionModels());
+    for (const model of this.getAllRegisteredModels()) {
+      if (
+        isExtensionModelId(model.id) &&
+        model.defaultHidden === true &&
+        !shownSet.has(model.id)
+      ) {
+        hiddenSet.add(model.id);
+      }
+    }
+    return [...hiddenSet];
   }
 
   private isModelProviderEnabled(model: Model): boolean {

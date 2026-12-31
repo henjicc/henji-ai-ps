@@ -25,7 +25,9 @@ import {
   getDefaultPresets,
   getHiddenModels,
   getRatioPresets,
+  getShownExtensionModels,
   getToolParams,
+  setShownExtensionModels,
 } from "./index";
 
 describe("JSON storage validation", () => {
@@ -63,13 +65,25 @@ describe("JSON storage validation", () => {
     },
   );
 
+  it.each(["{", "null", "{}", '["ext:a:m1", 1]'])(
+    "clears invalid shown extension models and returns empty array for %s",
+    (stored) => {
+      localItems.set("shown_extension_models", stored);
+
+      expect(getShownExtensionModels()).toEqual([]);
+      expect(localItems.has("shown_extension_models")).toBe(false);
+    },
+  );
+
   it("keeps valid JSON values", () => {
     localItems.set("ratio_presets", '["2:1"]');
     localItems.set("hidden_models", '["model-a"]');
     localItems.set("tool_params_quick-save", '{"quality":10}');
+    setShownExtensionModels(["ext:demo:m1"]);
 
     expect(getRatioPresets()).toEqual(["2:1"]);
     expect(getHiddenModels()).toEqual(["model-a"]);
+    expect(getShownExtensionModels()).toEqual(["ext:demo:m1"]);
     expect(getToolParams("quick-save")).toEqual({ quality: 10 });
   });
 });

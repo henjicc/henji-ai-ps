@@ -31,6 +31,7 @@ export interface HjpsModelContrib {
   id: string;
   name: string;
   kind?: HjpsModelKind;
+  defaultHidden?: boolean;
   capabilities?: string[] | ModelCapabilities;
   supportedRatios?: string[];
   resolutionOptions?: string[];

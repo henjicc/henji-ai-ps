@@ -38,6 +38,7 @@ export const KNOWN_LOCAL_STORAGE_STATIC_KEYS = [
   "layer_color",
   "hidden_models",
   "hidden_models_preset_version",
+  "shown_extension_models",
   "default_model",
   "default_edit_model",
   "default_gen_model",

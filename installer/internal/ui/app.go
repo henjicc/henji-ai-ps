@@ -99,6 +99,7 @@ type App struct {
 	ServiceAPIKeyReveal    *mui.Signal[bool]
 	ServiceProvidersSnap   *mui.Signal[map[string]companionsync.ProviderSnapshot]
 	ServiceHiddenImages    *mui.Signal[map[string]bool]
+	ServiceShownExtModels  *mui.Signal[map[string]bool]
 	ServiceDisabledLLMs    *mui.Signal[map[string]bool]
 	Extensions             *mui.Signal[[]companionsync.InstalledExtension]
 	ExtRuntimeRev          *mui.Signal[int]
@@ -297,6 +298,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		ServiceAPIKeyReveal:    mui.NewSignal(false),
 		ServiceProvidersSnap:   mui.NewSignalFunc[map[string]companionsync.ProviderSnapshot](map[string]companionsync.ProviderSnapshot{}, nil),
 		ServiceHiddenImages:    mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
+		ServiceShownExtModels:  mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
 		ServiceDisabledLLMs:    mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
 		Extensions:             mui.NewSignalFunc[[]companionsync.InstalledExtension](nil, nil),
 		ExtRuntimeRev:          mui.NewSignal(0),

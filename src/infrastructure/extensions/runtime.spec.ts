@@ -416,4 +416,114 @@ describe("hjps extension runtime (isolated host bridge)", () => {
     expect(getOutpaintSelectableModels().map((m) => m.id)).not.toContain(imgId);
     expect(getEraseModels().map((m) => m.id)).not.toContain(eraseId);
   });
+
+  it("enforces defaultHidden across image, upscale, outpaint, and erase models and ignores non-boolean values", async () => {
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-dh-1",
+            extensions: [
+              {
+                id: "dh-ext",
+                hasWebSession: false,
+                manifest: {
+                  schemaVersion: 1,
+                  id: "dh-ext",
+                  name: "DH Suite",
+                  version: "1.0.0",
+                  contributes: {
+                    provider: { id: "dh-ext", name: "DH Suite" },
+                    models: [],
+                  },
+                },
+                models: [
+                  {
+                    id: "img-new",
+                    name: "Img New",
+                    kind: "image",
+                    defaultHidden: "true" as unknown as boolean,
+                  },
+                  {
+                    id: "img-old",
+                    name: "Img Old",
+                    kind: "image",
+                    defaultHidden: true,
+                  },
+                  {
+                    id: "up-old",
+                    name: "Up Old",
+                    kind: "upscale",
+                    defaultHidden: true,
+                  },
+                  {
+                    id: "out-old",
+                    name: "Out Old",
+                    kind: "outpaint",
+                    defaultHidden: true,
+                  },
+                  {
+                    id: "erase-old",
+                    name: "Erase Old",
+                    kind: "erase",
+                    defaultHidden: true,
+                  },
+                ],
+              },
+            ],
+          } as never;
+        }
+        return null as never;
+      },
+    };
+
+    const imgNew = "ext:dh-ext:img-new";
+    const imgOld = "ext:dh-ext:img-old";
+    const upOld = "ext:dh-ext:up-old";
+    const outOld = "ext:dh-ext:out-old";
+    const eraseOld = "ext:dh-ext:erase-old";
+
+    await hydrateExtensions(bridge);
+
+    // Non-boolean defaultHidden ("true") is ignored -> visible.
+    expect(ModelManager.isModelDefaultHidden(imgNew)).toBe(false);
+    expect(ModelManager.isModelHidden(imgNew)).toBe(false);
+
+    // All four kinds with defaultHidden: true start hidden.
+    expect(ModelManager.isModelDefaultHidden(imgOld)).toBe(true);
+    expect(ModelManager.isModelDefaultHidden(upOld)).toBe(true);
+    expect(ModelManager.isModelDefaultHidden(outOld)).toBe(true);
+    expect(ModelManager.isModelDefaultHidden(eraseOld)).toBe(true);
+
+    expect(ModelManager.getVisibleModels().map((m) => m.id)).toContain(imgNew);
+    expect(ModelManager.getVisibleModels().map((m) => m.id)).not.toContain(
+      imgOld,
+    );
+    expect(getUpscaleModels().map((m) => m.id)).not.toContain(upOld);
+    expect(getOutpaintSelectableModels().map((m) => m.id)).not.toContain(
+      outOld,
+    );
+    expect(getEraseModels().map((m) => m.id)).not.toContain(eraseOld);
+
+    // Enabling each via ModelManager writes shown_extension_models and exposes them in their respective lists.
+    expect(ModelManager.toggleModelVisibility(imgOld)).toBe(true);
+    expect(ModelManager.toggleModelVisibility(upOld)).toBe(true);
+    expect(ModelManager.toggleModelVisibility(outOld)).toBe(true);
+    expect(ModelManager.toggleModelVisibility(eraseOld)).toBe(true);
+
+    expect(ModelManager.getVisibleModels().map((m) => m.id)).toContain(imgOld);
+    expect(getUpscaleModels().map((m) => m.id)).toContain(upOld);
+    expect(getOutpaintSelectableModels().map((m) => m.id)).toContain(outOld);
+    expect(getEraseModels().map((m) => m.id)).toContain(eraseOld);
+
+    // Toggling off hides them again.
+    expect(ModelManager.toggleModelVisibility(upOld)).toBe(true);
+    expect(ModelManager.toggleModelVisibility(outOld)).toBe(true);
+    expect(ModelManager.toggleModelVisibility(eraseOld)).toBe(true);
+    expect(getUpscaleModels().map((m) => m.id)).not.toContain(upOld);
+    expect(getOutpaintSelectableModels().map((m) => m.id)).not.toContain(
+      outOld,
+    );
+    expect(getEraseModels().map((m) => m.id)).not.toContain(eraseOld);
+  });
 });

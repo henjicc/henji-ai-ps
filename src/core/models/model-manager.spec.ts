@@ -31,12 +31,15 @@ import {
   getComfyUiConfig,
   getComfyUiToken,
   getDefaultModel,
+  getHiddenModels,
+  getShownExtensionModels,
   isProviderEnabled,
   saveComfyUiConfig,
   saveComfyUiToken,
   setDefaultModel,
   setHiddenModels,
   setProviderEnabled,
+  setShownExtensionModels,
 } from "../../infrastructure/storage";
 import type { Model } from "../types";
 
@@ -384,5 +387,91 @@ describe("ModelManager dynamic ComfyUI models", () => {
     await saveComfyUiToken("");
     expect(await getComfyUiToken()).toBe("");
     expect(secureItems.has("api_key_comfyui")).toBe(false);
+  });
+});
+
+describe("ModelManager extension defaultHidden visibility", () => {
+  const makeExtModel = (
+    id: string,
+    name: string,
+    defaultHidden?: boolean,
+  ): Model => ({
+    id,
+    name,
+    provider: "DemoExt",
+    providerId: "ext:demo",
+    ...(defaultHidden !== undefined ? { defaultHidden } : {}),
+    capabilities: { edit: true, generate: true },
+    createPayload: () => ({}),
+  });
+
+  it("hides defaultHidden extension models until explicitly shown, supports batch toggle, and falls back if selected model becomes hidden", () => {
+    const newId = "ext:demo:model-v2";
+    const oldId = "ext:demo:model-v1";
+    const addedHiddenId = "ext:demo:model-v0";
+    try {
+      ModelManager.setDynamicModels("ext:demo", [
+        makeExtModel(newId, "Model V2"),
+        makeExtModel(oldId, "Model V1", true),
+      ]);
+
+      expect(ModelManager.isModelDefaultHidden(newId)).toBe(false);
+      expect(ModelManager.isModelDefaultHidden(oldId)).toBe(true);
+      expect(ModelManager.isModelHidden(newId)).toBe(false);
+      expect(ModelManager.isModelHidden(oldId)).toBe(true);
+      expect(ModelManager.getHiddenModelIds()).toContain(oldId);
+
+      // Even if oldId was previously in hidden_models, toggling it on removes from hidden and adds to shown.
+      setHiddenModels([oldId]);
+      expect(ModelManager.toggleModelVisibility(oldId)).toBe(true);
+      expect(ModelManager.isModelHidden(oldId)).toBe(false);
+      expect(getHiddenModels([], false)).not.toContain(oldId);
+      expect(getShownExtensionModels()).toContain(oldId);
+
+      // Toggling defaultHidden model off removes it from shown without adding to hidden_models.
+      expect(ModelManager.toggleModelVisibility(oldId)).toBe(true);
+      expect(ModelManager.isModelHidden(oldId)).toBe(true);
+      expect(getHiddenModels([], false)).not.toContain(oldId);
+      expect(getShownExtensionModels()).not.toContain(oldId);
+
+      // Batch toggle: off hides primary into hidden_models and keeps defaultHidden out of hidden_models.
+      expect(
+        ModelManager.setProviderModelsVisibility("ext:demo", false, [
+          newId,
+          oldId,
+        ]),
+      ).toBe(true);
+      expect(getHiddenModels([], false)).toContain(newId);
+      expect(getHiddenModels([], false)).not.toContain(oldId);
+
+      // Batch toggle on: shows both, putting only defaultHidden into shown_extension_models.
+      expect(
+        ModelManager.setProviderModelsVisibility("ext:demo", true, [
+          newId,
+          oldId,
+        ]),
+      ).toBe(true);
+      expect(getHiddenModels([], false)).not.toContain(newId);
+      expect(getShownExtensionModels()).toEqual([oldId]);
+
+      // Newly introduced defaultHidden model defaults hidden while user-opened oldId stays open.
+      ModelManager.setDynamicModels("ext:demo", [
+        makeExtModel(newId, "Model V2", true),
+        makeExtModel(oldId, "Model V1", true),
+        makeExtModel(addedHiddenId, "Model V0", true),
+      ]);
+      expect(ModelManager.isModelHidden(newId)).toBe(true);
+      expect(ModelManager.isModelHidden(addedHiddenId)).toBe(true);
+      expect(ModelManager.isModelHidden(oldId)).toBe(false);
+
+      // Selected default model turning hidden safely falls back without throwing.
+      setDefaultModel(newId);
+      const fallback = ModelManager.getDefaultModel();
+      expect(fallback).toBeDefined();
+      expect(fallback?.id).not.toBe(newId);
+      setShownExtensionModels([]);
+    } finally {
+      ModelManager.clearDynamicModels("ext:demo");
+    }
   });
 });

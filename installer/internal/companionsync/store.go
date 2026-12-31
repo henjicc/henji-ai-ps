@@ -489,6 +489,145 @@ func (s *Store) SetImageModelEnabled(modelID string, enabled bool) error {
 	})
 }
 
+// ExtensionModelVisibilityTarget describes one extension model for atomic visibility updates.
+type ExtensionModelVisibilityTarget struct {
+	FullID        string
+	DefaultHidden bool
+}
+
+// IsExtensionModelHidden reports whether an extension model is hidden according to
+// the shared rule: hidden_models contains it, OR (defaultHidden && not in shown_extension_models).
+func IsExtensionModelHidden(fullID string, defaultHidden bool, hidden, shown map[string]bool) bool {
+	if hidden[fullID] {
+		return true
+	}
+	return defaultHidden && !shown[fullID]
+}
+
+// ApplyExtensionModelsVisibility mutates hidden and shown sets in-place using the shared
+// extension model visibility rule (used by single, all-on, and all-off operations).
+func ApplyExtensionModelsVisibility(
+	hidden map[string]bool,
+	shown map[string]bool,
+	targets []ExtensionModelVisibilityTarget,
+	enabled bool,
+) bool {
+	touched := false
+	for _, target := range targets {
+		id := strings.TrimSpace(target.FullID)
+		if id == "" {
+			continue
+		}
+		touched = true
+		if enabled {
+			delete(hidden, id)
+			if target.DefaultHidden {
+				shown[id] = true
+			}
+		} else {
+			delete(shown, id)
+			if !target.DefaultHidden {
+				hidden[id] = true
+			}
+		}
+	}
+	return touched
+}
+
+func parseShownExtensionModelsFromPrefs(prefs map[string]string) map[string]bool {
+	out := map[string]bool{}
+	raw, exists := prefs["shown_extension_models"]
+	if !exists {
+		return out
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil {
+		return out
+	}
+	for _, id := range ids {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			out[trimmed] = true
+		}
+	}
+	return out
+}
+
+func applyShownExtensionModelsToPrefs(prefs map[string]string, shown map[string]bool) (bool, error) {
+	ids := make([]string, 0, len(shown))
+	for id, isShown := range shown {
+		if isShown && strings.TrimSpace(id) != "" {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if len(ids) == 0 {
+		if cur, exists := prefs["shown_extension_models"]; !exists || cur == "[]" {
+			return false, nil
+		}
+		prefs["shown_extension_models"] = "[]"
+		return true, nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return false, err
+	}
+	nextVal := string(raw)
+	if prefs["shown_extension_models"] == nextVal {
+		return false, nil
+	}
+	prefs["shown_extension_models"] = nextVal
+	return true, nil
+}
+
+// ShownExtensionModels returns the set of defaultHidden extension model IDs explicitly enabled by the user.
+func (s *Store) ShownExtensionModels() map[string]bool {
+	if s == nil {
+		return map[string]bool{}
+	}
+	s.mu.Lock()
+	prefs := s.readPrefsLocked()
+	s.mu.Unlock()
+	return parseShownExtensionModelsFromPrefs(prefs)
+}
+
+// SetExtensionModelsEnabled atomically enables or disables one or more extension models
+// across hidden_models and shown_extension_models in a single prefs.json write.
+func (s *Store) SetExtensionModelsEnabled(targets []ExtensionModelVisibilityTarget, enabled bool) error {
+	if len(targets) == 0 || s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updatePrefsLocked(func(prefs map[string]string) (bool, error) {
+		hidden := parseHiddenImageModelsFromPrefs(prefs)
+		shown := parseShownExtensionModelsFromPrefs(prefs)
+		if !ApplyExtensionModelsVisibility(hidden, shown, targets, enabled) {
+			return false, nil
+		}
+		hiddenChanged, err := applyHiddenImageModelsToPrefs(prefs, hidden)
+		if err != nil {
+			return false, err
+		}
+		shownChanged, err := applyShownExtensionModelsToPrefs(prefs, shown)
+		if err != nil {
+			return false, err
+		}
+		return hiddenChanged || shownChanged, nil
+	})
+}
+
+// SetExtensionModelEnabled enables or disables one extension model using the shared visibility rule.
+func (s *Store) SetExtensionModelEnabled(fullID string, defaultHidden bool, enabled bool) error {
+	id := strings.TrimSpace(fullID)
+	if id == "" || s == nil {
+		return nil
+	}
+	return s.SetExtensionModelsEnabled([]ExtensionModelVisibilityTarget{{
+		FullID:        id,
+		DefaultHidden: defaultHidden,
+	}}, enabled)
+}
+
 // SetImageModelsEnabled enables or disables a batch of model IDs in hidden_models atomically.
 func (s *Store) SetImageModelsEnabled(modelIDs []string, enabled bool) error {
 	if len(modelIDs) == 0 || s == nil {

@@ -190,6 +190,7 @@ export interface ExternalPrefsRefreshCallbacks {
 const MODEL_REFRESH_EXACT_KEYS = new Set([
   "hidden_models",
   "hidden_models_preset_version",
+  "shown_extension_models",
   "default_model",
   "default_edit_model",
   "default_gen_model",

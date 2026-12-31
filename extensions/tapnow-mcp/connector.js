@@ -1,6 +1,6 @@
 const DEFAULT_SERVICE_URL = "https://platform.tapnow.plus/mcp";
 const PROTOCOL_VERSION = "2025-03-26";
-const CLIENT_INFO = { name: "henji-ai-ps", version: "2.0.0" };
+const CLIENT_INFO = { name: "henji-ai-ps", version: "2.1.0" };
 
 const SCHEMA_STORAGE_KEY = "tapnow_schema_summaries_v1";
 const SCHEMA_CONCURRENCY = 4;
@@ -678,6 +678,125 @@ function buildModelEntry(cap, summary) {
   return entry;
 }
 
+function extractModelSlug(capId) {
+  const clean = String(capId || "").trim().toLowerCase();
+  const slash = clean.lastIndexOf("/");
+  return slash >= 0 ? clean.slice(slash + 1) : clean;
+}
+
+function parseVersionString(raw) {
+  if (!raw) return null;
+  const parts = String(raw)
+    .split(".")
+    .map((p) => Number(p));
+  if (parts.length === 0 || parts.some((n) => !Number.isFinite(n))) return null;
+  return parts;
+}
+
+function compareVersions(a, b) {
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const na = a[i] ?? 0;
+    const nb = b[i] ?? 0;
+    if (na !== nb) return na - nb;
+  }
+  return 0;
+}
+
+function extractLeadingVersion(tail) {
+  const match = /(?:^|[-_])v?(\d+(?:\.\d+)*)(?=$|[-_])/i.exec(tail);
+  return match ? parseVersionString(match[1]) : null;
+}
+
+function classifyTapNowModel(capId) {
+  const slug = extractModelSlug(capId);
+  if (!slug) return { series: "", version: null };
+
+  if (/^tap-image(?:$|[-_])/.test(slug)) {
+    const rest = slug.slice("tap-image".length);
+    return { series: "tap-image", version: extractLeadingVersion(rest) };
+  }
+
+  if (/^tap-nano(?:$|[-_])/.test(slug)) {
+    const rest = slug.slice("tap-nano".length);
+    return { series: "tap-nano", version: extractLeadingVersion(rest) };
+  }
+
+  if (/^youchuan-niji(?:$|[-_\d])/.test(slug)) {
+    const rest = slug.slice("youchuan-niji".length);
+    const m = /^[-_]?v?(\d+(?:\.\d+)*)(?=$|[-_])/.exec(rest);
+    return { series: "youchuan-niji", version: m ? parseVersionString(m[1]) : null };
+  }
+
+  if (/^youchuan-v(?:\d|$|[-_])/.test(slug)) {
+    const rest = slug.slice("youchuan-v".length);
+    const m = /^[-_]?(\d+(?:\.\d+)*)(?=$|[-_])/.exec(rest);
+    return { series: "youchuan-v", version: m ? parseVersionString(m[1]) : null };
+  }
+
+  if (/^ideogram(?:$|[-_])/.test(slug)) {
+    const rest = slug.slice("ideogram".length);
+    return { series: "ideogram", version: extractLeadingVersion(rest) };
+  }
+
+  if (/^seedream(?:$|[-_])/.test(slug)) {
+    const rest = slug.slice("seedream".length);
+    const isFlash = /(?:^|[-_])flash(?:$|[-_])/.test(rest);
+    return {
+      series: isFlash ? "seedream-flash" : "seedream",
+      version: extractLeadingVersion(rest),
+    };
+  }
+
+  const tokens = slug.split(/[-_]+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    const vMatch = /^v?(\d+(?:\.\d+)*)$/.exec(tokens[i]);
+    if (vMatch) {
+      const seriesTokens = tokens.filter((_, idx) => idx !== i);
+      return {
+        series: seriesTokens.length > 0 ? seriesTokens.join("-") : slug,
+        version: parseVersionString(vMatch[1]),
+      };
+    }
+  }
+  for (let i = 0; i < tokens.length; i++) {
+    const pvMatch = /^([a-z])(\d+(?:\.\d+)*)$/.exec(tokens[i]);
+    if (pvMatch) {
+      const seriesTokens = tokens.map((tok, idx) => (idx === i ? pvMatch[1] : tok));
+      return {
+        series: seriesTokens.join("-"),
+        version: parseVersionString(pvMatch[2]),
+      };
+    }
+  }
+  return { series: slug, version: null };
+}
+
+function applyTapNowDefaultHidden(models) {
+  const classified = models.map((model) => ({
+    model,
+    info: classifyTapNowModel(model.id),
+  }));
+
+  const maxVersionBySeries = new Map();
+  for (const { info } of classified) {
+    if (!info.series || !info.version) continue;
+    const prev = maxVersionBySeries.get(info.series);
+    if (!prev || compareVersions(info.version, prev) > 0) {
+      maxVersionBySeries.set(info.series, info.version);
+    }
+  }
+
+  return classified.map(({ model, info }) => {
+    const maxVer = info.series ? maxVersionBySeries.get(info.series) : null;
+    if (!maxVer) return model;
+    if (!info.version || compareVersions(info.version, maxVer) < 0) {
+      return { ...model, defaultHidden: true };
+    }
+    return model;
+  });
+}
+
 function readSchemaCache(ctx) {
   try {
     const raw = ctx.storage.get(SCHEMA_STORAGE_KEY);
@@ -990,7 +1109,7 @@ export async function listModels(ctx) {
     });
 
     writeSchemaCache(ctx, schemaMap);
-    const models = mapped.filter(Boolean);
+    const models = applyTapNowDefaultHidden(mapped.filter(Boolean));
     if (models.length === 0) {
       throw new TapNowToolError("未能解析出可用模型，请稍后重试");
     }

@@ -747,3 +747,66 @@ export async function callApi(ctx, req) {
 		t.Fatal("in-flight OAuth refresh did not finish and save in background after Close")
 	}
 }
+
+func TestModelContribDefaultHiddenSanitizeMergeAndCache(t *testing.T) {
+	raw := []byte(`[
+		{"id":"new-v2","name":"New V2","kind":"image","defaultHidden":false},
+		{"id":"old-v1","name":"Old V1","kind":"image","defaultHidden":true},
+		{"id":"old-up","name":"Old Upscale","kind":"upscale","defaultHidden":true},
+		{"id":"bad-str","name":"Bad Str","defaultHidden":"true"},
+		{"id":"bad-num","name":"Bad Num","defaultHidden":1},
+		{"id":"bad-obj","name":"Bad Obj","defaultHidden":{}}
+	]`)
+	var parsed []ModelContrib
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("Unmarshal with non-bool defaultHidden must not fail: %v", err)
+	}
+	cleaned := SanitizeModels(parsed)
+	if len(cleaned) != 6 {
+		t.Fatalf("expected 6 sanitized models, got %d", len(cleaned))
+	}
+	if cleaned[0].DefaultHidden || !cleaned[1].DefaultHidden || !cleaned[2].DefaultHidden {
+		t.Fatalf("unexpected defaultHidden flags: %+v", cleaned[:3])
+	}
+	if cleaned[3].DefaultHidden || cleaned[4].DefaultHidden || cleaned[5].DefaultHidden {
+		t.Fatalf("non-bool defaultHidden must be ignored (false): %+v", cleaned[3:])
+	}
+
+	// Merge preserves dynamic defaultHidden precedence and static defaultHidden.
+	merged := MergeModels(
+		[]ModelContrib{
+			{ID: "old-v1", Name: "Static V1", DefaultHidden: false},
+			{ID: "static-old", Name: "Static Old", DefaultHidden: true},
+		},
+		cleaned,
+	)
+	byID := map[string]ModelContrib{}
+	for _, m := range merged {
+		byID[m.ID] = m
+	}
+	if !byID["old-v1"].DefaultHidden || !byID["static-old"].DefaultHidden || byID["new-v2"].DefaultHidden {
+		t.Fatalf("unexpected merged defaultHidden flags: %+v", byID)
+	}
+
+	// Model cache roundtrip preserves defaultHidden.
+	extDir := t.TempDir()
+	if err := WriteModelCache(extDir, "demo.ext", ModelCache{
+		ExtVersion: "2.1.0",
+		FetchedAt:  "2026-01-01T00:00:00Z",
+		Models:     merged,
+	}); err != nil {
+		t.Fatalf("WriteModelCache: %v", err)
+	}
+	diskCache, err := ReadModelCache(extDir, "demo.ext")
+	if err != nil || diskCache == nil {
+		t.Fatalf("ReadModelCache: cache=%+v err=%v", diskCache, err)
+	}
+	roundtrip := toExthostModelsFromCompanion(fromExthostModels(diskCache.Models))
+	rtByID := map[string]ModelContrib{}
+	for _, m := range roundtrip {
+		rtByID[m.ID] = m
+	}
+	if !rtByID["old-v1"].DefaultHidden || !rtByID["old-up"].DefaultHidden || rtByID["new-v2"].DefaultHidden {
+		t.Fatalf("roundtrip lost defaultHidden: %+v", rtByID)
+	}
+}

@@ -24,12 +24,14 @@ func (a *App) RefreshServices() {
 		// Initialize defaults for test/headless mode without touching real user files.
 		a.ServiceProvidersSnap.Set(a.SyncStore.LoadProviderSnapshots())
 		a.ServiceHiddenImages.Set(a.SyncStore.HiddenImageModels())
+		a.ServiceShownExtModels.Set(a.SyncStore.ShownExtensionModels())
 		a.ServiceDisabledLLMs.Set(a.SyncStore.DisabledLLMModels())
 		a.Extensions.Set(nil)
 		return
 	}
 	a.ServiceProvidersSnap.Set(a.SyncStore.LoadProviderSnapshots())
 	a.ServiceHiddenImages.Set(a.SyncStore.HiddenImageModels())
+	a.ServiceShownExtModels.Set(a.SyncStore.ShownExtensionModels())
 	a.ServiceDisabledLLMs.Set(a.SyncStore.DisabledLLMModels())
 	a.Extensions.Set(a.SyncStore.ListExtensions())
 
@@ -408,14 +410,16 @@ func (a *App) renderServicesModule(c *mui.Context) {
 }
 
 type modelToggleItem struct {
-	Key    string
-	FullID string
-	Name   string
-	Badge  string
-	Muted  bool
+	Key           string
+	FullID        string
+	Name          string
+	Badge         string
+	Muted         bool
+	DefaultHidden bool
+	IsExtension   bool
 }
 
-func (a *App) renderModelToggleList(c *mui.Context, items []modelToggleItem, hiddenMap map[string]bool) {
+func (a *App) renderModelToggleList(c *mui.Context, items []modelToggleItem, hiddenMap, shownMap map[string]bool) {
 	mui.Column().Style(StGroupSurface).Children(func() {
 		for i, item := range items {
 			it := item
@@ -423,6 +427,9 @@ func (a *App) renderModelToggleList(c *mui.Context, items []modelToggleItem, hid
 				renderGroupDivider()
 			}
 			isOn := !hiddenMap[it.FullID]
+			if it.IsExtension {
+				isOn = !companionsync.IsExtensionModelHidden(it.FullID, it.DefaultHidden, hiddenMap, shownMap)
+			}
 			rowH := float32(44)
 			nameStyle := s.Of(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText), s.SingleLine(true), s.MinWidth(0))
 			if it.Muted {
@@ -440,9 +447,42 @@ func (a *App) renderModelToggleList(c *mui.Context, items []modelToggleItem, hid
 					}
 				})
 				renderSwitch(isOn, false, it.Name, func() {
-					a.toggleImageModel(c, it.FullID, !isOn)
+					if it.IsExtension {
+						a.toggleExtensionModel(c, it.FullID, it.DefaultHidden, !isOn)
+					} else {
+						a.toggleImageModel(c, it.FullID, !isOn)
+					}
 				})
 			})
+		}
+	})
+}
+
+func (a *App) renderOtherModelsGroup(c *mui.Context, legacyItems []modelToggleItem, hiddenMap, shownMap map[string]bool) {
+	if len(legacyItems) == 0 {
+		return
+	}
+	open := a.ServiceOtherModelsOpen.Get()
+	mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
+		mui.ButtonBase().Label(fmt.Sprintf("其他模型 (%d)", len(legacyItems))).
+			Style(
+				s.Align(s.Center), s.Gap(6), s.Padding(4, 2),
+				s.Background(s.Transparent), s.TextColor(ColTextSubtle),
+				s.Cursor(s.CursorPointer), s.Hover(s.TextColor(ColTextMuted)),
+				s.Pressed(s.TextColor(ColText)),
+				mui.Animate(trControl),
+			).
+			OnClick(func() { a.ServiceOtherModelsOpen.Set(!open) }).
+			Children(func() {
+				ic := svgChevronRight
+				if open {
+					ic = svgChevronDown
+				}
+				mui.Icon(ic).Style(s.Width(13), s.Height(13))
+				mui.Text(fmt.Sprintf("其他模型 (%d)", len(legacyItems))).Style(s.FontSize(11), s.FontWeight(s.Medium))
+			})
+		if open {
+			a.renderModelToggleList(c, legacyItems, hiddenMap, shownMap)
 		}
 	})
 }
@@ -606,33 +646,8 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 			}
 		}
 
-		a.renderModelToggleList(c, primaryItems, hiddenMap)
-
-		if len(legacyItems) > 0 {
-			open := a.ServiceOtherModelsOpen.Get()
-			mui.Column().Style(s.Width(s.Fill), s.Gap(8)).Children(func() {
-				mui.ButtonBase().Label(fmt.Sprintf("其他模型 (%d)", len(legacyItems))).
-					Style(
-						s.Align(s.Center), s.Gap(6), s.Padding(4, 2),
-						s.Background(s.Transparent), s.TextColor(ColTextSubtle),
-						s.Cursor(s.CursorPointer), s.Hover(s.TextColor(ColTextMuted)),
-						s.Pressed(s.TextColor(ColText)),
-						mui.Animate(trControl),
-					).
-					OnClick(func() { a.ServiceOtherModelsOpen.Set(!open) }).
-					Children(func() {
-						ic := svgChevronRight
-						if open {
-							ic = svgChevronDown
-						}
-						mui.Icon(ic).Style(s.Width(13), s.Height(13))
-						mui.Text(fmt.Sprintf("其他模型 (%d)", len(legacyItems))).Style(s.FontSize(11), s.FontWeight(s.Medium))
-					})
-				if open {
-					a.renderModelToggleList(c, legacyItems, hiddenMap)
-				}
-			})
-		}
+		a.renderModelToggleList(c, primaryItems, hiddenMap, nil)
+		a.renderOtherModelsGroup(c, legacyItems, hiddenMap, nil)
 	})
 }
 
@@ -1084,6 +1099,7 @@ func (a *App) renderExtensionModelsSection(c *mui.Context, ext companionsync.Ins
 		_ = a.ExtRuntimeRev.Get()
 		_ = a.ExtWebLoginRev.Get()
 		hiddenMap := a.ServiceHiddenImages.Get()
+		shownMap := a.ServiceShownExtModels.Get()
 		enabled := false
 		for _, item := range a.Extensions.Get() {
 			if item.Manifest.ID == extID {
@@ -1152,16 +1168,28 @@ func (a *App) renderExtensionModelsSection(c *mui.Context, ext companionsync.Ins
 				return
 			}
 
-			items := make([]modelToggleItem, 0, len(merged))
+			var primaryItems, legacyItems []modelToggleItem
 			for _, model := range merged {
-				items = append(items, modelToggleItem{
-					Key:    "ext-model-" + extID + "-" + model.ID,
-					FullID: companionsync.ExtensionModelFullID(extID, model.ID),
-					Name:   model.Name,
-					Badge:  extensionModelKindLabel(model.Kind),
-				})
+				it := modelToggleItem{
+					FullID:        companionsync.ExtensionModelFullID(extID, model.ID),
+					Name:          model.Name,
+					Badge:         extensionModelKindLabel(model.Kind),
+					DefaultHidden: model.DefaultHidden,
+					IsExtension:   true,
+				}
+				if model.DefaultHidden {
+					it.Key = "ext-model-legacy-" + extID + "-" + model.ID
+					it.Muted = true
+					legacyItems = append(legacyItems, it)
+				} else {
+					it.Key = "ext-model-" + extID + "-" + model.ID
+					primaryItems = append(primaryItems, it)
+				}
 			}
-			a.renderModelToggleList(c, items, hiddenMap)
+			if len(primaryItems) > 0 {
+				a.renderModelToggleList(c, primaryItems, hiddenMap, shownMap)
+			}
+			a.renderOtherModelsGroup(c, legacyItems, hiddenMap, shownMap)
 		})
 	})
 }

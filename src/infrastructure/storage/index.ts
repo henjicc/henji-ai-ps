@@ -294,6 +294,14 @@ export function setHiddenModels(ids: string[]): void {
   local().setItem("hidden_models_preset_version", HIDDEN_MODELS_PRESET_VERSION);
 }
 
+export function getShownExtensionModels(): string[] {
+  return readValidatedJson("shown_extension_models", isStringArray, () => []);
+}
+
+export function setShownExtensionModels(ids: string[]): void {
+  local().setItem("shown_extension_models", JSON.stringify(ids));
+}
+
 function getMigratedDefaultModel(storageKey: string): string {
   const saved = local().getItem(storageKey);
   if (!saved) return "kie-gpt-image-2-6";

@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "henji.tapnow-mcp",
   "name": "TapNow",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "痕迹 AI 官方",
   "description": "用 TapNow 的模型在 Photoshop 里生图、改图",
   "homepage": "https://tapnow.plus",

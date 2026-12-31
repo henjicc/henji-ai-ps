@@ -119,11 +119,32 @@ type ExtensionModelContrib struct {
 	ID                string         `json:"id"`
 	Name              string         `json:"name"`
 	Kind              string         `json:"kind,omitempty"` // "image" | "upscale" | "outpaint" | "erase"
+	DefaultHidden     bool           `json:"defaultHidden,omitempty"`
 	Capabilities      any            `json:"capabilities,omitempty"` // []string or map[string]any
 	SupportedRatios   []string       `json:"supportedRatios,omitempty"`
 	ResolutionOptions []string       `json:"resolutionOptions,omitempty"`
 	QualityOptions    []string       `json:"qualityOptions,omitempty"`
 	DefaultParams     map[string]any `json:"defaultParams,omitempty"`
+}
+
+// UnmarshalJSON ignores non-boolean defaultHidden values instead of failing manifest decoding.
+func (m *ExtensionModelContrib) UnmarshalJSON(data []byte) error {
+	type alias ExtensionModelContrib
+	var aux struct {
+		alias
+		DefaultHidden json.RawMessage `json:"defaultHidden"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*m = ExtensionModelContrib(aux.alias)
+	var b bool
+	if err := json.Unmarshal(aux.DefaultHidden, &b); err == nil {
+		m.DefaultHidden = b
+	} else {
+		m.DefaultHidden = false
+	}
+	return nil
 }
 
 // ExtensionToolContrib describes one tool or PS command contributed by an extension.

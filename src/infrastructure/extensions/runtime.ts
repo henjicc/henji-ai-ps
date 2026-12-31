@@ -1,6 +1,6 @@
 import type { GenPayload, Model, ModelCapabilities } from "../../core/types";
 import type { Tool, ToolResult } from "../../core/types/tool";
-import { getHiddenModels } from "../storage";
+import { getHiddenModels, getShownExtensionModels } from "../storage";
 import type {
   ExtAllowedFunctionName,
   ExtInvokeRequest,
@@ -32,6 +32,7 @@ export interface ExtensionRegisteredModel {
   readonly extId: string;
   readonly name: string;
   readonly kind: HjpsModelKind;
+  readonly defaultHidden: boolean;
   readonly providerId: string;
   readonly providerName: string;
   readonly spec: HjpsModelContrib;
@@ -88,9 +89,32 @@ async function ensureToolManager() {
   return loadedToolManager;
 }
 
-function isExtensionModelHidden(id: string): boolean {
+function normalizeExtensionDefaultHidden(raw: unknown): boolean {
+  return raw === true;
+}
+
+export function isExtensionModelDefaultHidden(fullModelId: string): boolean {
+  const parsed = parseExtensionModelId(fullModelId);
+  if (!parsed) return false;
+  const normalizedId = `${parsed.providerId}:${parsed.modelId}`;
+  const entry =
+    extensionModelsById.get(normalizedId) ??
+    extensionModelsById.get(fullModelId);
+  return entry?.defaultHidden === true;
+}
+
+function isExtensionModelHidden(
+  id: string,
+  defaultHiddenOverride?: boolean,
+): boolean {
   try {
-    return getHiddenModels([], false).includes(id);
+    if (getHiddenModels([], false).includes(id)) return true;
+    const defaultHidden =
+      defaultHiddenOverride !== undefined
+        ? defaultHiddenOverride
+        : isExtensionModelDefaultHidden(id);
+    if (!defaultHidden) return false;
+    return !getShownExtensionModels().includes(id);
   } catch {
     return false;
   }
@@ -198,7 +222,19 @@ export function getExtensionModelsByKind(
   const list = extensionModelsByKind.get(kind);
   if (!list || list.length === 0) return [];
   if (options?.includeHidden) return [...list];
-  return list.filter((entry) => !isExtensionModelHidden(entry.id));
+  let hiddenSet: Set<string>;
+  let shownSet: Set<string>;
+  try {
+    hiddenSet = new Set(getHiddenModels([], false));
+    shownSet = new Set(getShownExtensionModels());
+  } catch {
+    return [...list];
+  }
+  return list.filter(
+    (entry) =>
+      !hiddenSet.has(entry.id) &&
+      (!entry.defaultHidden || shownSet.has(entry.id)),
+  );
 }
 
 export function findExtensionModelById(
@@ -213,7 +249,10 @@ export function findExtensionModelById(
     extensionModelsById.get(fullModelId);
   if (!entry) return undefined;
   if (options?.kind && entry.kind !== options.kind) return undefined;
-  if (!options?.includeHidden && isExtensionModelHidden(entry.id)) {
+  if (
+    !options?.includeHidden &&
+    isExtensionModelHidden(entry.id, entry.defaultHidden)
+  ) {
     return undefined;
   }
   return entry;
@@ -388,6 +427,7 @@ function buildDynamicModel(
   record: ActiveExtensionRecord,
   spec: HjpsModelContrib,
   kind: HjpsModelKind,
+  defaultHidden: boolean,
 ): Model {
   const fullId = `${record.providerId}:${spec.id}`;
   const caps = normalizeModelCapabilities(spec.capabilities, kind);
@@ -397,6 +437,7 @@ function buildDynamicModel(
     provider: record.providerName,
     providerId: record.providerId,
     apiModelId: spec.id,
+    ...(defaultHidden ? { defaultHidden: true } : {}),
     capabilities: caps,
     supportedRatios: spec.supportedRatios,
     resolutionOptions: spec.resolutionOptions,
@@ -623,13 +664,17 @@ export async function hydrateExtensions(
         for (const m of models) {
           if (!m || typeof m.id !== "string" || !m.id.trim()) continue;
           const kind = normalizeExtensionModelKind(m.kind);
-          const built = buildDynamicModel(rec, m, kind);
+          const defaultHidden = normalizeExtensionDefaultHidden(
+            (m as { defaultHidden?: unknown }).defaultHidden,
+          );
+          const built = buildDynamicModel(rec, m, kind, defaultHidden);
           const registered: ExtensionRegisteredModel = {
             id: built.id,
             specId: m.id,
             extId,
             name: built.name,
             kind,
+            defaultHidden,
             providerId,
             providerName,
             spec: m,

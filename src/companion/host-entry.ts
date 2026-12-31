@@ -28,6 +28,7 @@ import {
   scheduleSnapshotBroadcast,
   type UxpWebViewElement,
 } from "../webview-bridge/host";
+import { notifyOutpaintStateChanged } from "../webview-bridge/host/rpc/outpaint";
 import type { MyGoBridge } from "./types";
 import {
   dispatchExternalPrefsRefresh,
@@ -174,6 +175,7 @@ export function applyExternalPrefsRefresh(
     },
     onModelAvailabilityChange: () => {
       ModelManager.handleProviderAvailabilityChange();
+      void notifyOutpaintStateChanged();
     },
     onHydrateExtensions: () => {
       if (options?.bridge) {

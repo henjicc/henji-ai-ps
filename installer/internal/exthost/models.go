@@ -34,11 +34,35 @@ type ModelContrib struct {
 	ID                string         `json:"id"`
 	Name              string         `json:"name"`
 	Kind              string         `json:"kind,omitempty"`
+	DefaultHidden     bool           `json:"defaultHidden,omitempty"`
 	Capabilities      any            `json:"capabilities,omitempty"`
 	SupportedRatios   []string       `json:"supportedRatios,omitempty"`
 	ResolutionOptions []string       `json:"resolutionOptions,omitempty"`
 	QualityOptions    []string       `json:"qualityOptions,omitempty"`
 	DefaultParams     map[string]any `json:"defaultParams,omitempty"`
+}
+
+func parseStrictBoolJSON(raw json.RawMessage) bool {
+	var b bool
+	if err := json.Unmarshal(raw, &b); err == nil {
+		return b
+	}
+	return false
+}
+
+// UnmarshalJSON ignores non-boolean defaultHidden values instead of failing decoding.
+func (m *ModelContrib) UnmarshalJSON(data []byte) error {
+	type alias ModelContrib
+	var aux struct {
+		alias
+		DefaultHidden json.RawMessage `json:"defaultHidden"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*m = ModelContrib(aux.alias)
+	m.DefaultHidden = parseStrictBoolJSON(aux.DefaultHidden)
+	return nil
 }
 
 // ModelCache is persisted at <extDir>/model-cache/<extId>.json.
@@ -224,6 +248,7 @@ func SanitizeModels(raw []ModelContrib) []ModelContrib {
 			ID:                id,
 			Name:              name,
 			Kind:              kind,
+			DefaultHidden:     item.DefaultHidden,
 			Capabilities:      sanitizeCapabilities(item.Capabilities),
 			SupportedRatios:   sanitizeStringSlice(item.SupportedRatios, maxModelOptionsCount, maxModelOptionRunes),
 			ResolutionOptions: sanitizeStringSlice(item.ResolutionOptions, maxModelOptionsCount, maxModelOptionRunes),
