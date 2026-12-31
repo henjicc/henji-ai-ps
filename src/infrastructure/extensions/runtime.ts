@@ -1,5 +1,10 @@
 import type { GenPayload, Model, ModelCapabilities } from "../../core/types";
-import type { Tool, ToolResult } from "../../core/types/tool";
+import {
+  sanitizeToolParamVisibleWhen,
+  type Tool,
+  type ToolParamDef,
+  type ToolResult,
+} from "../../core/types/tool";
 import { getHiddenModels, getShownExtensionModels } from "../storage";
 import type {
   ExtAllowedFunctionName,
@@ -470,6 +475,39 @@ function buildDynamicModel(
   };
 }
 
+function sanitizeExtensionToolParameters(rawParams: unknown): ToolParamDef[] {
+  if (!Array.isArray(rawParams) || rawParams.length === 0) return [];
+  const rawItems = rawParams.filter(
+    (item): item is ToolParamDef =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      !Array.isArray(item) &&
+      typeof (item as { id?: unknown }).id === "string" &&
+      Boolean((item as { id: string }).id.trim()),
+  );
+  const validIds = new Set(rawItems.map((p) => p.id));
+  return rawItems.map((item) => {
+    const visibleWhen = sanitizeToolParamVisibleWhen(
+      (item as { visibleWhen?: unknown }).visibleWhen,
+      validIds,
+    );
+    return {
+      id: item.id,
+      type: item.type,
+      ...(item.label !== undefined ? { label: item.label } : {}),
+      ...(item.default !== undefined ? { default: item.default } : {}),
+      ...(item.options !== undefined ? { options: item.options } : {}),
+      ...(item.min !== undefined ? { min: item.min } : {}),
+      ...(item.max !== undefined ? { max: item.max } : {}),
+      ...(item.step !== undefined ? { step: item.step } : {}),
+      ...(item.placeholder !== undefined
+        ? { placeholder: item.placeholder }
+        : {}),
+      ...(visibleWhen ? { visibleWhen } : {}),
+    };
+  });
+}
+
 function buildDynamicTool(
   record: ActiveExtensionRecord,
   spec: HjpsToolContrib,
@@ -481,7 +519,7 @@ function buildDynamicTool(
     id: fullId,
     name: spec.name || spec.id,
     description: spec.description || "",
-    parameters: Array.isArray(spec.parameters) ? spec.parameters : [],
+    parameters: sanitizeExtensionToolParameters(spec.parameters),
     async execute(params): Promise<ToolResult> {
       const raw = await invokeIsolatedExtension<unknown>(
         record.payload.id,

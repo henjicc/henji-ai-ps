@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "henji.ps-layer-tools",
   "name": "图层工具",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "author": "痕迹 AI 官方",
   "description": "批量重命名图层，清理空图层",
   "homepage": "https://henjicc.com/t/henji-ai-ps/",
@@ -33,16 +33,69 @@
             ]
           },
           {
-            "id": "firstText",
+            "id": "prefix",
             "type": "textfield",
-            "label": "前缀 / 查找",
-            "default": ""
+            "label": "前缀",
+            "default": "",
+            "visibleWhen": { "mode": "affix" }
           },
           {
-            "id": "secondText",
+            "id": "suffix",
             "type": "textfield",
-            "label": "后缀 / 替换为",
-            "default": ""
+            "label": "后缀",
+            "default": "",
+            "visibleWhen": { "mode": "affix" }
+          },
+          {
+            "id": "findText",
+            "type": "textfield",
+            "label": "查找",
+            "default": "",
+            "visibleWhen": { "mode": "replace" }
+          },
+          {
+            "id": "replaceText",
+            "type": "textfield",
+            "label": "替换为",
+            "default": "",
+            "visibleWhen": { "mode": "replace" }
+          },
+          {
+            "id": "useRegex",
+            "type": "checkbox",
+            "label": "正则表达式",
+            "default": false,
+            "visibleWhen": { "mode": "replace" }
+          },
+          {
+            "id": "caseSensitive",
+            "type": "checkbox",
+            "label": "区分大小写",
+            "default": true,
+            "visibleWhen": { "mode": "replace" }
+          },
+          {
+            "id": "numberPrefix",
+            "type": "textfield",
+            "label": "编号前文字",
+            "default": "",
+            "visibleWhen": { "mode": "number" }
+          },
+          {
+            "id": "numberSuffix",
+            "type": "textfield",
+            "label": "编号后文字",
+            "default": "",
+            "visibleWhen": { "mode": "number" }
+          },
+          {
+            "id": "startNumber",
+            "type": "number",
+            "label": "起始编号",
+            "default": 1,
+            "min": 0,
+            "step": 1,
+            "visibleWhen": { "mode": "number" }
           }
         ]
       },

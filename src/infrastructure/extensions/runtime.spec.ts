@@ -526,4 +526,76 @@ describe("hjps extension runtime (isolated host bridge)", () => {
     );
     expect(getEraseModels().map((m) => m.id)).not.toContain(eraseOld);
   });
+
+  it("propagates valid tool param visibleWhen from manifest and strips invalid rules without breaking the tool", async () => {
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-vw-1",
+            extensions: [
+              {
+                id: "henji.ps-layer-tools",
+                hasWebSession: false,
+                manifest: {
+                  schemaVersion: 1,
+                  id: "henji.ps-layer-tools",
+                  name: "图层工具",
+                  version: "2.1.0",
+                  permissions: { photoshop: ["read", "batchPlay"] },
+                  contributes: {
+                    tools: [
+                      {
+                        id: "batch-rename",
+                        name: "批量重命名",
+                        parameters: [
+                          { id: "mode", type: "select", default: "affix" },
+                          {
+                            id: "findText",
+                            type: "textfield",
+                            default: "",
+                            visibleWhen: { mode: "replace" },
+                          },
+                          {
+                            id: "sharedOpt",
+                            type: "textfield",
+                            default: "",
+                            visibleWhen: { mode: ["affix", "number"] },
+                          },
+                          {
+                            id: "badExpr",
+                            type: "textfield",
+                            default: "",
+                            visibleWhen: "mode === 'replace'" as unknown as Record<string, string>,
+                          },
+                          {
+                            id: "badRef",
+                            type: "textfield",
+                            default: "",
+                            visibleWhen: { missingId: "x" },
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              },
+            ],
+          } as never;
+        }
+        return null as never;
+      },
+    };
+
+    await hydrateExtensions(bridge);
+    const tool = ToolManager.getTool("ext:henji.ps-layer-tools:batch-rename");
+    expect(tool).toBeDefined();
+    const byId = new Map(tool!.parameters.map((p) => [p.id, p]));
+    expect(byId.get("findText")?.visibleWhen).toEqual({ mode: "replace" });
+    expect(byId.get("sharedOpt")?.visibleWhen).toEqual({
+      mode: ["affix", "number"],
+    });
+    expect(byId.get("badExpr")?.visibleWhen).toBeUndefined();
+    expect(byId.get("badRef")?.visibleWhen).toBeUndefined();
+  });
 });

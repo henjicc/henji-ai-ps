@@ -8,7 +8,11 @@ import {
 } from "react";
 import { create } from "zustand";
 import { Check, Save, Trash2 } from "lucide-react";
-import type { SaveTarget, ToolParamDef } from "../../core/types/tool";
+import {
+  isToolParamVisible,
+  type SaveTarget,
+  type ToolParamDef,
+} from "../../core/types/tool";
 import type { UpscaleDestination } from "../../photoshop/commands/upscale-result";
 import type {
   ArtboardContextResult,
@@ -1322,7 +1326,8 @@ export function ToolsView({
   };
 
   const renderParam = (def: ToolParamDef) => {
-    const value = paramValues[def.id];
+    const value =
+      paramValues[def.id] !== undefined ? paramValues[def.id] : def.default;
     if (def.type === "checkbox") {
       return (
         <PsCheckbox
@@ -1514,7 +1519,11 @@ export function ToolsView({
           />
         </div>
       )}
-      {tool && !tool.custom && tool.parameters.map(renderParam)}
+      {tool &&
+        !tool.custom &&
+        tool.parameters
+          .filter((def) => isToolParamVisible(def, tool.parameters, paramValues))
+          .map(renderParam)}
     </ToolPanelShell>
   );
 }

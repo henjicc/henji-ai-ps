@@ -134,6 +134,11 @@
   - 扩展导出 `runProviderAction(ctx, actionId)`，返回 `{ success: boolean, message?: string, authExpired?: boolean, details?: [{ label: string, value: string | number }] }`。
 - **`contributes.tools` / `commands`**：
   - 出现在 Photoshop「工具」页，参数 `type` 支持：`textfield`、`number`、`checkbox`、`slider`、`select`（`options` 支持字符串数组或 `{ value, label }` 数组）。
+  - 参数支持可选的纯声明式 `visibleWhen` 按条件显示：键为同一工具内其他参数的 `id`，值为期望的 `string` / `number` / `boolean` 或其数组；多个键为「且」、数组为「或」、按类型与值严格比较（未填时取目标参数的 `default`）；缺省、格式非法或引用不存在的参数时默认显示，不支持表达式或代码。**不同方式用到不同选项时，用 `visibleWhen`，不要让一个输入框兼两种含义**，例如：
+    ```json
+    { "id": "findText", "type": "textfield", "label": "查找", "default": "", "visibleWhen": { "mode": "replace" } },
+    { "id": "prefix", "type": "textfield", "label": "前缀", "default": "", "visibleWhen": { "mode": ["affix", "number"] } }
+    ```
   - `tools` 对应 `runTool(ctx, toolId, params)`，`commands` 对应 `runCommand(ctx, commandId, params)`（也可共用同一入口，未导出一方时宿主会回退调用另一方）。
 
 ---

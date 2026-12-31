@@ -210,19 +210,82 @@ async function detectRenameLockedIds(ps, targets, byId) {
   return lockedIds;
 }
 
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function parseStartNumber(raw) {
+  if (raw === undefined || raw === null) {
+    return { ok: true, value: 1 };
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") {
+      return { ok: true, value: 1 };
+    }
+    const num = Number(trimmed);
+    if (!Number.isSafeInteger(num) || num < 0) {
+      return { ok: false, message: "起始编号必须是非负整数" };
+    }
+    return { ok: true, value: num };
+  }
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw) || raw < 0) {
+      return { ok: false, message: "起始编号必须是非负整数" };
+    }
+    return { ok: true, value: raw };
+  }
+  return { ok: false, message: "起始编号必须是非负整数" };
+}
+
 async function runBatchRename(ctx, doc, params) {
   const mode = String(params.mode || "affix");
-  const firstText = params.firstText == null ? "" : String(params.firstText);
-  const secondText = params.secondText == null ? "" : String(params.secondText);
-
   if (!RENAME_MODES.has(mode)) {
     return { success: false, message: `不支持的重命名方式：${mode}` };
   }
-  if (mode === "affix" && !firstText && !secondText) {
+
+  const prefix = params.prefix == null ? "" : String(params.prefix);
+  const suffix = params.suffix == null ? "" : String(params.suffix);
+  const findText = params.findText == null ? "" : String(params.findText);
+  const replaceText = params.replaceText == null ? "" : String(params.replaceText);
+  const useRegex = params.useRegex === true;
+  const caseSensitive = params.caseSensitive !== false;
+  const numberPrefix = params.numberPrefix == null ? "" : String(params.numberPrefix);
+  const numberSuffix = params.numberSuffix == null ? "" : String(params.numberSuffix);
+
+  let startNumber = 1;
+  let replaceRegex = null;
+
+  if (mode === "affix" && !prefix && !suffix) {
     return { success: false, message: "请输入前缀或后缀" };
   }
-  if (mode === "replace" && !firstText) {
-    return { success: false, message: "请输入要查找的内容" };
+  if (mode === "replace") {
+    if (!findText) {
+      return { success: false, message: "请输入要查找的内容" };
+    }
+    if (useRegex) {
+      const flags = caseSensitive ? "g" : "gi";
+      try {
+        replaceRegex = new RegExp(findText, flags);
+      } catch (err) {
+        const reason = err && err.message ? err.message : "";
+        return {
+          success: false,
+          message: reason
+            ? `正则表达式格式错误：${reason}`
+            : "正则表达式格式错误，请检查查找内容",
+        };
+      }
+    } else if (!caseSensitive) {
+      replaceRegex = new RegExp(escapeRegExp(findText), "gi");
+    }
+  }
+  if (mode === "number") {
+    const parsedStart = parseStartNumber(params.startNumber);
+    if (!parsedStart.ok) {
+      return { success: false, message: parsedStart.message };
+    }
+    startNumber = parsedStart.value;
   }
 
   const rawLayers = await ctx.ps.getLayers();
@@ -254,7 +317,8 @@ async function runBatchRename(ctx, doc, params) {
     }
   }
 
-  const padWidth = Math.max(2, String(eligible.length).length);
+  const maxSeq = eligible.length > 0 ? startNumber + eligible.length - 1 : startNumber;
+  const padWidth = Math.max(2, String(maxSeq).length);
   const changes = [];
   let skippedUnchanged = 0;
   let skippedEmpty = 0;
@@ -265,12 +329,21 @@ async function runBatchRename(ctx, doc, params) {
     let nextName = oldName;
 
     if (mode === "affix") {
-      nextName = `${firstText}${oldName}${secondText}`;
+      nextName = `${prefix}${oldName}${suffix}`;
     } else if (mode === "replace") {
-      nextName = oldName.split(firstText).join(secondText);
+      if (useRegex) {
+        replaceRegex.lastIndex = 0;
+        nextName = oldName.replace(replaceRegex, replaceText);
+      } else if (caseSensitive) {
+        nextName = oldName.split(findText).join(replaceText);
+      } else {
+        replaceRegex.lastIndex = 0;
+        // 回调函数返回值按字面插入，避免 $1 / $$ / $& 被当成特殊替换符。
+        nextName = oldName.replace(replaceRegex, () => replaceText);
+      }
     } else if (mode === "number") {
-      const seq = String(i + 1).padStart(padWidth, "0");
-      nextName = `${firstText}${seq}${secondText}`;
+      const seq = String(startNumber + i).padStart(padWidth, "0");
+      nextName = `${numberPrefix}${seq}${numberSuffix}`;
     } else if (mode === "strip-copy") {
       nextName = stripCopySuffix(oldName);
     }

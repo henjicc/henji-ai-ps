@@ -2593,17 +2593,22 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 				})
 			}
 
-			for _, def := range toolDef.Parameters {
-				d := def
+			renderGenericParam := func(d ToolParamDef) {
 				switch d.Type {
 				case "checkbox":
 					ui.Dynamic(func() {
 						val := tc.GenericParams.Get()[d.ID]
+						if val == nil {
+							val = d.Default
+						}
 						PsCheckbox(a, val == true, d.Label, false, func(v bool) { patchParam(d.ID, v) })
 					})
 				case "slider":
 					ui.Dynamic(func() {
 						val := tc.GenericParams.Get()[d.ID]
+						if val == nil {
+							val = d.Default
+						}
 						minV, maxV, stepV := 0.0, 100.0, 1.0
 						if d.Min != nil {
 							minV = *d.Min
@@ -2711,6 +2716,36 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 					})
 				}
 			}
+
+			ui.DynamicOn(func() string {
+				params := tc.GenericParams.Get()
+				var b strings.Builder
+				for _, def := range toolDef.Parameters {
+					if IsToolParamVisible(def, toolDef.Parameters, params) {
+						if b.Len() > 0 {
+							b.WriteByte('|')
+						}
+						b.WriteString(def.ID)
+					}
+				}
+				return b.String()
+			}, func(_ string) {
+				curParams := tc.GenericParams.Peek()
+				var visibleDefs []ToolParamDef
+				for _, def := range toolDef.Parameters {
+					if IsToolParamVisible(def, toolDef.Parameters, curParams) {
+						visibleDefs = append(visibleDefs, def)
+					}
+				}
+				if len(visibleDefs) == 0 {
+					return
+				}
+				ui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+					for _, def := range visibleDefs {
+						renderGenericParam(def)
+					}
+				})
+			})
 
 			renderResult()
 		}

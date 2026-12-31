@@ -1,6 +1,10 @@
 package nativeui
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+	"math"
+)
 
 // MainTab identifies the 3 primary views in the top tab bar.
 type MainTab string
@@ -236,6 +240,144 @@ type ToolParamDef struct {
 	Max         *float64          `json:"max,omitempty"`
 	Step        *float64          `json:"step,omitempty"`
 	Placeholder string            `json:"placeholder,omitempty"`
+	VisibleWhen json.RawMessage   `json:"visibleWhen,omitempty"`
+}
+
+func parseToolParamScalar(v any) (kind uint8, s string, n float64, b bool, ok bool) {
+	switch x := v.(type) {
+	case string:
+		return 1, x, 0, false, true
+	case bool:
+		return 2, "", 0, x, true
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return 0, "", 0, false, false
+		}
+		return 3, "", x, false, true
+	case float32:
+		f := float64(x)
+		if math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, "", 0, false, false
+		}
+		return 3, "", f, false, true
+	case int:
+		return 3, "", float64(x), false, true
+	case int8:
+		return 3, "", float64(x), false, true
+	case int16:
+		return 3, "", float64(x), false, true
+	case int32:
+		return 3, "", float64(x), false, true
+	case int64:
+		return 3, "", float64(x), false, true
+	case uint:
+		return 3, "", float64(x), false, true
+	case uint8:
+		return 3, "", float64(x), false, true
+	case uint16:
+		return 3, "", float64(x), false, true
+	case uint32:
+		return 3, "", float64(x), false, true
+	case uint64:
+		return 3, "", float64(x), false, true
+	case json.Number:
+		f, err := x.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+			return 0, "", 0, false, false
+		}
+		return 3, "", f, false, true
+	default:
+		return 0, "", 0, false, false
+	}
+}
+
+func toolParamScalarsEqual(a, b any) bool {
+	ka, sa, na, ba, oka := parseToolParamScalar(a)
+	kb, sb, nb, bb, okb := parseToolParamScalar(b)
+	if !oka || !okb || ka != kb {
+		return false
+	}
+	switch ka {
+	case 1:
+		return sa == sb
+	case 2:
+		return ba == bb
+	case 3:
+		return na == nb
+	default:
+		return false
+	}
+}
+
+// IsToolParamVisible is the single Go authority for declarative ToolParamDef.VisibleWhen.
+// Multiple keys are ANDed, array values are ORed, and values are compared strictly by
+// string/number/boolean type (falling back to the referenced param's Default).
+// Omitted, malformed, or unknown-id rules always return true.
+func IsToolParamVisible(def ToolParamDef, allParams []ToolParamDef, values map[string]any) bool {
+	raw := bytes.TrimSpace(def.VisibleWhen)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return true
+	}
+	var rule map[string]any
+	if err := json.Unmarshal(raw, &rule); err != nil || len(rule) == 0 {
+		return true
+	}
+
+	byID := make(map[string]ToolParamDef, len(allParams))
+	for _, p := range allParams {
+		if p.ID != "" {
+			byID[p.ID] = p
+		}
+	}
+
+	type parsedCond struct {
+		refDef ToolParamDef
+		anyOf  []any
+	}
+	conds := make([]parsedCond, 0, len(rule))
+	for refID, expected := range rule {
+		refDef, exists := byID[refID]
+		if !exists {
+			return true
+		}
+		if _, _, _, _, ok := parseToolParamScalar(expected); ok {
+			conds = append(conds, parsedCond{refDef: refDef, anyOf: []any{expected}})
+			continue
+		}
+		arr, isArr := expected.([]any)
+		if !isArr || len(arr) == 0 {
+			return true
+		}
+		for _, item := range arr {
+			if _, _, _, _, ok := parseToolParamScalar(item); !ok {
+				return true
+			}
+		}
+		conds = append(conds, parsedCond{refDef: refDef, anyOf: arr})
+	}
+
+	for _, cond := range conds {
+		var actual any
+		if values != nil {
+			if v, ok := values[cond.refDef.ID]; ok && v != nil {
+				actual = v
+			}
+		}
+		if actual == nil {
+			actual = cond.refDef.Default
+		}
+		matched := false
+		for _, candidate := range cond.anyOf {
+			if toolParamScalarsEqual(actual, candidate) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	return true
 }
 
 // ParseOptions normalizes ToolParamDef.Options (string or {value,label}).

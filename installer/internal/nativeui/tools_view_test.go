@@ -783,3 +783,178 @@ func cloneToolParamsRaw(src map[string]any) map[string]any {
 	}
 	return cp
 }
+
+func TestIsToolParamVisible(t *testing.T) {
+	all := []ToolParamDef{
+		{ID: "mode", Type: "select", Default: "affix"},
+		{ID: "useRegex", Type: "checkbox", Default: false},
+		{ID: "caseSensitive", Type: "checkbox", Default: true},
+		{ID: "startNumber", Type: "number", Default: 1},
+	}
+
+	cases := []struct {
+		name        string
+		visibleWhen string
+		values      map[string]any
+		want        bool
+	}{
+		{"omitted", "", map[string]any{"mode": "strip-copy"}, true},
+		{"null", "null", map[string]any{"mode": "strip-copy"}, true},
+		{"single_match_default", `{"mode":"affix"}`, nil, true},
+		{"single_mismatch_default", `{"mode":"replace"}`, nil, false},
+		{"single_match_current", `{"mode":"replace"}`, map[string]any{"mode": "replace"}, true},
+		{"array_or_hit", `{"mode":["affix","number"]}`, map[string]any{"mode": "number"}, true},
+		{"array_or_miss", `{"mode":["affix","number"]}`, map[string]any{"mode": "replace"}, false},
+		{"multi_key_and_hit", `{"mode":"replace","useRegex":true,"startNumber":2}`, map[string]any{"mode": "replace", "useRegex": true, "startNumber": float64(2)}, true},
+		{"multi_key_and_miss", `{"mode":"replace","useRegex":true}`, map[string]any{"mode": "replace", "useRegex": false}, false},
+		{"strict_no_num_to_str", `{"startNumber":"1"}`, map[string]any{"startNumber": 1}, false},
+		{"strict_no_bool_to_num", `{"useRegex":1}`, map[string]any{"useRegex": true}, false},
+		{"false_overrides_true_default", `{"caseSensitive":true}`, map[string]any{"caseSensitive": false}, false},
+		{"zero_overrides_num_default", `{"startNumber":0}`, map[string]any{"startNumber": 0}, true},
+		{"malformed_json", `{bad`, map[string]any{"mode": "strip-copy"}, true},
+		{"malformed_string", `"mode=='replace'"`, map[string]any{"mode": "strip-copy"}, true},
+		{"malformed_array_root", `["affix"]`, map[string]any{"mode": "strip-copy"}, true},
+		{"empty_object", `{}`, map[string]any{"mode": "strip-copy"}, true},
+		{"empty_array_value", `{"mode":[]}`, map[string]any{"mode": "strip-copy"}, true},
+		{"null_array_elem", `{"mode":["affix",null]}`, map[string]any{"mode": "strip-copy"}, true},
+		{"nested_object_value", `{"mode":{"eq":"affix"}}`, map[string]any{"mode": "strip-copy"}, true},
+		{"unknown_param_id", `{"missing":"affix"}`, map[string]any{"mode": "strip-copy"}, true},
+		{"mixed_with_unknown_id", `{"mode":"replace","missing":"x"}`, map[string]any{"mode": "strip-copy"}, true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			def := ToolParamDef{ID: "target", Type: "textfield", VisibleWhen: json.RawMessage(tc.visibleWhen)}
+			if got := IsToolParamVisible(def, all, tc.values); got != tc.want {
+				t.Fatalf("IsToolParamVisible(%s, %v) = %v, want %v", tc.visibleWhen, tc.values, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGenericToolVisibleWhenSwitchAndPreserveValues(t *testing.T) {
+	// Deserialize from wire JSON (mirroring manifest -> HostSnapshot -> nativeui) to verify round-trip.
+	const rawToolJSON = `{
+		"id": "ext:henji.ps-layer-tools:batch-rename",
+		"name": "批量重命名",
+		"parameters": [
+			{
+				"id": "mode",
+				"type": "select",
+				"label": "方式",
+				"default": "affix",
+				"options": [
+					{"value": "affix", "label": "加前后缀"},
+					{"value": "replace", "label": "查找替换"},
+					{"value": "number", "label": "重新编号"},
+					{"value": "strip-copy", "label": "去掉“拷贝”后缀"}
+				]
+			},
+			{"id": "prefix", "type": "textfield", "label": "前缀", "default": "", "visibleWhen": {"mode": "affix"}},
+			{"id": "findText", "type": "textfield", "label": "查找", "default": "", "visibleWhen": {"mode": "replace"}},
+			{"id": "useRegex", "type": "checkbox", "label": "正则表达式", "default": false, "visibleWhen": {"mode": "replace"}},
+			{"id": "caseSensitive", "type": "checkbox", "label": "区分大小写", "default": true, "visibleWhen": {"mode": "replace"}},
+			{"id": "startNumber", "type": "number", "label": "起始编号", "default": 1, "visibleWhen": {"mode": "number"}}
+		]
+	}`
+	var tool SerializedToolDef
+	if err := json.Unmarshal([]byte(rawToolJSON), &tool); err != nil {
+		t.Fatalf("unmarshal SerializedToolDef: %v", err)
+	}
+
+	a := NewAppState(nil, nil, nil)
+	a.rpcOverride = func(method string, _ any, out any) error {
+		if method == "tools.getParams" {
+			if dst, ok := out.(*map[string]any); ok {
+				*dst = map[string]any{
+					"mode":          "affix",
+					"prefix":        "PRE_",
+					"caseSensitive": true,
+					"startNumber":   1.0,
+				}
+			}
+		}
+		return nil
+	}
+	a.Snapshot.Set(&HostSnapshot{
+		Tools:    []SerializedToolDef{tool},
+		Settings: HostSettingsSnapshot{Language: "zh"},
+	})
+	tc := NewToolsController()
+	tc.SelectedToolID.Set(tool.ID)
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.Frame()
+	tt.Frame()
+
+	// Default mode "affix": shows 前缀, hides 查找 / 正则表达式 / 起始编号.
+	if !tt.HasText("前缀") {
+		t.Fatalf("expected 前缀 visible in affix mode; texts=%v", tt.Texts())
+	}
+	if tt.HasText("查找") {
+		t.Fatalf("expected 查找 hidden in affix mode; texts=%v", tt.Texts())
+	}
+	if tt.HasText("起始编号") {
+		t.Fatalf("expected 起始编号 hidden in affix mode; texts=%v", tt.Texts())
+	}
+	if got := tc.genericTextDraft("prefix", "").Peek(); got != "PRE_" {
+		t.Fatalf("expected prefix draft PRE_, got %q", got)
+	}
+
+	// Switch to "replace" via dropdown -> immediately reveals 查找 / 正则表达式 / 区分大小写 and hides 前缀.
+	if err := tt.Click("加前后缀"); err != nil {
+		t.Fatalf("open mode dropdown: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("查找替换"); err != nil {
+		t.Fatalf("select 查找替换: %v", err)
+	}
+	tt.Frame()
+
+	if tt.HasText("前缀") {
+		t.Fatalf("expected 前缀 hidden after switching to replace mode; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("查找") {
+		t.Fatalf("expected 查找 visible in replace mode; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("正则表达式") {
+		t.Fatalf("expected 正则表达式 visible in replace mode; texts=%v", tt.Texts())
+	}
+	if !tt.HasText("区分大小写") {
+		t.Fatalf("expected 区分大小写 visible in replace mode; texts=%v", tt.Texts())
+	}
+
+	// Switch to "strip-copy" -> no extra options shown.
+	if err := tt.Click("查找替换"); err != nil {
+		t.Fatalf("open mode dropdown for strip-copy: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("去掉“拷贝”后缀"); err != nil {
+		t.Fatalf("select strip-copy: %v", err)
+	}
+	tt.Frame()
+	if tt.HasText("查找") {
+		t.Fatalf("expected 查找 hidden in strip-copy mode; texts=%v", tt.Texts())
+	}
+
+	// Switch back to "affix" -> preserved prefix value is still intact.
+	if err := tt.Click("去掉“拷贝”后缀"); err != nil {
+		t.Fatalf("open mode dropdown for affix: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("加前后缀"); err != nil {
+		t.Fatalf("select affix: %v", err)
+	}
+	tt.Frame()
+	if !tt.HasText("前缀") {
+		t.Fatalf("expected 前缀 visible again after switching back to affix; texts=%v", tt.Texts())
+	}
+	if got := tc.GenericParams.Peek()["prefix"]; got != "PRE_" {
+		t.Fatalf("hidden param prefix lost in GenericParams: got %v, want PRE_", got)
+	}
+	if got := tc.genericTextDraft("prefix", "").Peek(); got != "PRE_" {
+		t.Fatalf("hidden param prefix lost in draft signal: got %q, want PRE_", got)
+	}
+}
