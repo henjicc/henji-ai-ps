@@ -4,42 +4,6 @@ package jsruntime
 
 import "errors"
 
-const (
-	opLog             = 1
-	opNowMs           = 2
-	opSetTimer        = 3
-	opClearTimer      = 4
-	opRandomB64       = 5
-	opDesktopCall     = 6
-	opPostToUI        = 7
-	opFetchStart      = 8
-	opFetchAbort      = 9
-	opWsConnect       = 10
-	opWsSend          = 11
-	opWsClose         = 12
-	opDecodeImage     = 13
-	opNotifyBoot      = 14
-	opNotifyFlushDone  = 15
-	opEncodePng          = 16
-	opInspectImage       = 17
-	opPrePlacePipeline   = 18
-	opEncodeJpeg         = 19
-	opDecodePng          = 20
-	opBoxDownscale       = 21
-	opConvertSrgbPng     = 22
-	opSha256Hex          = 23
-	opOutpaintMirrorBlur = 24
-	opUpscaleMask        = 25
-	opFsReadBinary       = 26
-	opFsWriteBinary      = 27
-	opPsCapturePixels    = 28
-	opRestoreCanvas      = 29
-	opPsPlaceCompound    = 30
-	opPsPutMask          = 31
-)
-
-type hostCallbackFunc func(op, a1, a2 int32, s1, s2 string) (out []byte)
-
 type dllLib struct {
 	sha256Hex string
 }
