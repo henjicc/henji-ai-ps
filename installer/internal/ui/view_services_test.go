@@ -17,6 +17,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
 	"github.com/henjicc/henji-ai-ps/installer/internal/exthost"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
 type testMemSecrets struct {
@@ -224,6 +225,130 @@ func TestWhatsNewDialogRendersQQGroupAndDismissesCleanly(t *testing.T) {
 		t.Fatalf("expected direct-jump to close modal and open services, open=%v tab=%q", app.WhatsNewOpen.Peek(), app.ActiveTab.Peek())
 	}
 	assertNoUntracked(t, tester)
+}
+
+func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("APPDATA", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+
+	// NoPrefs / test mode must never auto-pop on startup.
+	noPrefsApp := newTestApp()
+	noPrefsApp.ActiveTab.Set("home")
+	if noPrefsApp.ShouldShowWhatsNewOnStartup() {
+		t.Fatal("expected ShouldShowWhatsNewOnStartup false in NoPrefs/test mode")
+	}
+
+	// 1. First install (on home onboarding tab, no installed PS, no prior seen version):
+	// auto-pops once with welcome title, hides per-slide jump buttons, records seen on open,
+	// and stays on home after closing.
+	firstApp := newTestApp()
+	defer firstApp.Close()
+	firstApp.skipAutoScan = false
+	firstApp.NoPrefs = false
+	firstApp.Prefs = userprefs.Load()
+	firstApp.ActiveTab.Set("home")
+
+	if !firstApp.ShouldShowWhatsNewOnStartup() {
+		t.Fatal("expected first install on home tab to show WhatsNew on startup")
+	}
+	// Open before window/View mounts so phase loop runs with nil UI context without error.
+	firstApp.OpenWhatsNew()
+	if got := userprefs.Load().LastSeenWhatsNewVersion; got != AppVersion {
+		t.Fatalf("expected LastSeenWhatsNewVersion saved on open, got %q want %q", got, AppVersion)
+	}
+
+	tester := mui.NewTester(firstApp.View, 960, 640)
+	defer tester.Close()
+	tester.Advance(200 * time.Millisecond)
+
+	if !firstApp.WhatsNewOpen.Peek() {
+		t.Fatal("expected WhatsNew dialog open on first install")
+	}
+	if !tester.HasText("欢迎使用 "+AppTitle) || tester.HasText("已升级至 "+AppTitle) {
+		t.Fatal("expected welcome title on first install")
+	}
+	for i, slide := range whatsNewSlides {
+		if slide.JumpLabel != "" && tester.HasText(slide.JumpLabel) {
+			t.Fatalf("expected jump button %q hidden on first install slide %d", slide.JumpLabel, i)
+		}
+		if i < len(whatsNewSlides)-1 {
+			mustClick(t, tester, "下一页")
+			tester.Advance(200 * time.Millisecond)
+		}
+	}
+
+	// Simulate closing via Esc / backdrop (signal set false without DismissWhatsNew).
+	firstApp.WhatsNewOpen.Set(false)
+	tester.Advance(200 * time.Millisecond)
+	if firstApp.ActiveTab.Peek() != "home" {
+		t.Fatalf("expected closing first-install dialog to remain on home tab, got %q", firstApp.ActiveTab.Peek())
+	}
+
+	// Manual open from About dialog still works.
+	firstApp.UpdateDialogOpen.Set(true)
+	tester.Advance(200 * time.Millisecond)
+	mustClick(t, tester, "更新说明")
+	tester.Advance(200 * time.Millisecond)
+	if !firstApp.WhatsNewOpen.Peek() {
+		t.Fatal("expected manual open from About dialog to open WhatsNew")
+	}
+	firstApp.DismissWhatsNew()
+	tester.Advance(200 * time.Millisecond)
+	assertNoUntracked(t, tester)
+
+	// 2. Second launch of the same version must not auto-pop.
+	secondApp := newTestApp()
+	defer secondApp.Close()
+	secondApp.skipAutoScan = false
+	secondApp.NoPrefs = false
+	secondApp.Prefs = userprefs.Load()
+	secondApp.ActiveTab.Set("home")
+	if secondApp.ShouldShowWhatsNewOnStartup() {
+		t.Fatal("expected second launch of same version not to show WhatsNew")
+	}
+
+	// 3. Update launch (NewApp startup check + SetPostUpdateState + View render):
+	// shows once with upgrade title and jump button, and stays closed once dismissed.
+	oldPrefs := userprefs.Load()
+	oldPrefs.LastSeenWhatsNewVersion = "0.3.1"
+	if err := userprefs.Save(oldPrefs); err != nil {
+		t.Fatalf("save old prefs: %v", err)
+	}
+	updateApp := newTestApp()
+	defer updateApp.Close()
+	updateApp.skipAutoScan = false
+	updateApp.NoPrefs = false
+	updateApp.Prefs = userprefs.Load()
+	updateApp.ActiveTab.Set("ps")
+	if updateApp.ShouldShowWhatsNewOnStartup() {
+		updateApp.OpenWhatsNew()
+	}
+	updateApp.SetPostUpdateState("0.3.1")
+
+	updateTester := mui.NewTester(updateApp.View, 960, 640)
+	defer updateTester.Close()
+	updateTester.Advance(200 * time.Millisecond)
+
+	if !updateApp.WhatsNewOpen.Peek() {
+		t.Fatal("expected WhatsNew dialog open after update")
+	}
+	if !updateTester.HasText("已升级至 "+AppTitle) || !updateTester.HasText("v0.3.1 → v"+AppVersion) {
+		t.Fatal("expected upgrade title and version transition after update")
+	}
+	if !updateTester.HasText("去看看扩展") {
+		t.Fatal("expected jump button visible after update")
+	}
+	mustClick(t, updateTester, "关闭")
+	updateTester.Advance(200 * time.Millisecond)
+	if updateApp.WhatsNewOpen.Peek() {
+		t.Fatal("expected WhatsNew dialog to stay closed after dismissal")
+	}
+	if got := userprefs.Load().LastSeenWhatsNewVersion; got != AppVersion {
+		t.Fatalf("expected LastSeenWhatsNewVersion updated to %q, got %q", AppVersion, got)
+	}
+	assertNoUntracked(t, updateTester)
 }
 
 func TestTopNoticeOverlayPersistentManualCloseAndAutoDismiss(t *testing.T) {

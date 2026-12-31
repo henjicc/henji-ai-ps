@@ -89,6 +89,7 @@ func (a *App) InitExtHost(dllPath string, dllGzip []byte) {
 // Close flushes pending extension settings and releases background extension runtime resources
 // when the manager exits.
 func (a *App) Close() {
+	a.stopWhatsNewPhaseLoop()
 	a.FlushAllExtensionSettings()
 	a.cancelExtensionLogin(nil)
 

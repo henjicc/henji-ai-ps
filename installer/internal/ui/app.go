@@ -141,10 +141,10 @@ type App struct {
 	homePendingWf  string // 下载完成后自动同步到 PS 的工作流
 
 	// Module A: Photoshop Plugin
-	PsInstances     *mui.Signal[[]psdetect.PSInstance]
-	PsUnsupported   *mui.Signal[[]psdetect.PSInstance]
-	PsPreflight     *mui.Signal[psdetect.PreflightEnv]
-	CleanCcx        *mui.Signal[bool]
+	PsInstances      *mui.Signal[[]psdetect.PSInstance]
+	PsUnsupported    *mui.Signal[[]psdetect.PSInstance]
+	PsPreflight      *mui.Signal[psdetect.PreflightEnv]
+	CleanCcx         *mui.Signal[bool]
 	PsBusy           *mui.Signal[bool]
 	PsStatusMessage  *mui.Signal[string]
 	PsInstallDone    *mui.Signal[bool]
@@ -190,23 +190,26 @@ type App struct {
 	OfflineOpenMatches    *mui.Signal[[]matcher.SlotMatchResult]
 
 	// Updater state (signed manifest via domestic domain + mirror fallback)
-	AfterUpdate        bool
-	UpdatedFrom        string
-	PluginUpdate       *mui.Signal[*updater.CheckResult]
-	NodeUpdate         *mui.Signal[*updater.CheckResult]
-	UpdateDialogOpen   *mui.Signal[bool]
-	WhatsNewOpen       *mui.Signal[bool]
-	WhatsNewSlide      *mui.Signal[int]
-	WhatsNewPhase      *mui.Signal[int]
-	whatsNewAnimStop   func()
-	UpdateToastOpen    *mui.Signal[bool]
-	DismissedPluginVer string
-	DismissedNodeVer   string
-	UpdateChecking     *mui.Signal[bool]
-	UpdateDownloading  *mui.Signal[bool]
-	UpdateProgressPct  *mui.Signal[int]
-	UpdateStatusText   *mui.Signal[string]
-	UpdateError        *mui.Signal[string]
+	AfterUpdate              bool
+	UpdatedFrom              string
+	PluginUpdate             *mui.Signal[*updater.CheckResult]
+	NodeUpdate               *mui.Signal[*updater.CheckResult]
+	UpdateDialogOpen         *mui.Signal[bool]
+	WhatsNewOpen             *mui.Signal[bool]
+	WhatsNewSlide            *mui.Signal[int]
+	WhatsNewPhase            *mui.Signal[int]
+	whatsNewAnimStop         func()
+	whatsNewAnimToken        uint64
+	whatsNewSeenCaptured     bool
+	whatsNewPriorSeenVersion string
+	UpdateToastOpen          *mui.Signal[bool]
+	DismissedPluginVer       string
+	DismissedNodeVer         string
+	UpdateChecking           *mui.Signal[bool]
+	UpdateDownloading        *mui.Signal[bool]
+	UpdateProgressPct        *mui.Signal[int]
+	UpdateStatusText         *mui.Signal[string]
+	UpdateError              *mui.Signal[string]
 
 	// Data reset modal state
 	ResetDialogOpen        *mui.Signal[bool]
@@ -216,10 +219,10 @@ type App struct {
 	ResetBusy              *mui.Signal[bool]
 	ResetError             *mui.Signal[string]
 
-	customPSDirs      []string
-	discoverPS        func() []psdetect.PSInstance
-	inspectPreflight  func() psdetect.PreflightEnv
-	executePSPlan     func(plan psdeploy.OpPlan, payload psdeploy.PayloadSource, requireAdmin bool) ([]psdeploy.OpResult, error)
+	customPSDirs              []string
+	discoverPS                func() []psdetect.PSInstance
+	inspectPreflight          func() psdetect.PreflightEnv
+	executePSPlan             func(plan psdeploy.OpPlan, payload psdeploy.PayloadSource, requireAdmin bool) ([]psdeploy.OpResult, error)
 	deployCompanion           func(payload psdeploy.PayloadSource) (string, error)
 	removeCompanion           func() error
 	installedCompanionVersion func() string
@@ -227,21 +230,20 @@ type App struct {
 	requestQuitPS             func(inst psdetect.PSInstance) error
 	launchPSInstance          func(inst psdetect.PSInstance) error
 	openFolder                func(dir string) error
-	openURL           func(url string)
-	discoverComfy     func(string) []comfydetect.ComfyInstance
-	probeComfy        func(ctx context.Context, inputPath string) comfydetect.ProbeResult
-	inspectComfy      func(rootDir, explicitEndpoint, preferredLauncher string) comfydetect.ComfyInstance
-	launchComfyFn     func(comfydetect.LauncherCandidate) error
-	downloadModel     func(ctx context.Context, req downloader.Request) error
-	checkPluginUpdate     func(ctx context.Context, currentVersion string) (*updater.CheckResult, error)
-	checkNodeUpdate       func(ctx context.Context, installedVersion string) (*updater.CheckResult, error)
-	executeReset          func(opts datareset.Options) (datareset.Result, error)
-	materializeComfySkill func() (string, error)
-	writeClipboard        func(c *mui.Context, text string, done func(error))
+	openURL                   func(url string)
+	discoverComfy             func(string) []comfydetect.ComfyInstance
+	probeComfy                func(ctx context.Context, inputPath string) comfydetect.ProbeResult
+	inspectComfy              func(rootDir, explicitEndpoint, preferredLauncher string) comfydetect.ComfyInstance
+	launchComfyFn             func(comfydetect.LauncherCandidate) error
+	downloadModel             func(ctx context.Context, req downloader.Request) error
+	checkPluginUpdate         func(ctx context.Context, currentVersion string) (*updater.CheckResult, error)
+	checkNodeUpdate           func(ctx context.Context, installedVersion string) (*updater.CheckResult, error)
+	executeReset              func(opts datareset.Options) (datareset.Result, error)
+	materializeComfySkill     func() (string, error)
+	writeClipboard            func(c *mui.Context, text string, done func(error))
 
 	skipAutoScan        bool
 	silentUpdateOnce    sync.Once
-	postUpdateToastOnce sync.Once
 	dlMgr               *downloader.Manager
 	dlUI                *mui.Context
 	dlSyncPending       atomic.Bool
@@ -1161,14 +1163,6 @@ func (a *App) View() {
 	a.renderExtSkillDialog(c)
 	a.renderUpdateFloatingCard(c)
 	renderToastViewport()
-
-	if a.AfterUpdate {
-		a.postUpdateToastOnce.Do(func() {
-			c.Post(func() {
-				a.OpenWhatsNew()
-			})
-		})
-	}
 
 	a.pendingExtOnce.Do(func() {
 		a.pendingExtMu.Lock()

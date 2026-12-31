@@ -85,6 +85,8 @@ func (a *App) resetManagerMemoryState() {
 		ComfyLaunchers:  map[string]string{},
 		ConfirmedModels: map[string]map[string]string{},
 	}
+	a.whatsNewSeenCaptured = false
+	a.whatsNewPriorSeenVersion = ""
 	a.customPSDirs = nil
 	// Clear previous instances before RefreshPS so manually added custom directories
 	// are not resurrected via collectCustomPSDirs(prevList).

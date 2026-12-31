@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -66,34 +67,55 @@ var whatsNewSlides = []whatsNewSlide{
 
 // ShouldShowWhatsNewOnStartup reports whether the release highlights dialog should appear once on launch.
 func (a *App) ShouldShowWhatsNewOnStartup() bool {
-	if a.AfterUpdate {
-		return true
-	}
 	if a.skipAutoScan || a.NoPrefs {
 		return false
 	}
-	if a.ActiveTab.Peek() == "home" {
-		return false
+	if a.AfterUpdate {
+		return true
 	}
 	return strings.TrimSpace(a.Prefs.LastSeenWhatsNewVersion) != strings.TrimSpace(AppVersion)
 }
 
-// OpenWhatsNew opens the release highlights dialog and starts the lightweight scene phase driver.
+func (a *App) markWhatsNewSeen() {
+	if !a.whatsNewSeenCaptured {
+		a.whatsNewPriorSeenVersion = strings.TrimSpace(a.Prefs.LastSeenWhatsNewVersion)
+		a.whatsNewSeenCaptured = true
+	}
+	cur := strings.TrimSpace(AppVersion)
+	if !a.NoPrefs && strings.TrimSpace(a.Prefs.LastSeenWhatsNewVersion) != cur {
+		a.Prefs.LastSeenWhatsNewVersion = cur
+		_ = userprefs.Save(a.Prefs)
+	}
+}
+
+func (a *App) isWhatsNewFirstInstall() bool {
+	if a.AfterUpdate || strings.TrimSpace(a.UpdatedFrom) != "" {
+		return false
+	}
+	priorSeen := strings.TrimSpace(a.Prefs.LastSeenWhatsNewVersion)
+	if a.whatsNewSeenCaptured {
+		priorSeen = a.whatsNewPriorSeenVersion
+	}
+	if priorSeen != "" {
+		return false
+	}
+	return !a.hasAnyInstalledPS()
+}
+
+// OpenWhatsNew opens the release highlights dialog, records current version seen, and starts the scene phase driver.
 func (a *App) OpenWhatsNew() {
+	a.markWhatsNewSeen()
 	a.WhatsNewSlide.Set(0)
 	a.WhatsNewPhase.Set(0)
 	a.WhatsNewOpen.Set(true)
 	a.startWhatsNewPhaseLoop()
 }
 
-// DismissWhatsNew closes the release highlights dialog, stops the phase driver, and marks current version seen.
+// DismissWhatsNew closes the release highlights dialog and stops the phase driver.
 func (a *App) DismissWhatsNew() {
 	a.stopWhatsNewPhaseLoop()
 	a.WhatsNewOpen.Set(false)
-	if !a.NoPrefs && strings.TrimSpace(a.Prefs.LastSeenWhatsNewVersion) != strings.TrimSpace(AppVersion) {
-		a.Prefs.LastSeenWhatsNewVersion = strings.TrimSpace(AppVersion)
-		_ = userprefs.Save(a.Prefs)
-	}
+	a.markWhatsNewSeen()
 }
 
 func (a *App) setWhatsNewSlide(idx int) {
@@ -117,12 +139,22 @@ func (a *App) startWhatsNewPhaseLoop() {
 		return
 	}
 	stopCh := make(chan struct{})
-	a.whatsNewAnimStop = func() { close(stopCh) }
+	var stopOnce sync.Once
+	a.whatsNewAnimToken++
+	token := a.whatsNewAnimToken
+	a.whatsNewAnimStop = func() { stopOnce.Do(func() { close(stopCh) }) }
 	a.mu.Unlock()
 
 	go func() {
 		ticker := time.NewTicker(820 * time.Millisecond)
 		defer ticker.Stop()
+		defer func() {
+			a.mu.Lock()
+			if a.whatsNewAnimToken == token {
+				a.whatsNewAnimStop = nil
+			}
+			a.mu.Unlock()
+		}()
 		for {
 			select {
 			case <-stopCh:
@@ -172,6 +204,12 @@ func (a *App) jumpFromWhatsNew(tab string) {
 
 func (a *App) renderWhatsNewDialog(c *mui.Context) {
 	AnimatedDialog(a.WhatsNewOpen, func(panel mui.Element) {
+		firstInstall := a.isWhatsNewFirstInstall()
+		headerTitle := "已升级至 " + AppTitle
+		if firstInstall {
+			headerTitle = "欢迎使用 " + AppTitle
+		}
+
 		panel.Style(
 			s.Width(684),
 			s.Padding(20, 24, 18, 24),
@@ -182,13 +220,13 @@ func (a *App) renderWhatsNewDialog(c *mui.Context) {
 			s.BorderColor(s.RGBA(255, 255, 255, 0.09)),
 		)
 
-		// Header: Brand icon + Upgrade title + Version pill + Close icon
+		// Header: Brand icon + Upgrade/Welcome title + Version pill + Close icon
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 			mui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.Width(0)).Children(func() {
 				if svgBrandTile != nil {
 					mui.Image(svgBrandTile).Style(s.Width(24), s.Height(24), s.NoShrink(true))
 				}
-				mui.Text("已升级至 " + AppTitle).Style(
+				mui.Text(headerTitle).Style(
 					s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
 				)
 				verBadge := "v" + AppVersion
@@ -260,7 +298,7 @@ func (a *App) renderWhatsNewDialog(c *mui.Context) {
 				})
 
 				// Left bottom row: clickable pill dots + contextual quick-jump button
-				mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+				mui.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
 						for i := range whatsNewSlides {
 							pageIdx := i
@@ -288,39 +326,41 @@ func (a *App) renderWhatsNewDialog(c *mui.Context) {
 						}
 					})
 
-					mui.Dynamic(func() {
-						idx := a.WhatsNewSlide.Get()
-						if idx < 0 || idx >= len(whatsNewSlides) {
-							idx = 0
-						}
-						slide := whatsNewSlides[idx]
-						if slide.JumpLabel == "" {
-							return
-						}
-						mui.ButtonBase().Label(slide.JumpLabel).
-							Style(
-								s.Height(28),
-								s.Padding(0, 11),
-								s.Radius(7),
-								s.Align(s.Center),
-								s.Gap(5),
-								s.Background(s.RGBA(20, 115, 230, 0.16)),
-								s.TextColor(ColLink),
-								s.FontSize(12),
-								s.FontWeight(s.Medium),
-								s.Cursor(s.CursorPointer),
-								s.Hover(s.Background(s.RGBA(20, 115, 230, 0.26)), s.TextColor(s.Hex("#9CD0FF"))),
-								s.Pressed(s.Background(s.RGBA(20, 115, 230, 0.34))),
-								mui.Animate(trControl),
-							).
-							OnClick(func() { a.jumpFromWhatsNew(slide.JumpTab) }).
-							Children(func() {
-								mui.Text(slide.JumpLabel).Style(s.NoWrap(true))
-								if svgArrowRight != nil {
-									mui.Icon(svgArrowRight).Style(s.Width(12), s.Height(12))
-								}
-							})
-					})
+					if !firstInstall {
+						mui.Dynamic(func() {
+							idx := a.WhatsNewSlide.Get()
+							if idx < 0 || idx >= len(whatsNewSlides) {
+								idx = 0
+							}
+							slide := whatsNewSlides[idx]
+							if slide.JumpLabel == "" {
+								return
+							}
+							mui.ButtonBase().Label(slide.JumpLabel).
+								Style(
+									s.Height(28),
+									s.Padding(0, 11),
+									s.Radius(7),
+									s.Align(s.Center),
+									s.Gap(5),
+									s.Background(s.RGBA(20, 115, 230, 0.16)),
+									s.TextColor(ColLink),
+									s.FontSize(12),
+									s.FontWeight(s.Medium),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(s.RGBA(20, 115, 230, 0.26)), s.TextColor(s.Hex("#9CD0FF"))),
+									s.Pressed(s.Background(s.RGBA(20, 115, 230, 0.34))),
+									mui.Animate(trControl),
+								).
+								OnClick(func() { a.jumpFromWhatsNew(slide.JumpTab) }).
+								Children(func() {
+									mui.Text(slide.JumpLabel).Style(s.NoWrap(true))
+									if svgArrowRight != nil {
+										mui.Icon(svgArrowRight).Style(s.Width(12), s.Height(12))
+									}
+								})
+						})
+					}
 				})
 			})
 
