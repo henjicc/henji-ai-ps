@@ -69,6 +69,7 @@ type ExtFetchRequest struct {
 	BodyBase64        string            `json:"bodyBase64,omitempty"`
 	TimeoutMs         int               `json:"timeoutMs,omitempty"`
 	UseSessionCookies bool              `json:"useSessionCookies,omitempty"`
+	UseOAuthToken     bool              `json:"useOAuthToken,omitempty"`
 	ResponseType      string            `json:"responseType,omitempty"` // "text" | "base64" | "auto"
 }
 
@@ -330,6 +331,16 @@ func (s *HostService) ExtFetch(ctx context.Context, req ExtFetchRequest) (*ExtFe
 		}
 	}
 
+	if req.UseOAuthToken {
+		tok, tokErr := s.resolveExtOAuthAccessToken(reqCtx, extID)
+		if tokErr != nil {
+			return nil, tokErr
+		}
+		if tok != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
+
 	client := &http.Client{
 		Timeout: timeout,
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
@@ -442,7 +453,10 @@ func isHostAllowedByExtensionManifest(host string, patterns []string) bool {
 func (s *HostService) buildExtCookieHeader(extID, host string, isHTTPS bool) string {
 	raw, err := s.extGetSecretRaw(extID, "web_cookies")
 	if err != nil || strings.TrimSpace(raw) == "" {
-		return ""
+		raw, err = s.extGetSecretRaw(extID, "cookie")
+		if err != nil || strings.TrimSpace(raw) == "" {
+			return ""
+		}
 	}
 	trimmed := strings.TrimSpace(raw)
 	// Support either JSON array of captured cookies OR raw Cookie header string pasted by user.
@@ -470,4 +484,73 @@ func (s *HostService) buildExtCookieHeader(extID, host string, isHTTPS bool) str
 		}
 	}
 	return strings.Join(pairs, "; ")
+}
+
+func (s *HostService) resolveExtOAuthAccessToken(ctx context.Context, extID string) (string, error) {
+	raw, err := s.extGetSecretRaw(extID, "oauth_token")
+	if err != nil || strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("扩展「%s」尚未完成 OAuth 授权登录，请先在管理器「服务与扩展」中点击「授权登录」", extID)
+	}
+	var sess struct {
+		AccessToken   string `json:"accessToken"`
+		RefreshToken  string `json:"refreshToken"`
+		TokenType     string `json:"tokenType"`
+		ExpiresAt     int64  `json:"expiresAt"`
+		ClientID      string `json:"clientId"`
+		TokenEndpoint string `json:"tokenEndpoint"`
+		Scope         string `json:"scope"`
+	}
+	if err := json.Unmarshal([]byte(raw), &sess); err != nil {
+		// Also support raw bearer token string fallback.
+		return strings.TrimSpace(raw), nil
+	}
+	now := time.Now().Unix()
+	if sess.AccessToken != "" && (sess.ExpiresAt == 0 || sess.ExpiresAt-60 > now) {
+		return sess.AccessToken, nil
+	}
+	// Refresh expired token automatically if refresh_token + tokenEndpoint are present.
+	if sess.RefreshToken == "" || sess.TokenEndpoint == "" || sess.ClientID == "" {
+		if sess.AccessToken != "" {
+			return sess.AccessToken, nil
+		}
+		return "", fmt.Errorf("扩展「%s」授权已过期，请在管理器中重新点击「授权登录」", extID)
+	}
+	form := url.Values{}
+	form.Set("grant_type", "refresh_token")
+	form.Set("refresh_token", sess.RefreshToken)
+	form.Set("client_id", sess.ClientID)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, sess.TokenEndpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", err
+	}
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := &http.Client{Timeout: 20 * time.Second}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return "", fmt.Errorf("刷新 OAuth 授权失败：%w", err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("OAuth 授权已失效（HTTP %d），请在管理器中重新点击「授权登录」", resp.StatusCode)
+	}
+	var refreshed struct {
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+	}
+	if err := json.Unmarshal(body, &refreshed); err != nil || strings.TrimSpace(refreshed.AccessToken) == "" {
+		return "", errors.New("刷新 OAuth 授权未返回有效 token")
+	}
+	sess.AccessToken = strings.TrimSpace(refreshed.AccessToken)
+	if strings.TrimSpace(refreshed.RefreshToken) != "" {
+		sess.RefreshToken = strings.TrimSpace(refreshed.RefreshToken)
+	}
+	if refreshed.ExpiresIn > 0 {
+		sess.ExpiresAt = time.Now().Unix() + refreshed.ExpiresIn
+	}
+	if updated, mErr := json.Marshal(sess); mErr == nil {
+		_ = s.ExtSetSecret(extID, "oauth_token", string(updated))
+	}
+	return sess.AccessToken, nil
 }

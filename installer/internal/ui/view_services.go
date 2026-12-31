@@ -722,6 +722,11 @@ func (a *App) renderExtensionDetailBody(c *mui.Context, extID string) {
 		a.renderExtensionWebLoginRow(c, m)
 	}
 
+	// Standard MCP OAuth 2.1 + PKCE authorization row (e.g. TapNow MCP)
+	if strings.EqualFold(m.Auth.Type, "mcp-oauth") || (strings.EqualFold(m.Auth.Type, "oauth") && m.Permissions.MCP) {
+		a.renderExtensionMCPOAuthRow(c, m)
+	}
+
 	// Declarative Extension Settings (non-secret -> prefs.json, secret -> OS Credential Manager)
 	if len(m.Settings) > 0 {
 		a.renderExtensionSettingsForm(c, m)
@@ -959,6 +964,85 @@ func (a *App) renderExtensionWebLoginRow(c *mui.Context, m companionsync.Extensi
 								return
 							}
 							c.Toast(fmt.Sprintf("登录成功（已安全保存 %d 项会话凭据）", n))
+						})
+					}()
+				})
+			})
+		})
+	})
+}
+
+func (a *App) renderExtensionMCPOAuthRow(c *mui.Context, m companionsync.ExtensionManifest) {
+	mui.Row().Style(
+		s.Width(s.Fill), s.Padding(12, 16), s.Radius(11),
+		s.Background(ColGroup), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+	).Children(func() {
+		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			lbl := strings.TrimSpace(m.Auth.Label)
+			if lbl == "" {
+				lbl = "MCP 账号授权"
+			}
+			mui.Text(lbl).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
+			mui.Dynamic(func() {
+				_ = a.ExtWebLoginRev.Get()
+				authed := a.SyncStore != nil && a.SyncStore.HasExtensionOAuthSession(m.ID)
+				if authed {
+					renderStatusInline(ColSuccess, "已授权")
+				} else {
+					renderStatusInline(ColTextSubtle, "未授权")
+				}
+			})
+		})
+		mui.Dynamic(func() {
+			_ = a.ExtWebLoginRev.Get()
+			busy := a.ExtWebLoginBusy.Get()
+			authed := a.SyncStore != nil && a.SyncStore.HasExtensionOAuthSession(m.ID)
+			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				if authed {
+					mui.Button("断开授权").Style(StBtnGhost).Disabled(busy).OnClick(func() {
+						if a.SyncStore != nil {
+							_ = a.SyncStore.ClearExtensionOAuthSession(m.ID)
+							a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
+							c.Toast("已清除 MCP 授权")
+						}
+					})
+				}
+				btnLabel := "授权登录"
+				if authed {
+					btnLabel = "重新授权"
+				}
+				if busy {
+					btnLabel = "等待浏览器授权…"
+				}
+				mui.PrimaryButton(btnLabel).Style(StBtnCardPrimary).Disabled(busy).OnClick(func() {
+					if a.SyncStore == nil {
+						return
+					}
+					targetURL := strings.TrimSpace(m.Auth.LoginURL)
+					if cfg := a.SyncStore.GetExtensionConfig(m.ID); cfg != nil {
+						if customURL := strings.TrimSpace(cfg["mcpUrl"]); customURL != "" {
+							targetURL = customURL
+						}
+					}
+					if targetURL == "" {
+						c.Toast("该扩展未配置 MCP 服务地址")
+						return
+					}
+					a.ExtWebLoginBusy.Set(true)
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+						defer cancel()
+						_, err := a.SyncStore.RunMCPOAuthLogin(ctx, m.ID, targetURL, func(u string) {
+							postUI(c, func() { a.openExternalURL(c, u) })
+						})
+						postUI(c, func() {
+							a.ExtWebLoginBusy.Set(false)
+							a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
+							if err != nil {
+								c.Toast("MCP 授权失败：" + err.Error())
+								return
+							}
+							c.Toast("MCP 授权成功，PS 悬浮窗已可调用")
 						})
 					}()
 				})

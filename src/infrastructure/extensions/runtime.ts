@@ -263,6 +263,7 @@ function buildExtensionContext(
       bodyBase64: init?.bodyBase64 ?? "",
       timeoutMs: init?.timeoutMs ?? 90_000,
       useSessionCookies: Boolean(init?.useSessionCookies),
+      useOAuthToken: Boolean(init?.useOAuthToken),
       responseType: init?.responseType ?? "auto",
     });
     const text = raw?.bodyText ?? "";

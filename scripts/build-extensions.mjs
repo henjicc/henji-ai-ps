@@ -13,8 +13,17 @@ import zlib from "node:zlib";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, "..");
-const extensionsRoot = path.join(rootDir, "extensions");
-const outDir = path.join(rootDir, "installer", "build", "extensions");
+
+function readFlag(name, fallback) {
+  const idx = process.argv.indexOf(name);
+  if (idx >= 0 && process.argv[idx + 1]) {
+    return path.resolve(rootDir, process.argv[idx + 1]);
+  }
+  return fallback;
+}
+
+const extensionsRoot = readFlag("--src", path.join(rootDir, "extensions"));
+const outDir = readFlag("--out", path.join(rootDir, "installer", "build", "extensions"));
 
 const crcTable = new Uint32Array(256);
 for (let i = 0; i < 256; i++) {

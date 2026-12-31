@@ -89,6 +89,7 @@ export interface ExtFetchInit {
   bodyBase64?: string;
   timeoutMs?: number;
   useSessionCookies?: boolean;
+  useOAuthToken?: boolean;
   responseType?: "text" | "base64" | "auto";
 }
 
