@@ -255,9 +255,10 @@ type Options struct {
 	ConfigDir          string
 	DataDir            string
 	TempDir            string
-	SharedInstallerDir string
-	HomeDir            string
-	Locale             string
+	SharedInstallerDir    string
+	HomeDir               string
+	BridgeSocketDir       string
+	Locale                string
 	LocaleFunc         func() string
 	Proxy              *Proxy
 	HTTPClient         *http.Client
@@ -276,6 +277,7 @@ type HostService struct {
 	tempDir            string
 	sharedInstallerDir string
 	homeDir            string
+	bridgeSocketDir    string
 	locale             string
 	localeFunc         func() string
 	proxy              *Proxy
@@ -300,6 +302,10 @@ type HostService struct {
 	folderTokens  map[string]string
 
 	extState extHostState
+
+	// emitMu serializes bridge status/event callbacks and ReplayBridgeState.
+	// Always acquire emitMu before psMu.
+	emitMu sync.Mutex
 
 	psMu        sync.Mutex
 	host        *psbridge.Host
@@ -377,6 +383,7 @@ func NewHostService(opts Options) (*HostService, error) {
 		tempDir:            tempDir,
 		sharedInstallerDir: sharedDir,
 		homeDir:            homeDir,
+		bridgeSocketDir:    opts.BridgeSocketDir,
 		locale:             locale,
 		localeFunc:         opts.LocaleFunc,
 		proxy:              opts.Proxy,
@@ -571,6 +578,7 @@ func (s *HostService) SetCollapsed(collapsed bool) bool {
 			w.SetMinimumSize(300, 460)
 		}
 	}
+	s.emitMu.Lock()
 	s.psMu.Lock()
 	s.collapsed = actual
 	st := s.status
@@ -579,6 +587,7 @@ func (s *HostService) SetCollapsed(collapsed bool) bool {
 	s.status = st
 	s.psMu.Unlock()
 	s.emitStatus(st)
+	s.emitMu.Unlock()
 	return actual
 }
 
@@ -614,6 +623,7 @@ func (s *HostService) EndBallDrag() {
 
 // SetDockEdge updates the live docked edge indicator and notifies the frontend titlebar.
 func (s *HostService) SetDockEdge(edge string) {
+	s.emitMu.Lock()
 	s.psMu.Lock()
 	s.dockEdge = edge
 	st := s.status
@@ -621,6 +631,7 @@ func (s *HostService) SetDockEdge(edge string) {
 	s.status = st
 	s.psMu.Unlock()
 	s.emitStatus(st)
+	s.emitMu.Unlock()
 }
 
 // ReconnectBridge wakes the bridge loop immediately after takeover (henjiReplaced) or disconnect.
@@ -2288,9 +2299,13 @@ func (s *HostService) psPutMaskOpRaw(ctx context.Context, op string, req PutMask
 func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 	s.loopWg.Add(1)
 	defer s.loopWg.Done()
-	dir, err := psbridge.SocketDir()
-	if err != nil {
-		return
+	dir := s.bridgeSocketDir
+	if dir == "" {
+		var err error
+		dir, err = psbridge.SocketDir()
+		if err != nil {
+			return
+		}
 	}
 	everConnected := false
 	for {
@@ -2365,6 +2380,7 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			follower.SetActivationHooks(nil, nil)
 			follower.SetTarget(0)
 		}
+		s.emitMu.Lock()
 		s.psMu.Lock()
 		if s.host == host {
 			s.host = nil
@@ -2377,10 +2393,11 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			// Another client took over the bridge socket (e.g. another companion or live test).
 			// Pause automatic reconnect until the user explicitly requests ReconnectBridge() so
 			// two clients never fight over the single-client bridge socket.
-			s.publishStatus(BridgeStatus{
+			s.publishStatusLocked(BridgeStatus{
 				Displaced: true,
 				Error:     "Photoshop 连接已被另一个窗口接管",
 			})
+			s.emitMu.Unlock()
 			select {
 			case <-s.reconnectCh:
 			case <-s.stopCh:
@@ -2388,7 +2405,8 @@ func (s *HostService) RunBridgeLoop(follower *follow.Follower, onOpen func()) {
 			}
 			continue
 		}
-		s.publishStatus(BridgeStatus{})
+		s.publishStatusLocked(BridgeStatus{})
+		s.emitMu.Unlock()
 		if everConnected && s.ExitWithPhotoshop() && onExit != nil {
 			// Brief grace period in case another Photoshop instance is already open.
 			select {
@@ -2696,7 +2714,13 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, desc
 			locale = l
 		}
 	}
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
 	s.psMu.Lock()
+	if s.host != nil && s.host != host {
+		s.psMu.Unlock()
+		return
+	}
 	// If an explicit mutating RPC (PsDomOp / PsBatchPlay) already committed newer state
 	// while this background refresh was in flight, avoid overwriting lastState with stale data.
 	stale := s.stateSeq != startSeq
@@ -2708,7 +2732,7 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, desc
 		s.lastState = raw
 	}
 	s.psMu.Unlock()
-	s.publishStatus(BridgeStatus{
+	s.publishStatusLocked(BridgeStatus{
 		Connected:     true,
 		PSVersion:     version,
 		BridgeVersion: host.BridgeVersion,
@@ -2720,7 +2744,45 @@ func (s *HostService) refreshAndEmit(host *psbridge.Host, eventName string, desc
 	}
 }
 
+// ReplayBridgeState serializes attach against live bridge status/event emissions,
+// then replays the current bridge status and cached Photoshop document state
+// (as a "connect" event when connected) so a newly attached runtime cannot miss
+// or reorder bridge events regardless of startup order.
+func (s *HostService) ReplayBridgeState(
+	attach func(),
+	emitStatus func(BridgeStatus),
+	emitPsEvent func(PsEventPayload),
+) {
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
+	if attach != nil {
+		attach()
+	}
+	s.psMu.Lock()
+	st := s.status
+	st.DockEdge = s.dockEdge
+	st.Collapsed = s.collapsed
+	psState := s.lastState
+	s.psMu.Unlock()
+
+	if emitStatus != nil {
+		emitStatus(st)
+	}
+	if emitPsEvent != nil && st.Connected && psState != nil {
+		emitPsEvent(PsEventPayload{
+			Event: "connect",
+			State: psState,
+		})
+	}
+}
+
 func (s *HostService) publishStatus(st BridgeStatus) {
+	s.emitMu.Lock()
+	defer s.emitMu.Unlock()
+	s.publishStatusLocked(st)
+}
+
+func (s *HostService) publishStatusLocked(st BridgeStatus) {
 	s.psMu.Lock()
 	st.DockEdge = s.dockEdge
 	st.Collapsed = s.collapsed

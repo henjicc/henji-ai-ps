@@ -2,7 +2,11 @@ package companion
 
 import (
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +17,7 @@ import (
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
 	"github.com/henjicc/henji-ai-ps/installer/internal/jsonstore"
+	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 )
 
 type memSecrets struct {
@@ -371,5 +376,167 @@ func TestPrefPollChangesExternalSyncNoSelfLoopAndPrefClear(t *testing.T) {
 	}
 	if _, gerr := sec.Get("api_key_ext"); gerr == nil {
 		t.Fatal("expected externally indexed secret to be cleared by SecretClear")
+	}
+}
+
+func startFakeBridgeServer(t *testing.T, fullStateJSON string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "hb-companion-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	ln, err := net.Listen("unix", filepath.Join(dir, "1.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	writeBridgeFrame := func(w io.Writer, kind byte, id uint32, payload []byte) error {
+		var hdr [9]byte
+		binary.LittleEndian.PutUint32(hdr[0:4], uint32(5+len(payload)))
+		hdr[4] = kind
+		binary.LittleEndian.PutUint32(hdr[5:9], id)
+		if _, err := w.Write(hdr[:]); err != nil {
+			return err
+		}
+		if len(payload) == 0 {
+			return nil
+		}
+		_, err := w.Write(payload)
+		return err
+	}
+	readBridgeFrame := func(r io.Reader) (byte, uint32, []byte, error) {
+		var sz [4]byte
+		if _, err := io.ReadFull(r, sz[:]); err != nil {
+			return 0, 0, nil, err
+		}
+		body := make([]byte, binary.LittleEndian.Uint32(sz[:]))
+		if _, err := io.ReadFull(r, body); err != nil {
+			return 0, 0, nil, err
+		}
+		return body[0], binary.LittleEndian.Uint32(body[1:5]), body[5:], nil
+	}
+
+	manifest := psbridge.PinnedManifest()
+	hello := fmt.Appendf(nil, `{"protocol":%d,"version":%q,"pid":1}`, manifest.Protocol, manifest.Version)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_ = writeBridgeFrame(conn, 6, 0, hello) // frameHello
+				for {
+					kind, id, payload, err := readBridgeFrame(conn)
+					if err != nil {
+						return
+					}
+					if kind == 8 { // frameControl
+						continue
+					}
+					script := string(payload)
+					if strings.HasPrefix(script, `henji.call("fullState"`) {
+						_ = writeBridgeFrame(conn, 2, id, []byte(`{"ok":`+fullStateJSON+`}`)) // frameResult
+					} else {
+						_ = writeBridgeFrame(conn, 2, id, []byte("ok"))
+					}
+				}
+			}()
+		}
+	}()
+	return dir
+}
+
+func TestReplayBridgeStateAfterEarlyConnect(t *testing.T) {
+	fullState := `{"version":"25.0.0","theme":"darkest","activeDocumentId":42,"documents":[{"id":42,"name":"demo.psd","width":1024,"height":768}]}`
+	sockDir := startFakeBridgeServer(t, fullState)
+
+	base := t.TempDir()
+	earlyConnectCh := make(chan PsEventPayload, 1)
+	svc, err := NewHostService(Options{
+		ConfigDir:          filepath.Join(base, "cfg"),
+		DataDir:            filepath.Join(base, "data"),
+		TempDir:            filepath.Join(base, "tmp"),
+		SharedInstallerDir: filepath.Join(base, "shared"),
+		BridgeSocketDir:    sockDir,
+		Secrets:            &memSecrets{data: map[string][]byte{}},
+		EmitStatus:         func(BridgeStatus) {},
+		EmitPsEvent: func(ev PsEventPayload) {
+			if ev.Event == "connect" {
+				select {
+				case earlyConnectCh <- ev:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer svc.Cleanup()
+
+	// 1. Bridge connects and emits initial "connect" BEFORE runtime attaches.
+	go svc.RunBridgeLoop(nil, nil)
+	select {
+	case <-earlyConnectCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial bridge connect event")
+	}
+
+	// 2. Runtime attaches afterwards and must receive both connection status and cached document state.
+	var (
+		attached  bool
+		gotStatus BridgeStatus
+		gotEvent  *PsEventPayload
+	)
+	svc.ReplayBridgeState(
+		func() { attached = true },
+		func(st BridgeStatus) { gotStatus = st },
+		func(ev PsEventPayload) { cp := ev; gotEvent = &cp },
+	)
+	if !attached {
+		t.Fatal("expected attach callback to run")
+	}
+	if !gotStatus.Connected || gotStatus.PSVersion != "25.0.0" || gotStatus.Theme != "darkest" {
+		t.Fatalf("unexpected replayed status: %+v", gotStatus)
+	}
+	if gotEvent == nil || gotEvent.Event != "connect" {
+		t.Fatalf("expected replayed connect event, got %+v", gotEvent)
+	}
+	stateMap, ok := gotEvent.State.(map[string]any)
+	if !ok || intFromAny(stateMap["activeDocumentId"]) != 42 {
+		t.Fatalf("expected activeDocumentId=42 in replayed state, got %#v", gotEvent.State)
+	}
+
+	// 3. Disconnected service replays disconnected status and emits no PsEvent.
+	offlineSvc, err := NewHostService(Options{
+		ConfigDir:          filepath.Join(base, "cfg2"),
+		DataDir:            filepath.Join(base, "data2"),
+		TempDir:            filepath.Join(base, "tmp2"),
+		SharedInstallerDir: filepath.Join(base, "shared2"),
+		Secrets:            &memSecrets{data: map[string][]byte{}},
+		EmitStatus:         func(BridgeStatus) {},
+		EmitPsEvent:        func(PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService offline: %v", err)
+	}
+	defer offlineSvc.Cleanup()
+
+	var offlineStatus BridgeStatus
+	var offlineEventCalled bool
+	offlineSvc.ReplayBridgeState(
+		nil,
+		func(st BridgeStatus) { offlineStatus = st },
+		func(PsEventPayload) { offlineEventCalled = true },
+	)
+	if offlineStatus.Connected {
+		t.Fatalf("expected offline status Connected=false, got %+v", offlineStatus)
+	}
+	if offlineEventCalled {
+		t.Fatal("expected no PsEvent when Photoshop is disconnected")
 	}
 }

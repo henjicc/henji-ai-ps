@@ -331,7 +331,6 @@ func main() {
 				rtMu.Unlock()
 
 				appState.AttachRuntime(rt)
-				rt.EmitPsStatus(appState.BridgeStatus.Peek())
 				appState.HydrateCatalogAndIcons()
 				appState.StartBackgroundServices(stopCh)
 			}()

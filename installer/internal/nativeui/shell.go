@@ -101,8 +101,8 @@ func MountShell(a *AppState, views ShellViews) {
 		a.Win.SetSize(tightSize, tightSize)
 		a.Win.SetPosition(ballWinX, wy)
 		updateInputRegion(float32(tightSize), float32(tightSize), MorphFrame{}, true)
-		if a.RT != nil {
-			a.RT.RunGC()
+		if rt := a.runtime(); rt != nil {
+			rt.RunGC()
 		}
 	}
 
@@ -688,8 +688,8 @@ func renderTitlebarWithState(a *AppState, drag *titlebarDragState, onCollapse fu
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 				a.FlushSettingsSync(ctx)
-				if a.RT != nil {
-					_ = a.RT.FlushPersistence(ctx)
+				if rt := a.runtime(); rt != nil {
+					_ = rt.FlushPersistence(ctx)
 				}
 				cancel()
 				if a.Win != nil {

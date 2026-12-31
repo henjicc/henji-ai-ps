@@ -54,7 +54,7 @@ type ToastEntry struct {
 // AppState owns all shared reactive UI state, RPC bridge bindings, GPU image cache,
 // i18n dictionary, and Photoshop smart-focus coordination for the native MyGo UI.
 type AppState struct {
-	RT       *jsruntime.Runtime
+	rtPtr    atomic.Pointer[jsruntime.Runtime]
 	Host     *companion.HostService
 	Follower *follow.Follower
 	Win      *mygo.Window
@@ -157,11 +157,10 @@ func NewAppState(rt *jsruntime.Runtime, host *companion.HostService, win *mygo.W
 		exitWithPS = host.ExitWithPhotoshop()
 	}
 	st := &AppState{
-		RT:       rt,
-		Host:     host,
-		Win:      win,
-		Icons:    NewIconSet(),
-		Images:   NewImageCache(rt, histDir, nil),
+		Host:   host,
+		Win:    win,
+		Icons:  NewIconSet(),
+		Images: NewImageCache(rt, histDir, nil),
 
 		Theme:                    ui.NewSignal(initTheme),
 		BridgeStatus:             ui.NewSignalFunc(initStatus, nil),
@@ -201,6 +200,10 @@ func NewAppState(rt *jsruntime.Runtime, host *companion.HostService, win *mygo.W
 		pendingKeys:              map[string]bool{},
 	}
 
+	if rt != nil {
+		st.rtPtr.Store(rt)
+	}
+
 	st.Images.SetOnReady(func() {
 		v := st.Images.Version()
 		st.PostUI(func() {
@@ -218,11 +221,27 @@ func (a *AppState) AttachUIContext(c *ui.Context) {
 	a.uiCtxMu.Unlock()
 }
 
-// AttachRuntime binds the booted QuickJS-NG runtime to AppState and ImageCache.
+func (a *AppState) runtime() *jsruntime.Runtime {
+	return a.rtPtr.Load()
+}
+
+// AttachRuntime binds the booted QuickJS-NG runtime to AppState and ImageCache,
+// atomically replaying the current bridge status and cached Photoshop document
+// state so no event is lost regardless of whether PS or JS becomes ready first.
 func (a *AppState) AttachRuntime(rt *jsruntime.Runtime) {
-	a.RT = rt
-	if a.Images != nil {
-		a.Images.SetRuntime(rt)
+	bind := func() {
+		a.rtPtr.Store(rt)
+		if a.Images != nil {
+			a.Images.SetRuntime(rt)
+		}
+	}
+	if a.Host != nil && rt != nil {
+		a.Host.ReplayBridgeState(bind, rt.EmitPsStatus, rt.EmitPsEvent)
+		return
+	}
+	bind()
+	if rt != nil {
+		rt.EmitPsStatus(a.BridgeStatus.Peek())
 	}
 }
 
@@ -303,14 +322,15 @@ func (a *AppState) PostUI(fn func()) {
 // HydrateCatalogAndIcons fetches the full i18n dictionary and official provider SVG brand icons
 // once from the headless TS host (single source of truth, zero duplicated copy or icons).
 func (a *AppState) HydrateCatalogAndIcons() {
-	if a.RT == nil {
+	rt := a.runtime()
+	if rt == nil {
 		return
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		var cat map[string]map[string]string
-		if err := a.RT.Call(ctx, "i18n.getCatalog", nil, &cat); err == nil && len(cat) > 0 {
+		if err := rt.Call(ctx, "i18n.getCatalog", nil, &cat); err == nil && len(cat) > 0 {
 			a.catalogMu.Lock()
 			a.catalog = cat
 			a.catalogMu.Unlock()
@@ -322,7 +342,7 @@ func (a *AppState) HydrateCatalogAndIcons() {
 			Dark  map[string]string `json:"dark"`
 			Light map[string]string `json:"light"`
 		}
-		if err := a.RT.Call(ctx, "icons.getProviderSvgs", nil, &iconResp); err == nil {
+		if err := rt.Call(ctx, "icons.getProviderSvgs", nil, &iconResp); err == nil {
 			a.Icons.LoadProviderSVGs(iconResp.Dark, iconResp.Light)
 			a.PostUI(func() {
 				a.CatalogVersion.Set(a.CatalogVersion.Peek() + 1)
@@ -417,7 +437,8 @@ func (a *AppState) RPC(method string, args any, out any, onDone func(err error))
 		}
 		return
 	}
-	if a.RT == nil {
+	rt := a.runtime()
+	if rt == nil {
 		if onDone != nil {
 			a.PostUI(func() { onDone(fmt.Errorf("runtime not ready")) })
 		}
@@ -427,7 +448,7 @@ func (a *AppState) RPC(method string, args any, out any, onDone func(err error))
 		t0 := time.Now()
 		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 		defer cancel()
-		err := a.RT.Call(ctx, method, args, out)
+		err := rt.Call(ctx, method, args, out)
 		durMs := time.Since(t0).Milliseconds()
 		if err != nil {
 			applog.Warn("rpc", "%s failed in %dms: %v", method, durMs, err)
@@ -445,10 +466,11 @@ func (a *AppState) RPCSync(ctx context.Context, method string, args any, out any
 	if a.rpcOverride != nil {
 		return a.rpcOverride(method, args, out)
 	}
-	if a.RT == nil {
+	rt := a.runtime()
+	if rt == nil {
 		return fmt.Errorf("runtime not ready")
 	}
-	return a.RT.Call(ctx, method, args, out)
+	return rt.Call(ctx, method, args, out)
 }
 
 // HandleUIMessage processes inbound HostToWebViewMessage events from jsruntime.
@@ -514,8 +536,8 @@ func (a *AppState) HandleUIMessage(msg jsruntime.UIMessage) {
 
 // HandleBridgeStatus updates live Photoshop connection status and theme.
 func (a *AppState) HandleBridgeStatus(st companion.BridgeStatus) {
-	if a.RT != nil {
-		a.RT.EmitPsStatus(st)
+	if rt := a.runtime(); rt != nil {
+		rt.EmitPsStatus(st)
 	}
 	a.PostUI(func() {
 		a.BridgeStatus.Set(st)
@@ -527,8 +549,8 @@ func (a *AppState) HandleBridgeStatus(st companion.BridgeStatus) {
 
 // HandlePsEvent forwards real-time Photoshop events to the headless TS host.
 func (a *AppState) HandlePsEvent(ev companion.PsEventPayload) {
-	if a.RT != nil {
-		a.RT.EmitPsEvent(ev)
+	if rt := a.runtime(); rt != nil {
+		rt.EmitPsEvent(ev)
 	}
 }
 
