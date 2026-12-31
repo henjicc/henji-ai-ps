@@ -22,6 +22,7 @@ func newNativeEngine(*dllLib, uintptr, uintptr, hostCallbackFunc) (*nativeEngine
 
 func (e *nativeEngine) close()                                    {}
 func (e *nativeEngine) gc()                                       {}
+func (e *nativeEngine) setInterrupt(bool)                         {}
 func (e *nativeEngine) setGlobalStr(string, string)               {}
 func (e *nativeEngine) eval(string, []byte) error                 { return errors.New("unsupported") }
 func (e *nativeEngine) compile(string, []byte) ([]byte, error)    { return nil, errors.New("unsupported") }

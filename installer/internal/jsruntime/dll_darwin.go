@@ -30,6 +30,7 @@ type dllLib struct {
 	pNew              func(memLimit, maxStack, cb, userData uintptr) uintptr
 	pFree             func(eng uintptr)
 	pGC               func(eng uintptr)
+	pSetInterrupt     func(eng uintptr, flag int32)
 	pSetGlobal        func(eng uintptr, name, val *byte, valLen uintptr)
 	pDrain            func(eng uintptr, errBuf *byte, errCap uintptr) int32
 	pEval             func(eng uintptr, filename, code *byte, codeLen uintptr, errBuf *byte, errCap uintptr) int32
@@ -155,6 +156,7 @@ func resolveDLL(dllPath string, dllGzip []byte, cacheDir string) (*dllLib, error
 		"hqjs_new",
 		"hqjs_free",
 		"hqjs_gc",
+		"hqjs_set_interrupt",
 		"hqjs_set_global_str",
 		"hqjs_drain_jobs",
 		"hqjs_eval",
@@ -183,6 +185,7 @@ func resolveDLL(dllPath string, dllGzip []byte, cacheDir string) (*dllLib, error
 	purego.RegisterLibFunc(&lib.pNew, h, "hqjs_new")
 	purego.RegisterLibFunc(&lib.pFree, h, "hqjs_free")
 	purego.RegisterLibFunc(&lib.pGC, h, "hqjs_gc")
+	purego.RegisterLibFunc(&lib.pSetInterrupt, h, "hqjs_set_interrupt")
 	purego.RegisterLibFunc(&lib.pSetGlobal, h, "hqjs_set_global_str")
 	purego.RegisterLibFunc(&lib.pDrain, h, "hqjs_drain_jobs")
 	purego.RegisterLibFunc(&lib.pEval, h, "hqjs_eval")
@@ -297,6 +300,7 @@ func locateOrExtractDylib(explicitPath string, dllGzip []byte, cacheDir string) 
 
 type nativeEngine struct {
 	lib    *dllLib
+	mu     sync.RWMutex
 	handle uintptr
 	cbID   uintptr
 }
@@ -314,15 +318,33 @@ func newNativeEngine(lib *dllLib, memLimit, maxStack uintptr, fn hostCallbackFun
 }
 
 func (e *nativeEngine) close() {
-	if e.handle != 0 {
-		e.lib.pFree(e.handle)
-		e.handle = 0
+	e.mu.Lock()
+	h := e.handle
+	e.handle = 0
+	cbID := e.cbID
+	e.cbID = 0
+	e.mu.Unlock()
+
+	if h != 0 {
+		e.lib.pFree(h)
 	}
-	if e.cbID != 0 {
-		unregisterAllocFn(e.cbID)
-		unregisterCallback(e.cbID)
-		e.cbID = 0
+	if cbID != 0 {
+		unregisterAllocFn(cbID)
+		unregisterCallback(cbID)
 	}
+}
+
+func (e *nativeEngine) setInterrupt(interrupted bool) {
+	e.mu.RLock()
+	h := e.handle
+	if h != 0 {
+		var flag int32
+		if interrupted {
+			flag = 1
+		}
+		e.lib.pSetInterrupt(h, flag)
+	}
+	e.mu.RUnlock()
 }
 
 func (e *nativeEngine) gc() {

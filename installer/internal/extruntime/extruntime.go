@@ -22,10 +22,13 @@ import (
 )
 
 const (
-	// DefaultMemoryLimit caps each isolated extension's QuickJS heap (32 MiB).
-	DefaultMemoryLimit uintptr = 32 << 20
+	// DefaultMemoryLimit caps each isolated extension's QuickJS heap (256 MiB for large image data URLs).
+	DefaultMemoryLimit uintptr = 256 << 20
 	// DefaultMaxStack caps JS recursion depth so stack overflow raises an Error instead of crashing Go.
 	DefaultMaxStack uintptr = 1 << 20
+	// DefaultLoadTimeout bounds initial extension evaluation/module loading.
+	DefaultLoadTimeout    = 10 * time.Second
+	defaultInterruptGrace = 2 * time.Second
 
 	maxTimersPerInstance = 256
 	syncPsCallTimeout    = 15 * time.Second
@@ -72,6 +75,11 @@ type Options struct {
 	MemoryLimit uintptr
 	MaxStack    uintptr
 
+	// LoadTimeout caps initial module evaluation (defaults to DefaultLoadTimeout if <= 0).
+	LoadTimeout time.Duration
+	// InterruptGrace is the grace period after Invoke cancellation before interrupting a wedged JS thread (defaults to 2s if <= 0).
+	InterruptGrace time.Duration
+
 	// LogFunc optionally receives console.* output from the extension.
 	LogFunc func(level, msg string)
 }
@@ -98,12 +106,21 @@ type Instance struct {
 	startTime      time.Time
 	psAvailable    bool
 	psCanBatchPlay bool
+	interruptGrace time.Duration
 
 	tasks   chan func(*jsruntime.Engine)
 	stopCh  chan struct{}
 	doneCh  chan struct{}
 	closeMu sync.Mutex
 	closed  bool
+
+	engMu              sync.Mutex
+	eng                *jsruntime.Engine
+	wantCloseInterrupt bool
+
+	actorExecSeq           atomic.Uint64
+	actorExecStartUnixNano atomic.Int64
+	needGC                 atomic.Bool
 
 	loading atomic.Bool
 
@@ -120,6 +137,12 @@ type Instance struct {
 
 // New creates an isolated QuickJS-NG instance, loads the extension module, and discovers its exported functions.
 func New(ctx context.Context, opts Options) (*Instance, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	extID := strings.ToLower(strings.TrimSpace(opts.ID))
 	if extID == "" {
 		return nil, errors.New("extruntime: extension ID is required")
@@ -158,6 +181,14 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 	if maxStack == 0 {
 		maxStack = DefaultMaxStack
 	}
+	loadTimeout := opts.LoadTimeout
+	if loadTimeout <= 0 {
+		loadTimeout = DefaultLoadTimeout
+	}
+	interruptGrace := opts.InterruptGrace
+	if interruptGrace <= 0 {
+		interruptGrace = defaultInterruptGrace
+	}
 
 	psAvailable := len(policy.Photoshop) > 0 && opts.Host.Photoshop() != nil
 	psCanBatchPlay := psAvailable && allowPhotoshopBatchPlay(policy.Photoshop)
@@ -190,6 +221,7 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 		startTime:      time.Now(),
 		psAvailable:    psAvailable,
 		psCanBatchPlay: psCanBatchPlay,
+		interruptGrace: interruptGrace,
 		tasks:          make(chan func(*jsruntime.Engine), 256),
 		stopCh:         make(chan struct{}),
 		doneCh:         make(chan struct{}),
@@ -198,6 +230,9 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 		calls:          map[int32]*activeCall{},
 	}
 	inst.loading.Store(true)
+
+	loadCtx, loadCancel := context.WithTimeout(ctx, loadTimeout)
+	defer loadCancel()
 
 	initErrCh := make(chan error, 1)
 	go inst.actorLoop(lib, memLimit, maxStack, string(bootPayload), cjsCode, initErrCh)
@@ -210,10 +245,13 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 			return nil, err
 		}
 		return inst, nil
-	case <-ctx.Done():
+	case <-loadCtx.Done():
 		inst.loading.Store(false)
 		_ = inst.Close()
-		return nil, ctx.Err()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, loadCtx.Err()
 	}
 }
 
@@ -233,7 +271,23 @@ func (i *Instance) actorLoop(
 		initErrCh <- err
 		return
 	}
-	defer eng.Close()
+	i.engMu.Lock()
+	i.eng = eng
+	alreadyClosing := i.wantCloseInterrupt
+	if alreadyClosing {
+		eng.SetInterrupt(true)
+	}
+	i.engMu.Unlock()
+	defer func() {
+		i.engMu.Lock()
+		i.eng = nil
+		i.engMu.Unlock()
+		eng.Close()
+	}()
+	if alreadyClosing {
+		initErrCh <- ErrClosed
+		return
+	}
 
 	eng.SetGlobalStr("__EXT_BOOT_JSON__", bootJSON)
 	if err := eng.Eval("<ext-bootstrap>", []byte(bootstrapJS)); err != nil {
@@ -259,7 +313,21 @@ func (i *Instance) actorLoop(
 			return
 		case fn := <-i.tasks:
 			if fn != nil {
+				i.actorExecStartUnixNano.Store(time.Now().UnixNano())
+				i.actorExecSeq.Add(1)
 				fn(eng)
+				i.actorExecSeq.Add(1)
+
+				i.engMu.Lock()
+				closing := i.wantCloseInterrupt
+				if !closing {
+					eng.SetInterrupt(false)
+				}
+				i.engMu.Unlock()
+
+				if !closing && i.needGC.Swap(false) {
+					eng.GC()
+				}
 			}
 		}
 	}
@@ -372,7 +440,8 @@ func (i *Instance) Invoke(ctx context.Context, fnName string, argsJSON json.RawM
 		return rep.resultJSON, nil
 	case <-ctx.Done():
 		cleanup(true)
-		i.emitEvent("cancelCall", callID)
+		i.tryEmitCancel(callID)
+		i.scheduleCancelWatchdog()
 		return nil, ctx.Err()
 	case <-i.stopCh:
 		cleanup(true)
@@ -380,7 +449,7 @@ func (i *Instance) Invoke(ctx context.Context, fnName string, argsJSON json.RawM
 	}
 }
 
-// Close cancels active calls and timers, stops the actor goroutine, and frees the QuickJS engine.
+// Close interrupts any running JS, cancels active calls and timers, stops the actor goroutine, and frees the QuickJS engine.
 func (i *Instance) Close() error {
 	i.closeMu.Lock()
 	if i.closed {
@@ -390,6 +459,13 @@ func (i *Instance) Close() error {
 	i.closed = true
 	close(i.stopCh)
 	i.closeMu.Unlock()
+
+	i.engMu.Lock()
+	i.wantCloseInterrupt = true
+	if i.eng != nil {
+		i.eng.SetInterrupt(true)
+	}
+	i.engMu.Unlock()
 
 	i.timerMu.Lock()
 	for id, cancel := range i.timers {
@@ -408,6 +484,73 @@ func (i *Instance) Close() error {
 
 	<-i.doneCh
 	return nil
+}
+
+func (i *Instance) tryEmitCancel(callID int32) {
+	payload, err := json.Marshal([]any{callID})
+	if err != nil {
+		return
+	}
+	select {
+	case <-i.stopCh:
+		return
+	default:
+	}
+	select {
+	case i.tasks <- func(eng *jsruntime.Engine) {
+		_ = eng.EmitEvent("cancelCall", payload)
+	}:
+	default:
+	}
+}
+
+func (i *Instance) scheduleCancelWatchdog() {
+	grace := i.interruptGrace
+	seqAtCancel := i.actorExecSeq.Load()
+	go func() {
+		tm := time.NewTimer(grace)
+		defer tm.Stop()
+		select {
+		case <-i.stopCh:
+			return
+		case <-tm.C:
+		}
+
+		seq := i.actorExecSeq.Load()
+		if seq%2 == 0 {
+			return
+		}
+		if seq == seqAtCancel {
+			i.interruptIfSeq(seq)
+			return
+		}
+		startNano := i.actorExecStartUnixNano.Load()
+		elapsed := time.Since(time.Unix(0, startNano))
+		if elapsed < grace {
+			t2 := time.NewTimer(grace - elapsed)
+			defer t2.Stop()
+			select {
+			case <-i.stopCh:
+				return
+			case <-t2.C:
+			}
+			if i.actorExecSeq.Load() != seq {
+				return
+			}
+		}
+		i.interruptIfSeq(seq)
+	}()
+}
+
+func (i *Instance) interruptIfSeq(targetSeq uint64) {
+	i.engMu.Lock()
+	defer i.engMu.Unlock()
+	if i.eng == nil || i.wantCloseInterrupt {
+		return
+	}
+	if i.actorExecSeq.Load() == targetSeq {
+		i.eng.SetInterrupt(true)
+	}
 }
 
 func (i *Instance) nextCallID() int32 {
@@ -577,6 +720,11 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 			} else {
 				raw = json.RawMessage("null")
 			}
+			if len(raw) >= 4<<20 {
+				i.needGC.Store(true)
+			}
+		} else if strings.Contains(strings.ToLower(done.Error), "out of memory") {
+			i.needGC.Store(true)
 		}
 		select {
 		case call.doneCh <- invokeReply{ok: done.OK, resultJSON: raw, errMsg: done.Error}:

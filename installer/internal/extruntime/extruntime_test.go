@@ -779,3 +779,208 @@ export async function echoDelay(ctx, val, delayMs) {
 		t.Fatalf("cross-origin redirect leaked credentials: %+v", creds)
 	}
 }
+
+func TestInfiniteLoopInterruptCloseAndReuse(t *testing.T) {
+	lib := loadTestLib(t)
+	manifest := json.RawMessage(`{"id":"loop-ext","name":"Loop","version":"1.0.0"}`)
+	code := `
+export function spin() {
+  try {
+    while (true) {}
+  } catch (e) {
+    while (true) {}
+  }
+}
+export function echo(ctx, v) {
+  return "ok:" + v;
+}
+`
+
+	// 1. Close during infinite loop returns promptly without hanging.
+	instClose, err := New(context.Background(), Options{
+		ID:       "loop-ext",
+		Manifest: manifest,
+		Code:     code,
+		Host:     newFakeHost("loop-ext", manifest, nil, nil),
+		Lib:      lib,
+	})
+	if err != nil {
+		t.Fatalf("New instClose: %v", err)
+	}
+	spinDone := make(chan error, 1)
+	go func() {
+		_, err := instClose.Invoke(context.Background(), "spin", nil)
+		spinDone <- err
+	}()
+	time.Sleep(40 * time.Millisecond)
+
+	t0 := time.Now()
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- instClose.Close()
+	}()
+	select {
+	case err := <-closeDone:
+		if err != nil {
+			t.Fatalf("Close returned error: %v", err)
+		}
+		if elapsed := time.Since(t0); elapsed > 2*time.Second {
+			t.Fatalf("Close during infinite loop took too long: %v", elapsed)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close hung on infinite loop")
+	}
+	select {
+	case err := <-spinDone:
+		if !errors.Is(err, ErrClosed) {
+			t.Fatalf("expected ErrClosed from interrupted Invoke, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Invoke did not unblock after Close")
+	}
+
+	// 2. Invoke timeout/cancel interrupts wedged loop after grace period, and same instance remains usable.
+	instReuse, err := New(context.Background(), Options{
+		ID:       "loop-ext",
+		Manifest: manifest,
+		Code:     code,
+		Host:     newFakeHost("loop-ext", manifest, nil, nil),
+		Lib:      lib,
+	})
+	if err != nil {
+		t.Fatalf("New instReuse: %v", err)
+	}
+	defer instReuse.Close()
+
+	spinCtx, cancelSpin := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancelSpin()
+	_, err = instReuse.Invoke(spinCtx, "spin", nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+
+	// Immediately issue a normal call on the same instance; it should succeed once the 2s grace interrupts the loop.
+	echoCtx, cancelEcho := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelEcho()
+	out, err := instReuse.Invoke(echoCtx, "echo", json.RawMessage(`["recovered"]`))
+	if err != nil {
+		t.Fatalf("subsequent Invoke after interrupted loop failed: %v", err)
+	}
+	var got string
+	if err := json.Unmarshal(out, &got); err != nil || got != "ok:recovered" {
+		t.Fatalf("subsequent Invoke result = %q (err=%v), want ok:recovered", got, err)
+	}
+}
+
+func TestLoadPhaseInfiniteLoopInterrupted(t *testing.T) {
+	lib := loadTestLib(t)
+	manifest := json.RawMessage(`{"id":"bad-load","name":"BadLoad","version":"1.0.0"}`)
+	badCode := `while (true) {}`
+
+	// 1. Interrupted by caller ctx timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	t0 := time.Now()
+	_, err := New(ctx, Options{
+		ID:       "bad-load",
+		Manifest: manifest,
+		Code:     badCode,
+		Host:     newFakeHost("bad-load", manifest, nil, nil),
+		Lib:      lib,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded on load ctx timeout, got %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed > 2*time.Second {
+		t.Fatalf("New took too long to abort load infinite loop: %v", elapsed)
+	}
+
+	// 2. Interrupted by LoadTimeout even when caller passes context.Background().
+	t1 := time.Now()
+	_, err = New(context.Background(), Options{
+		ID:          "bad-load",
+		Manifest:    manifest,
+		Code:        badCode,
+		Host:        newFakeHost("bad-load", manifest, nil, nil),
+		Lib:         lib,
+		LoadTimeout: 120 * time.Millisecond,
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded from LoadTimeout, got %v", err)
+	}
+	if elapsed := time.Since(t1); elapsed > 2*time.Second {
+		t.Fatalf("LoadTimeout took too long: %v", elapsed)
+	}
+}
+
+func TestLargeDataURLRoundTripAndOOMRecovery(t *testing.T) {
+	lib := loadTestLib(t)
+	manifest := json.RawMessage(`{"id":"mem-ext","name":"Mem","version":"1.0.0"}`)
+	code := `
+export async function echoImage(ctx, req) {
+  return { image: req.image, len: req.image.length };
+}
+export function blowUp() {
+  const chunks = [];
+  for (let i = 0; i < 400; i++) {
+    chunks.push(new Uint8Array(1024 * 1024));
+  }
+  return chunks.length;
+}
+export function ping(ctx, v) {
+  return "alive:" + v;
+}
+`
+	if DefaultMemoryLimit != 256<<20 {
+		t.Fatalf("DefaultMemoryLimit = %d, want %d", DefaultMemoryLimit, 256<<20)
+	}
+
+	// 1. 20 MB image data URL round-trip under default 256 MiB memory cap.
+	inst, err := New(context.Background(), Options{
+		ID:       "mem-ext",
+		Manifest: manifest,
+		Code:     code,
+		Host:     newFakeHost("mem-ext", manifest, nil, nil),
+		Lib:      lib,
+	})
+	if err != nil {
+		t.Fatalf("New mem-ext: %v", err)
+	}
+	defer inst.Close()
+
+	prefix := "data:image/png;base64,"
+	payload := prefix + strings.Repeat("A", 20*1024*1024)
+	args, err := json.Marshal([]any{map[string]string{"image": payload}})
+	if err != nil {
+		t.Fatalf("marshal 20MB args: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := inst.Invoke(ctx, "echoImage", args)
+	if err != nil {
+		t.Fatalf("20MB round-trip failed: %v", err)
+	}
+	var res struct {
+		Image string `json:"image"`
+		Len   int    `json:"len"`
+	}
+	if err := json.Unmarshal(out, &res); err != nil {
+		t.Fatalf("unmarshal 20MB result: %v", err)
+	}
+	if res.Len != len(payload) || len(res.Image) != len(payload) || !strings.HasPrefix(res.Image, prefix) || res.Image[len(res.Image)-1] != 'A' {
+		t.Fatalf("20MB round-trip mismatch: got len=%d want=%d", len(res.Image), len(payload))
+	}
+
+	// 2. Exceeding memory limit returns an error without crashing and leaves instance usable.
+	if _, err := inst.Invoke(ctx, "blowUp", nil); err == nil || !strings.Contains(strings.ToLower(err.Error()), "out of memory") {
+		t.Fatalf("expected out of memory error from blowUp, got %v", err)
+	}
+	aliveRaw, err := inst.Invoke(ctx, "ping", json.RawMessage(`["after-oom"]`))
+	if err != nil {
+		t.Fatalf("Invoke after OOM failed: %v", err)
+	}
+	var alive string
+	if err := json.Unmarshal(aliveRaw, &alive); err != nil || alive != "alive:after-oom" {
+		t.Fatalf("post-OOM ping = %q (err=%v), want alive:after-oom", alive, err)
+	}
+}

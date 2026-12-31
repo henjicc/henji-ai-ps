@@ -124,6 +124,14 @@ func (e *Engine) GC() {
 	}
 }
 
+// SetInterrupt sets or clears the thread-safe QuickJS interrupt flag.
+// Safe to call concurrently from goroutines other than the actor thread.
+func (e *Engine) SetInterrupt(interrupted bool) {
+	if e != nil && e.eng != nil {
+		e.eng.setInterrupt(interrupted)
+	}
+}
+
 func (e *Engine) SetGlobalStr(name, val string) {
 	if e != nil && e.eng != nil {
 		e.eng.setGlobalStr(name, val)

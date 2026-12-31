@@ -24,10 +24,11 @@ type dllLib struct {
 	dll         *syscall.LazyDLL
 	pAlloc      *syscall.LazyProc
 	pFreeBuf    *syscall.LazyProc
-	pNew        *syscall.LazyProc
-	pFree       *syscall.LazyProc
-	pGC         *syscall.LazyProc
-	pSetGlobal  *syscall.LazyProc
+	pNew              *syscall.LazyProc
+	pFree             *syscall.LazyProc
+	pGC               *syscall.LazyProc
+	pSetInterrupt     *syscall.LazyProc
+	pSetGlobal        *syscall.LazyProc
 	pDrain      *syscall.LazyProc
 	pEval       *syscall.LazyProc
 	pCompile    *syscall.LazyProc
@@ -156,10 +157,11 @@ func resolveDLL(dllPath string, dllGzip []byte, cacheDir string) (*dllLib, error
 		dll:        d,
 		pAlloc:     d.NewProc("hqjs_alloc"),
 		pFreeBuf:   d.NewProc("hqjs_free_buf"),
-		pNew:       d.NewProc("hqjs_new"),
-		pFree:      d.NewProc("hqjs_free"),
-		pGC:        d.NewProc("hqjs_gc"),
-		pSetGlobal: d.NewProc("hqjs_set_global_str"),
+		pNew:              d.NewProc("hqjs_new"),
+		pFree:             d.NewProc("hqjs_free"),
+		pGC:               d.NewProc("hqjs_gc"),
+		pSetInterrupt:     d.NewProc("hqjs_set_interrupt"),
+		pSetGlobal:        d.NewProc("hqjs_set_global_str"),
 		pDrain:     d.NewProc("hqjs_drain_jobs"),
 		pEval:      d.NewProc("hqjs_eval"),
 		pCompile:   d.NewProc("hqjs_compile"),
@@ -172,7 +174,7 @@ func resolveDLL(dllPath string, dllGzip []byte, cacheDir string) (*dllLib, error
 		pReadBlob:         d.NewProc("hqjs_read_blob"),
 	}
 	for _, p := range []*syscall.LazyProc{
-		lib.pAlloc, lib.pFreeBuf, lib.pNew, lib.pFree, lib.pGC,
+		lib.pAlloc, lib.pFreeBuf, lib.pNew, lib.pFree, lib.pGC, lib.pSetInterrupt,
 		lib.pSetGlobal, lib.pDrain, lib.pEval, lib.pCompile,
 		lib.pEvalBC, lib.pEmitEvent, lib.pEmitFetchChunk,
 		lib.pResolveDecodeImg, lib.pResolvePrePlace, lib.pResolveBinary, lib.pReadBlob,
@@ -278,6 +280,7 @@ func locateOrExtractDLL(explicitPath string, dllGzip []byte, cacheDir string) (s
 
 type nativeEngine struct {
 	lib    *dllLib
+	mu     sync.RWMutex
 	handle uintptr
 	cbID   uintptr
 }
@@ -295,15 +298,33 @@ func newNativeEngine(lib *dllLib, memLimit, maxStack uintptr, fn hostCallbackFun
 }
 
 func (e *nativeEngine) close() {
-	if e.handle != 0 {
-		e.lib.pFree.Call(e.handle)
-		e.handle = 0
+	e.mu.Lock()
+	h := e.handle
+	e.handle = 0
+	cbID := e.cbID
+	e.cbID = 0
+	e.mu.Unlock()
+
+	if h != 0 {
+		e.lib.pFree.Call(h)
 	}
-	if e.cbID != 0 {
-		unregisterAllocProc(e.cbID)
-		unregisterCallback(e.cbID)
-		e.cbID = 0
+	if cbID != 0 {
+		unregisterAllocProc(cbID)
+		unregisterCallback(cbID)
 	}
+}
+
+func (e *nativeEngine) setInterrupt(interrupted bool) {
+	e.mu.RLock()
+	h := e.handle
+	if h != 0 {
+		var flag uintptr
+		if interrupted {
+			flag = 1
+		}
+		e.lib.pSetInterrupt.Call(h, flag)
+	}
+	e.mu.RUnlock()
 }
 
 func (e *nativeEngine) gc() {

@@ -1,4 +1,5 @@
 #include "quickjs.h"
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,7 +32,15 @@ typedef struct {
     JSContext *ctx;
     hqjs_host_cb cb;
     uintptr_t user_data;
+    atomic_int interrupted;
 } HQJS;
+
+static int hqjs_interrupt_handler(JSContext *ctx, void *opaque) {
+    (void)ctx;
+    HQJS *eng = (HQJS *)opaque;
+    if (!eng) return 0;
+    return atomic_load_explicit(&eng->interrupted, memory_order_acquire) != 0;
+}
 
 enum {
     OP_LOG = 1,
@@ -681,7 +690,9 @@ HQJS_EXPORT HQJS *hqjs_new(size_t memory_limit, size_t max_stack, hqjs_host_cb c
     if (!eng->ctx) { JS_FreeRuntime(eng->rt); free(eng); return NULL; }
     eng->cb = cb;
     eng->user_data = user_data;
+    atomic_init(&eng->interrupted, 0);
     JS_SetContextOpaque(eng->ctx, eng);
+    JS_SetInterruptHandler(eng->rt, hqjs_interrupt_handler, eng);
 
     JSValue global = JS_GetGlobalObject(eng->ctx);
     JSValue nat = JS_NewObject(eng->ctx);
@@ -723,6 +734,11 @@ HQJS_EXPORT HQJS *hqjs_new(size_t memory_limit, size_t max_stack, hqjs_host_cb c
     JS_SetPropertyStr(eng->ctx, global, "__NATIVE__", nat);
     JS_FreeValue(eng->ctx, global);
     return eng;
+}
+
+HQJS_EXPORT void hqjs_set_interrupt(HQJS *eng, int32_t flag) {
+    if (!eng) return;
+    atomic_store_explicit(&eng->interrupted, flag ? 1 : 0, memory_order_release);
 }
 
 HQJS_EXPORT void hqjs_free(HQJS *eng) {
