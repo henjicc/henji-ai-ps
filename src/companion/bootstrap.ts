@@ -561,6 +561,7 @@ async function boot(): Promise<void> {
     os: uxpCtrl.os,
     photoshop: psCtrl.photoshop,
     flushPrefs: uxpCtrl.flushPrefs,
+    syncExternalPrefs: uxpCtrl.syncExternalPrefs,
   };
 
   let syncHostLocale: ((locale?: string) => void) | null = null;

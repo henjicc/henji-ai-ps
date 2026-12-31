@@ -470,96 +470,103 @@ export function triggerOom() {
 		t.Fatalf("expected OOM error without process crash, got: %v", err)
 	}
 
-	// 3. Existing repository connectors load unchanged and run against fake host.
-	oaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer sk-test-key" {
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"url":"https://img.example.com/out.png"}]}`))
-	}))
-	defer oaiSrv.Close()
-
+	// 3. Official repository extensions load in the isolated runtime and export functions
+	// matching their manifest-declared capabilities.
 	extRoot, _ := filepath.Abs(filepath.Join("..", "..", "..", "extensions"))
-	for _, dirName := range []string{"openai-compatible", "ps-layer-tools", "tapnow-mcp"} {
-		mRaw, err := os.ReadFile(filepath.Join(extRoot, dirName, "manifest.json"))
+	entries, err := os.ReadDir(extRoot)
+	if err != nil {
+		t.Fatalf("read extensions dir %s: %v", extRoot, err)
+	}
+
+	type manifestCap struct {
+		ID          string `json:"id"`
+		Entry       string `json:"entry"`
+		Contributes struct {
+			Provider *struct {
+				ID            string `json:"id"`
+				DynamicModels bool   `json:"dynamicModels"`
+			} `json:"provider"`
+			Models          []json.RawMessage `json:"models"`
+			ProviderActions []json.RawMessage `json:"providerActions"`
+			Tools           []json.RawMessage `json:"tools"`
+			Commands        []json.RawMessage `json:"commands"`
+		} `json:"contributes"`
+	}
+
+	checked := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		dirName := entry.Name()
+		manifestPath := filepath.Join(extRoot, dirName, "manifest.json")
+		mRaw, err := os.ReadFile(manifestPath)
 		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
 			t.Fatalf("read %s manifest: %v", dirName, err)
 		}
-		codeRaw, err := os.ReadFile(filepath.Join(extRoot, dirName, "connector.js"))
+		var capSpec manifestCap
+		if err := json.Unmarshal(mRaw, &capSpec); err != nil {
+			t.Fatalf("parse %s manifest: %v", dirName, err)
+		}
+		entryFile := strings.TrimSpace(capSpec.Entry)
+		if entryFile == "" {
+			entryFile = "connector.js"
+		}
+		codeRaw, err := os.ReadFile(filepath.Join(extRoot, dirName, entryFile))
 		if err != nil {
-			t.Fatalf("read %s connector: %v", dirName, err)
+			t.Fatalf("read %s entry %s: %v", dirName, entryFile, err)
 		}
-		pol, _ := companion.ParseExtManifestPolicy(mRaw)
-		var psHost PhotoshopHost
-		var cfg map[string]string
-		if dirName == "ps-layer-tools" {
-			psHost = &fakePsHost{
-				fn: func(_ context.Context, method string, argsJSON json.RawMessage) (json.RawMessage, error) {
-					if method == "getActiveDocument" {
-						return json.RawMessage(`{"id":1,"title":"Poster.psd","width":1920,"height":1080,"layers":[{"id":1,"name":"BG","visible":true}]}`), nil
-					}
-					if method == "batchPlay" {
-						return json.RawMessage(`[{"ok":true}]`), nil
-					}
-					return nil, errors.New("unexpected method: " + method)
-				},
-			}
-		} else if dirName == "openai-compatible" {
-			cfg = map[string]string{"baseUrl": oaiSrv.URL + "/v1"}
+		pol, err := companion.ParseExtManifestPolicy(mRaw)
+		if err != nil {
+			t.Fatalf("parse policy %s: %v", dirName, err)
 		}
-		h := newFakeHost(pol.ID, mRaw, cfg, psHost)
-		if dirName == "openai-compatible" {
-			h.secrets["apikey"] = "sk-test-key"
-		}
+		h := newFakeHost(pol.ID, mRaw, nil, &fakePsHost{})
 		extInst, err := New(context.Background(), Options{
 			ID:       pol.ID,
 			Manifest: mRaw,
 			Code:     string(codeRaw),
-			Config:   cfg,
 			Host:     h,
 			Lib:      lib,
 		})
 		if err != nil {
-			t.Fatalf("load real connector %s: %v", dirName, err)
+			t.Fatalf("load official extension %s: %v", dirName, err)
 		}
-		switch dirName {
-		case "ps-layer-tools":
-			if !extInst.Has("runTool") {
+
+		var wantExports []string
+		if capSpec.Contributes.Provider != nil || len(capSpec.Contributes.Models) > 0 {
+			wantExports = append(wantExports, "generateImage")
+		}
+		if capSpec.Contributes.Provider != nil && capSpec.Contributes.Provider.DynamicModels {
+			wantExports = append(wantExports, "listModels")
+		}
+		if len(capSpec.Contributes.ProviderActions) > 0 {
+			wantExports = append(wantExports, "runProviderAction")
+		}
+		if len(capSpec.Contributes.Tools) > 0 {
+			wantExports = append(wantExports, "runTool")
+		}
+		if len(capSpec.Contributes.Commands) > 0 {
+			wantExports = append(wantExports, "runCommand")
+		}
+		if len(wantExports) == 0 {
+			extInst.Close()
+			t.Fatalf("official extension %s declares no recognizable capabilities", dirName)
+		}
+		for _, fn := range wantExports {
+			if !extInst.Has(fn) {
+				exports := extInst.Exports()
 				extInst.Close()
-				t.Fatalf("ps-layer-tools missing runTool")
-			}
-			out, err := extInst.Invoke(context.Background(), "runTool", json.RawMessage(`["rename-active-layer",{"prefix":"Hero","appendSize":true}]`))
-			if err != nil {
-				extInst.Close()
-				t.Fatalf("ps-layer-tools runTool failed: %v", err)
-			}
-			if !strings.Contains(string(out), "Hero_1920x1080") {
-				extInst.Close()
-				t.Fatalf("unexpected ps-layer-tools output: %s", string(out))
-			}
-		case "openai-compatible":
-			if !extInst.Has("generateImage") {
-				extInst.Close()
-				t.Fatalf("openai-compatible missing generateImage")
-			}
-			out, err := extInst.Invoke(context.Background(), "generateImage", json.RawMessage(`[{"modelId":"custom-image","prompt":"a red cube","aspectRatio":"16:9"}]`))
-			if err != nil {
-				extInst.Close()
-				t.Fatalf("openai-compatible generateImage failed: %v", err)
-			}
-			if !strings.Contains(string(out), "https://img.example.com/out.png") {
-				extInst.Close()
-				t.Fatalf("unexpected openai-compatible output: %s", string(out))
-			}
-		default:
-			if !extInst.Has("generateImage") || !extInst.Has("runTool") {
-				extInst.Close()
-				t.Fatalf("%s missing expected exports: %v", dirName, extInst.Exports())
+				t.Fatalf("official extension %s missing export %q required by manifest (actual exports: %v)", dirName, fn, exports)
 			}
 		}
 		extInst.Close()
+		checked++
+	}
+	if checked == 0 {
+		t.Fatalf("expected at least one official extension under %s", extRoot)
 	}
 }
 

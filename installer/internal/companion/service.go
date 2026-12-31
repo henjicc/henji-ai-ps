@@ -24,6 +24,7 @@ import (
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/applog"
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
+	"github.com/henjicc/henji-ai-ps/installer/internal/jsonstore"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 )
 
@@ -284,10 +285,13 @@ type HostService struct {
 	emitStatus         func(BridgeStatus)
 	emitPsEvent        func(PsEventPayload)
 
-	prefsMu      sync.Mutex
-	prefs        map[string]string
-	secretKeysMu sync.Mutex
-	secretKeys   map[string]bool
+	prefsMu            sync.Mutex
+	prefs              map[string]string
+	jsSyncedPrefs      map[string]string
+	prefsDiskStamp     string
+	prefsExternalDirty bool
+	secretKeysMu       sync.Mutex
+	secretKeys         map[string]bool
 
 	grantsMu      sync.RWMutex
 	grantedPaths  map[string]bool // granted files or folders from native dialogs
@@ -380,6 +384,7 @@ func NewHostService(opts Options) (*HostService, error) {
 		emitStatus:         emitStatus,
 		emitPsEvent:        emitPsEvent,
 		prefs:              map[string]string{},
+		jsSyncedPrefs:      map[string]string{},
 		secretKeys:         map[string]bool{},
 		grantedPaths:       map[string]bool{},
 		folderTokens:       map[string]string{},
@@ -387,11 +392,14 @@ func NewHostService(opts Options) (*HostService, error) {
 		stopCh:             make(chan struct{}),
 	}
 	s.extState.init(opts.ExtensionRunner, opts.ExtensionToastHandler)
-	s.loadJSON(filepath.Join(configDir, "prefs.json"), &s.prefs)
-	var keyList []string
-	s.loadJSON(filepath.Join(configDir, "secret-keys.json"), &keyList)
-	for _, k := range keyList {
-		s.secretKeys[k] = true
+	prefsPath := filepath.Join(configDir, "prefs.json")
+	if loadedPrefs, rerr := jsonstore.ReadMap(prefsPath); rerr == nil {
+		s.prefs = loadedPrefs
+		s.jsSyncedPrefs = cloneStringMap(loadedPrefs)
+	}
+	s.prefsDiskStamp, _ = jsonstore.FileStamp(prefsPath)
+	if loadedKeys, rerr := jsonstore.ReadStringSet(filepath.Join(configDir, "secret-keys.json")); rerr == nil {
+		s.secretKeys = loadedKeys
 	}
 	s.loadJSON(filepath.Join(configDir, "folder-tokens.json"), &s.folderTokens)
 	for _, p := range s.folderTokens {
@@ -664,42 +672,42 @@ func (s *HostService) loadJSON(path string, dst any) {
 }
 
 func writeJSONAtomic(path string, v any) error {
-	raw, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
+	return jsonstore.WriteJSONAtomic(path, v)
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	cp := make(map[string]string, len(src))
+	for k, v := range src {
+		cp[k] = v
 	}
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
+	return cp
+}
+
+func stringMapsEqual(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
 	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
 	}
-	tmpPath := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		_ = os.Remove(tmpPath)
-		return err
-	}
-	return nil
+	return true
 }
 
 // Init returns initial desktop environment metadata, preferences, proxy config, and Photoshop status.
 func (s *HostService) Init() InitInfo {
 	s.prefsMu.Lock()
-	prefsCopy := make(map[string]string, len(s.prefs))
-	for k, v := range s.prefs {
-		prefsCopy[k] = v
+	prefsPath := filepath.Join(s.configDir, "prefs.json")
+	if stamp, err := jsonstore.FileStamp(prefsPath); err == nil && (stamp != s.prefsDiskStamp || s.prefsExternalDirty) {
+		if disk, rerr := jsonstore.ReadMap(prefsPath); rerr == nil {
+			s.prefs = disk
+			s.prefsDiskStamp = stamp
+		}
 	}
+	prefsCopy := cloneStringMap(s.prefs)
+	s.jsSyncedPrefs = cloneStringMap(s.prefs)
+	s.prefsExternalDirty = false
 	s.prefsMu.Unlock()
 
 	s.psMu.Lock()
@@ -762,25 +770,133 @@ func nodeArch(goarch string) string {
 
 // --- Preferences (uxp.storage.localStorage) ---
 
+// PrefSyncDiff carries external prefs.json changes detected since the main JS prefMap last synced.
+type PrefSyncDiff struct {
+	Changed bool              `json:"changed"`
+	Set     map[string]string `json:"set,omitempty"`
+	Removed []string          `json:"removed,omitempty"`
+}
+
+func (s *HostService) prefsPath() string {
+	return filepath.Join(s.configDir, "prefs.json")
+}
+
+func (s *HostService) secretKeysPath() string {
+	return filepath.Join(s.configDir, "secret-keys.json")
+}
+
 func (s *HostService) PrefSet(key, value string) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	s.prefs[key] = value
-	return writeJSONAtomic(filepath.Join(s.configDir, "prefs.json"), s.prefs)
+	latest, stamp, err := jsonstore.UpdateMap(s.prefsPath(), jsonstore.DefaultLockTimeout, func(disk map[string]string) (bool, error) {
+		if cur, ok := disk[key]; ok && cur == value {
+			return false, nil
+		}
+		disk[key] = value
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	s.jsSyncedPrefs[key] = value
+	s.prefs = latest
+	s.prefsDiskStamp = stamp
+	s.prefsExternalDirty = !stringMapsEqual(s.prefs, s.jsSyncedPrefs)
+	return nil
 }
 
 func (s *HostService) PrefRemove(key string) error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	delete(s.prefs, key)
-	return writeJSONAtomic(filepath.Join(s.configDir, "prefs.json"), s.prefs)
+	latest, stamp, err := jsonstore.UpdateMap(s.prefsPath(), jsonstore.DefaultLockTimeout, func(disk map[string]string) (bool, error) {
+		if _, ok := disk[key]; !ok {
+			return false, nil
+		}
+		delete(disk, key)
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	delete(s.jsSyncedPrefs, key)
+	s.prefs = latest
+	s.prefsDiskStamp = stamp
+	s.prefsExternalDirty = !stringMapsEqual(s.prefs, s.jsSyncedPrefs)
+	return nil
 }
 
 func (s *HostService) PrefClear() error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	s.prefs = map[string]string{}
-	return writeJSONAtomic(filepath.Join(s.configDir, "prefs.json"), s.prefs)
+	latest, stamp, err := jsonstore.UpdateMap(s.prefsPath(), jsonstore.DefaultLockTimeout, func(disk map[string]string) (bool, error) {
+		if len(disk) == 0 {
+			return false, nil
+		}
+		for k := range disk {
+			delete(disk, k)
+		}
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	s.prefs = latest
+	s.jsSyncedPrefs = cloneStringMap(latest)
+	s.prefsDiskStamp = stamp
+	s.prefsExternalDirty = false
+	return nil
+}
+
+// PrefPollChanges checks whether another process updated prefs.json and returns only the keys
+// that differ from the main JS runtime's last synced snapshot. Self-writes update prefsDiskStamp
+// and jsSyncedPrefs synchronously so they never trigger a feedback loop.
+func (s *HostService) PrefPollChanges() PrefSyncDiff {
+	s.prefsMu.Lock()
+	defer s.prefsMu.Unlock()
+
+	stamp, err := jsonstore.FileStamp(s.prefsPath())
+	if err != nil {
+		return PrefSyncDiff{}
+	}
+	if !s.prefsExternalDirty && stamp == s.prefsDiskStamp {
+		return PrefSyncDiff{}
+	}
+
+	disk, err := jsonstore.ReadMap(s.prefsPath())
+	if err != nil {
+		// Never wipe or overwrite a corrupted/unreadable prefs.json; wait until next stat change.
+		s.prefsDiskStamp = stamp
+		s.prefsExternalDirty = false
+		return PrefSyncDiff{}
+	}
+
+	setMap := map[string]string{}
+	var removed []string
+	for k, v := range disk {
+		if prev, ok := s.jsSyncedPrefs[k]; !ok || prev != v {
+			setMap[k] = v
+		}
+	}
+	for k := range s.jsSyncedPrefs {
+		if _, ok := disk[k]; !ok {
+			removed = append(removed, k)
+		}
+	}
+	sort.Strings(removed)
+
+	s.prefs = cloneStringMap(disk)
+	s.jsSyncedPrefs = cloneStringMap(disk)
+	s.prefsDiskStamp = stamp
+	s.prefsExternalDirty = false
+
+	if len(setMap) == 0 && len(removed) == 0 {
+		return PrefSyncDiff{}
+	}
+	return PrefSyncDiff{
+		Changed: true,
+		Set:     setMap,
+		Removed: removed,
+	}
 }
 
 // --- Secrets (uxp.storage.secureStorage backed by mygo.Secrets) ---
@@ -812,8 +928,17 @@ func (s *HostService) SecretSet(key, valueBase64 string) error {
 	if err := s.secrets.Set(key, raw); err != nil {
 		return err
 	}
-	s.secretKeys[key] = true
-	s.persistSecretKeyIndexLocked()
+	list, err := jsonstore.UpdateStringSet(s.secretKeysPath(), jsonstore.DefaultLockTimeout, func(keys map[string]bool) (bool, error) {
+		if keys[key] {
+			return false, nil
+		}
+		keys[key] = true
+		return true, nil
+	})
+	if err != nil {
+		return err
+	}
+	s.replaceSecretKeysLocked(list)
 	return nil
 }
 
@@ -827,16 +952,39 @@ func (s *HostService) SecretRemove(key string) error {
 	if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
 		return err
 	}
-	delete(s.secretKeys, key)
-	s.persistSecretKeyIndexLocked()
+	list, uerr := jsonstore.UpdateStringSet(s.secretKeysPath(), jsonstore.DefaultLockTimeout, func(keys map[string]bool) (bool, error) {
+		if !keys[key] {
+			return false, nil
+		}
+		delete(keys, key)
+		return true, nil
+	})
+	if uerr != nil {
+		return uerr
+	}
+	s.replaceSecretKeysLocked(list)
 	return nil
 }
 
 func (s *HostService) SecretClear() error {
 	s.secretKeysMu.Lock()
 	defer s.secretKeysMu.Unlock()
-	var firstErr error
+
+	diskKeys, rerr := jsonstore.ReadStringSet(s.secretKeysPath())
+	if rerr != nil {
+		return rerr
+	}
+	allKeys := make(map[string]bool, len(s.secretKeys)+len(diskKeys))
 	for k := range s.secretKeys {
+		allKeys[k] = true
+	}
+	for k := range diskKeys {
+		allKeys[k] = true
+	}
+
+	var firstErr error
+	deleted := map[string]bool{}
+	for k := range allKeys {
 		err := s.secrets.Delete(k)
 		if err != nil && !errors.Is(err, mygo.ErrSecretNotFound) {
 			if firstErr == nil {
@@ -844,19 +992,37 @@ func (s *HostService) SecretClear() error {
 			}
 			continue
 		}
-		delete(s.secretKeys, k)
+		deleted[k] = true
 	}
-	s.persistSecretKeyIndexLocked()
+
+	list, uerr := jsonstore.UpdateStringSet(s.secretKeysPath(), jsonstore.DefaultLockTimeout, func(keys map[string]bool) (bool, error) {
+		changed := false
+		for k := range deleted {
+			if keys[k] {
+				delete(keys, k)
+				changed = true
+			}
+		}
+		return changed, nil
+	})
+	if uerr != nil {
+		if firstErr == nil {
+			firstErr = uerr
+		}
+		return firstErr
+	}
+	s.replaceSecretKeysLocked(list)
 	return firstErr
 }
 
-func (s *HostService) persistSecretKeyIndexLocked() {
-	keys := make([]string, 0, len(s.secretKeys))
-	for k := range s.secretKeys {
-		keys = append(keys, k)
+func (s *HostService) replaceSecretKeysLocked(list []string) {
+	next := make(map[string]bool, len(list))
+	for _, k := range list {
+		if strings.TrimSpace(k) != "" {
+			next[k] = true
+		}
 	}
-	sort.Strings(keys)
-	_ = writeJSONAtomic(filepath.Join(s.configDir, "secret-keys.json"), keys)
+	s.secretKeys = next
 }
 
 // --- Sandboxed Filesystem (uxp.storage.localFileSystem) ---
@@ -1479,6 +1645,10 @@ func (s *HostService) preprocessBatchPlayDescriptors(ctx context.Context, host *
 }
 
 func (s *HostService) PsBatchPlay(ctx context.Context, descriptors []any, withState bool) (any, error) {
+	return s.PsBatchPlayWithOptions(ctx, descriptors, withState, "")
+}
+
+func (s *HostService) PsBatchPlayWithOptions(ctx context.Context, descriptors []any, withState bool, historyName string) (any, error) {
 	host, err := s.activeHost()
 	if err != nil {
 		return nil, err
@@ -1487,10 +1657,14 @@ func (s *HostService) PsBatchPlay(ctx context.Context, descriptors []any, withSt
 	defer cancel()
 	prepared, cleanup := s.preprocessBatchPlayDescriptors(ctx, host, descriptors)
 	defer cleanup()
-	res, err := host.RawCall(ctx, "batchPlay", map[string]any{
+	payload := map[string]any{
 		"descriptors": prepared,
 		"withState":   withState,
-	})
+	}
+	if name := strings.TrimSpace(historyName); name != "" {
+		payload["historyName"] = name
+	}
+	res, err := host.RawCall(ctx, "batchPlay", payload)
 	if err == nil && withState {
 		if m, ok := res.(map[string]any); ok && m["state"] != nil {
 			s.psMu.Lock()
@@ -1500,6 +1674,17 @@ func (s *HostService) PsBatchPlay(ctx context.Context, descriptors []any, withSt
 		}
 	}
 	return res, err
+}
+
+// PsGetLayers fetches detailed layer metadata for the active document on demand (for extension ctx.ps.getLayers).
+func (s *HostService) PsGetLayers(ctx context.Context) (any, error) {
+	host, err := s.activeHost()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, refreshLimit)
+	defer cancel()
+	return host.RawCall(ctx, "getLayers", nil)
 }
 
 func (s *HostService) PsDomOp(ctx context.Context, args map[string]any) (any, error) {

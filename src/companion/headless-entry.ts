@@ -26,6 +26,7 @@ import {
   type UxpWebViewElement,
 } from "../webview-bridge/host";
 import {
+  applyExternalPrefsRefresh,
   flushCompanionPersistence,
   syncCompanionLocaleFromHost,
 } from "./host-entry";
@@ -154,7 +155,10 @@ async function bootHeadlessHost(): Promise<void> {
 
   void hydrateComfyUiWorkflows();
   void hydrateExtensions(bridge);
-  startExtensionHotReload(bridge);
+  startExtensionHotReload(bridge, 2500, async ({ extensionsReloaded }) => {
+    const res = await uxpCtrl.syncExternalPrefs();
+    applyExternalPrefsRefresh(res, { bridge, extensionsReloaded });
+  });
   void warmConfiguredProviderEndpoints();
   void initializeTaskHistoryPersistence().catch((error) => {
     console.warn(

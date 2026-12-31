@@ -79,6 +79,12 @@ export interface DesktopPSFullState {
   documents: DesktopDocumentState[];
 }
 
+export interface DesktopPrefSyncDiff {
+  changed: boolean;
+  set?: Record<string, string>;
+  removed?: string[];
+}
+
 export interface DesktopInitInfo {
   platform: string;
   arch: string;

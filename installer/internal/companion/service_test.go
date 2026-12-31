@@ -2,14 +2,17 @@ package companion
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
+	"github.com/henjicc/henji-ai-ps/installer/internal/jsonstore"
 )
 
 type memSecrets struct {
@@ -217,4 +220,134 @@ func TestWindowStatePersistenceSelectionCacheAndReconnectSignal(t *testing.T) {
 
 	// Regression guard: DesktopAPI must bind cleanly via mygo.BindAs without panicking on non-JSON params.
 	mygo.BindAs("DesktopHostTest", svc.API())
+}
+
+func TestPrefPollChangesExternalSyncNoSelfLoopAndPrefClear(t *testing.T) {
+	base := t.TempDir()
+	cfgDir := filepath.Join(base, "cfg")
+	sec := &memSecrets{data: map[string][]byte{}}
+	svc, err := NewHostService(Options{
+		ConfigDir:          cfgDir,
+		DataDir:            filepath.Join(base, "data"),
+		TempDir:            filepath.Join(base, "tmp"),
+		SharedInstallerDir: filepath.Join(base, "shared"),
+		Secrets:            sec,
+		EmitStatus:         func(BridgeStatus) {},
+		EmitPsEvent:        func(PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer svc.Cleanup()
+
+	_ = svc.Init()
+
+	// 1. Self-writes must never trigger a feedback diff on PrefPollChanges.
+	if err := svc.PrefSet("ui_language", "zh"); err != nil {
+		t.Fatalf("PrefSet: %v", err)
+	}
+	if diff := svc.PrefPollChanges(); diff.Changed {
+		t.Fatalf("self PrefSet triggered feedback diff: %+v", diff)
+	}
+
+	// 2. External update on disk is detected once, then stabilizes.
+	prefsPath := filepath.Join(cfgDir, "prefs.json")
+	_, _, err = jsonstore.UpdateMap(prefsPath, jsonstore.DefaultLockTimeout, func(m map[string]string) (bool, error) {
+		m["provider_enabled_fal"] = "true"
+		m["hidden_models"] = `["m1"]`
+		return true, nil
+	})
+	if err != nil {
+		t.Fatalf("external UpdateMap: %v", err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(prefsPath, future, future)
+
+	diff := svc.PrefPollChanges()
+	if !diff.Changed || diff.Set["provider_enabled_fal"] != "true" || diff.Set["hidden_models"] != `["m1"]` {
+		t.Fatalf("expected external diff, got %+v", diff)
+	}
+	if diff2 := svc.PrefPollChanges(); diff2.Changed {
+		t.Fatalf("second poll should be empty, got %+v", diff2)
+	}
+
+	// 3. External edit BEFORE a self-write on a different key: self-write preserves external key
+	//    AND marks external dirty so the next poll still syncs the external key to main JS.
+	_, _, err = jsonstore.UpdateMap(prefsPath, jsonstore.DefaultLockTimeout, func(m map[string]string) (bool, error) {
+		m["provider_enabled_kie"] = "false"
+		delete(m, "hidden_models")
+		return true, nil
+	})
+	if err != nil {
+		t.Fatalf("external UpdateMap 2: %v", err)
+	}
+	if err := svc.PrefSet("default_model", "gpt-image-1"); err != nil {
+		t.Fatalf("PrefSet default_model: %v", err)
+	}
+	diff3 := svc.PrefPollChanges()
+	if !diff3.Changed || diff3.Set["provider_enabled_kie"] != "false" || len(diff3.Removed) != 1 || diff3.Removed[0] != "hidden_models" {
+		t.Fatalf("expected dirty external diff after self-write, got %+v", diff3)
+	}
+	if _, hasSelf := diff3.Set["default_model"]; hasSelf {
+		t.Fatalf("self-written key must not echo back in diff: %+v", diff3)
+	}
+
+	// 4. PrefClear preserves plugin reset semantics and does not echo back.
+	if err := svc.PrefClear(); err != nil {
+		t.Fatalf("PrefClear: %v", err)
+	}
+	if diff4 := svc.PrefPollChanges(); diff4.Changed {
+		t.Fatalf("PrefClear triggered feedback diff: %+v", diff4)
+	}
+	diskAfterClear, err := jsonstore.ReadMap(prefsPath)
+	if err != nil || len(diskAfterClear) != 0 {
+		t.Fatalf("expected empty prefs after PrefClear, got %+v err=%v", diskAfterClear, err)
+	}
+	if err := svc.PrefSet("henji_last_reset_at", "123456"); err != nil {
+		t.Fatalf("PrefSet after PrefClear: %v", err)
+	}
+	diskAfterResetStamp, err := jsonstore.ReadMap(prefsPath)
+	if err != nil || diskAfterResetStamp["henji_last_reset_at"] != "123456" {
+		t.Fatalf("expected post-reset key persisted, got %+v err=%v", diskAfterResetStamp, err)
+	}
+
+	// 5. Corrupted prefs.json is never overwritten and PrefPollChanges does not wipe state.
+	corruptRaw := `{"broken":`
+	if err := os.WriteFile(prefsPath, []byte(corruptRaw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future2 := time.Now().Add(4 * time.Second)
+	_ = os.Chtimes(prefsPath, future2, future2)
+	if diff5 := svc.PrefPollChanges(); diff5.Changed {
+		t.Fatalf("corrupted prefs must not emit diff: %+v", diff5)
+	}
+	if err := svc.PrefSet("any", "val"); !errors.Is(err, jsonstore.ErrCorrupted) {
+		t.Fatalf("expected ErrCorrupted on PrefSet, got %v", err)
+	}
+	if err := svc.PrefClear(); !errors.Is(err, jsonstore.ErrCorrupted) {
+		t.Fatalf("expected ErrCorrupted on PrefClear, got %v", err)
+	}
+	rawCheck, _ := os.ReadFile(prefsPath)
+	if string(rawCheck) != corruptRaw {
+		t.Fatalf("corrupted prefs.json was modified: %q", string(rawCheck))
+	}
+
+	// 6. SecretClear reads disk keys too so externally added secrets are cleaned.
+	secPath := filepath.Join(cfgDir, "secret-keys.json")
+	if err := sec.Set("api_key_ext", []byte("val")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = jsonstore.UpdateStringSet(secPath, jsonstore.DefaultLockTimeout, func(keys map[string]bool) (bool, error) {
+		keys["api_key_ext"] = true
+		return true, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SecretClear(); err != nil {
+		t.Fatalf("SecretClear: %v", err)
+	}
+	if _, gerr := sec.Get("api_key_ext"); gerr == nil {
+		t.Fatal("expected externally indexed secret to be cleared by SecretClear")
+	}
 }

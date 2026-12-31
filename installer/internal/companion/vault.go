@@ -4,13 +4,15 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/jsonstore"
 )
 
 const (
@@ -65,18 +67,20 @@ func (v *localCredentialVault) Set(key string, value []byte) error {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	entries, err := readVaultEntries(v.path)
-	if err != nil {
-		return err
-	}
-	if len(value) == 0 {
-		delete(entries, k)
-	} else {
-		cp := make([]byte, len(value))
-		copy(cp, value)
-		entries[k] = cp
-	}
-	return writeVaultEntriesAtomic(v.path, entries)
+	return jsonstore.WithLock(v.path, jsonstore.DefaultLockTimeout, func() error {
+		entries, err := readVaultEntriesStrict(v.path)
+		if err != nil {
+			return err
+		}
+		if len(value) == 0 {
+			delete(entries, k)
+		} else {
+			cp := make([]byte, len(value))
+			copy(cp, value)
+			entries[k] = cp
+		}
+		return writeVaultEntriesAtomic(v.path, entries)
+	})
 }
 
 func (v *localCredentialVault) Delete(key string) error {
@@ -86,15 +90,17 @@ func (v *localCredentialVault) Delete(key string) error {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	entries, err := readVaultEntries(v.path)
-	if err != nil {
-		return err
-	}
-	if _, exists := entries[k]; !exists {
-		return nil
-	}
-	delete(entries, k)
-	return writeVaultEntriesAtomic(v.path, entries)
+	return jsonstore.WithLock(v.path, jsonstore.DefaultLockTimeout, func() error {
+		entries, err := readVaultEntriesStrict(v.path)
+		if err != nil {
+			return err
+		}
+		if _, exists := entries[k]; !exists {
+			return nil
+		}
+		delete(entries, k)
+		return writeVaultEntriesAtomic(v.path, entries)
+	})
 }
 
 func obfuscateVaultBytes(plain []byte) string {
@@ -134,6 +140,14 @@ func deobfuscateVaultValue(stored string) ([]byte, bool) {
 }
 
 func readVaultEntries(path string) (map[string][]byte, error) {
+	entries, err := readVaultEntriesStrict(path)
+	if errors.Is(err, jsonstore.ErrCorrupted) {
+		return map[string][]byte{}, nil
+	}
+	return entries, err
+}
+
+func readVaultEntriesStrict(path string) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	if strings.TrimSpace(path) == "" {
 		return out, nil
@@ -146,13 +160,12 @@ func readVaultEntries(path string) (map[string][]byte, error) {
 		return nil, err
 	}
 	trimmed := strings.TrimSpace(strings.TrimPrefix(string(raw), "\uFEFF"))
-	if trimmed == "" {
-		return out, nil
+	if trimmed == "" || trimmed[0] != '{' {
+		return nil, fmt.Errorf("parse %s: %w", path, jsonstore.ErrCorrupted)
 	}
 	var env storedVaultEnvelope
 	if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
-		// Corrupted file should not brick startup; treat as empty so fresh writes recover cleanly.
-		return out, nil
+		return nil, fmt.Errorf("parse %s: %w: %v", path, jsonstore.ErrCorrupted, err)
 	}
 	for k, v := range env.Entries {
 		if strings.TrimSpace(k) == "" || v == "" {
@@ -224,53 +237,46 @@ func migrateMacUXPCredentials(srcCredPath, companionConfigDir string) (found int
 	}
 
 	dstVaultPath := filepath.Join(companionConfigDir, localVaultFileName)
-	dstEntries, err := readVaultEntries(dstVaultPath)
-	if err != nil {
-		return found, 0, err
-	}
-
-	for k, v := range srcEntries {
-		if existing, exists := dstEntries[k]; exists && len(existing) > 0 {
-			continue
+	var dstKeys []string
+	if err := jsonstore.WithLock(dstVaultPath, jsonstore.DefaultLockTimeout, func() error {
+		dstEntries, rerr := readVaultEntriesStrict(dstVaultPath)
+		if rerr != nil {
+			return rerr
 		}
-		cp := make([]byte, len(v))
-		copy(cp, v)
-		dstEntries[k] = cp
-		copied++
-	}
-	if copied > 0 {
-		if err := writeVaultEntriesAtomic(dstVaultPath, dstEntries); err != nil {
-			return found, 0, err
+		for k, v := range srcEntries {
+			if existing, exists := dstEntries[k]; exists && len(existing) > 0 {
+				continue
+			}
+			cp := make([]byte, len(v))
+			copy(cp, v)
+			dstEntries[k] = cp
+			copied++
 		}
+		if copied > 0 {
+			if werr := writeVaultEntriesAtomic(dstVaultPath, dstEntries); werr != nil {
+				return werr
+			}
+		}
+		dstKeys = make([]string, 0, len(dstEntries))
+		for k := range dstEntries {
+			dstKeys = append(dstKeys, k)
+		}
+		return nil
+	}); err != nil {
+		return found, copied, err
 	}
 
 	// Keep secret-keys.json synchronized so SecretClear() can wipe migrated keys cleanly.
 	keyIndexPath := filepath.Join(companionConfigDir, "secret-keys.json")
-	keySet := make(map[string]bool, len(dstEntries))
-	if rawKeys, rerr := os.ReadFile(keyIndexPath); rerr == nil {
-		var existingKeys []string
-		if json.Unmarshal(rawKeys, &existingKeys) == nil {
-			for _, k := range existingKeys {
-				if strings.TrimSpace(k) != "" {
-					keySet[k] = true
-				}
+	_, _ = jsonstore.UpdateStringSet(keyIndexPath, jsonstore.DefaultLockTimeout, func(keySet map[string]bool) (bool, error) {
+		added := false
+		for _, k := range dstKeys {
+			if !keySet[k] {
+				keySet[k] = true
+				added = true
 			}
 		}
-	}
-	addedIndex := false
-	for k := range dstEntries {
-		if !keySet[k] {
-			keySet[k] = true
-			addedIndex = true
-		}
-	}
-	if addedIndex {
-		keys := make([]string, 0, len(keySet))
-		for k := range keySet {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		_ = writeJSONAtomic(keyIndexPath, keys)
-	}
+		return added, nil
+	})
 	return found, copied, nil
 }

@@ -26,7 +26,9 @@ const maxExtPlaceImageBytes = 50 << 20 // 50 MiB decoded data URL cap
 // CompanionPsBridge is the subset of companion.HostService used by ctx.ps methods.
 type CompanionPsBridge interface {
 	PsFullState(ctx context.Context) (any, error)
+	PsGetLayers(ctx context.Context) (any, error)
 	PsBatchPlay(ctx context.Context, descriptors []any, withState bool) (any, error)
+	PsBatchPlayWithOptions(ctx context.Context, descriptors []any, withState bool, historyName string) (any, error)
 	PsExportLayerDataUrl(ctx context.Context, req psbridge.ExportLayerDataURLRequest) (*psbridge.ExportDataURLResult, error)
 	PsPlaceCompoundRaw(ctx context.Context, req companion.PlaceCompoundRequest, rawImg, rawMask []byte) (any, error)
 }
@@ -74,6 +76,10 @@ type psFlatLayerItem struct {
 	Kind         string        `json:"kind"`
 	Visible      bool          `json:"visible"`
 	Locked       bool          `json:"locked"`
+	Clipped      bool          `json:"clipped"`
+	HasMask      bool          `json:"hasMask"`
+	HasEffects   bool          `json:"hasEffects"`
+	IsEmpty      bool          `json:"isEmpty"`
 	Selected     bool          `json:"selected"`
 	ParentID     *int          `json:"parentId"`
 	Depth        int           `json:"depth"`
@@ -167,19 +173,20 @@ func (p *CompanionPhotoshopHost) getActiveDocument(ctx context.Context) (json.Ra
 }
 
 func (p *CompanionPhotoshopHost) getLayers(ctx context.Context) (json.RawMessage, error) {
-	doc, err := p.fetchActiveDoc(ctx)
+	raw, err := p.bridge.PsGetLayers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if doc == nil {
+	payload, ok := raw.(map[string]any)
+	if !ok || payload == nil {
 		return json.RawMessage("[]"), nil
 	}
 	selectedSet := map[int]bool{}
-	for _, id := range psIntSliceFromAny(doc["activeLayerIds"]) {
+	for _, id := range psIntSliceFromAny(payload["activeLayerIds"]) {
 		selectedSet[id] = true
 	}
 
-	rawLayers, _ := doc["layers"].([]any)
+	rawLayers, _ := payload["layers"].([]any)
 	out := make([]psFlatLayerItem, 0, len(rawLayers))
 
 	var walk func(list []any, parentID *int, depth int)
@@ -191,8 +198,11 @@ func (p *CompanionPhotoshopHost) getLayers(ctx context.Context) (json.RawMessage
 			}
 			id := psIntFromAny(lm["id"])
 			isBg := psBoolOrDefault(lm["isBackgroundLayer"], false) || psBoolOrDefault(lm["isBackground"], false)
-			// host.jsx readLayerTree does not currently expose per-layer lock flags for non-background layers.
 			locked := psBoolOrDefault(lm["locked"], isBg)
+			hasMask := psBoolOrDefault(lm["hasUserMask"], false) || psBoolOrDefault(lm["hasVectorMask"], false)
+			if _, explicit := lm["hasMask"]; explicit {
+				hasMask = psBoolOrDefault(lm["hasMask"], hasMask)
+			}
 			var pID *int
 			if parentID != nil {
 				v := *parentID
@@ -204,6 +214,10 @@ func (p *CompanionPhotoshopHost) getLayers(ctx context.Context) (json.RawMessage
 				Kind:         psStringFromAny(lm["kind"]),
 				Visible:      psBoolOrDefault(lm["visible"], true),
 				Locked:       locked,
+				Clipped:      psBoolOrDefault(lm["clipped"], false),
+				HasMask:      hasMask,
+				HasEffects:   psBoolOrDefault(lm["hasEffects"], false),
+				IsEmpty:      psBoolOrDefault(lm["isEmpty"], false),
 				Selected:     selectedSet[id],
 				ParentID:     pID,
 				Depth:        depth,
@@ -234,9 +248,24 @@ func (p *CompanionPhotoshopHost) batchPlay(ctx context.Context, argsJSON json.Ra
 	if descriptors == nil {
 		descriptors = []any{}
 	}
-	// Note: options.historyName is accepted by protocol, while current psbridge host.jsx batchPlay
-	// executes descriptors without suspendHistory wrapping; pass through without breaking callers.
-	res, err := p.bridge.PsBatchPlay(ctx, descriptors, false)
+	var opts struct {
+		HistoryName string `json:"historyName"`
+	}
+	if len(rawArgs) >= 2 && len(rawArgs[1]) > 0 && string(rawArgs[1]) != "null" {
+		if err := json.Unmarshal(rawArgs[1], &opts); err != nil {
+			return nil, fmt.Errorf("解析 batchPlay options 失败：%w", err)
+		}
+	}
+	historyName := strings.TrimSpace(opts.HistoryName)
+	var (
+		res any
+		err error
+	)
+	if historyName != "" {
+		res, err = p.bridge.PsBatchPlayWithOptions(ctx, descriptors, false, historyName)
+	} else {
+		res, err = p.bridge.PsBatchPlay(ctx, descriptors, false)
+	}
 	if err != nil {
 		return nil, err
 	}

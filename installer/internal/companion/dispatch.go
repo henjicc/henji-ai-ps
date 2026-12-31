@@ -80,6 +80,8 @@ func (s *HostService) DispatchDesktopCall(ctx context.Context, method string, ar
 		return nil, s.PrefRemove(k)
 	case "DesktopHost.PrefClear":
 		return nil, s.PrefClear()
+	case "DesktopHost.PrefPollChanges":
+		return s.PrefPollChanges(), nil
 	case "DesktopHost.SecretGet":
 		k, err := argAt[string](rawArgs, 0)
 		if err != nil {

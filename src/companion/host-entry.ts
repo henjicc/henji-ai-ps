@@ -2,9 +2,14 @@ import {
   registerWebViewImageDecoder,
   type WebViewImageDecoder,
 } from "../core/media/in-memory-frame";
+import { ModelManager } from "../core/models/model-manager";
 import { initLanguageFromHost, setLanguage } from "../i18n";
 import { warmConfiguredProviderEndpoints } from "../infrastructure/ai-sdk";
 import { hydrateComfyUiWorkflows } from "../infrastructure/comfyui";
+import {
+  hydrateExtensions,
+  startExtensionHotReload,
+} from "../infrastructure/extensions/runtime";
 import { getSavedLanguage } from "../infrastructure/storage";
 import { applyPendingPluginResetIfNeeded } from "../infrastructure/storage/plugin-reset";
 import { photoshop } from "../globals";
@@ -20,8 +25,14 @@ import {
 import {
   attachWebViewHost,
   notifyCanvasStateChanged,
+  scheduleSnapshotBroadcast,
   type UxpWebViewElement,
 } from "../webview-bridge/host";
+import type { MyGoBridge } from "./types";
+import {
+  dispatchExternalPrefsRefresh,
+  type ExternalPrefsSyncResult,
+} from "./uxp-shim";
 
 const DOCUMENT_SYNC_EVENTS = new Set([
   "open",
@@ -141,6 +152,40 @@ export function syncCompanionLocaleFromHost(locale?: string): void {
   }
 }
 
+export interface ExternalPrefsRefreshOptions {
+  bridge?: MyGoBridge;
+  extensionsReloaded?: boolean;
+}
+
+/** Refresh model toggles, provider toggles, extension models, and UI snapshot after
+ *  external edits to prefs.json have been merged into prefMap. */
+export function applyExternalPrefsRefresh(
+  syncResult: ExternalPrefsSyncResult,
+  options?: ExternalPrefsRefreshOptions,
+): void {
+  dispatchExternalPrefsRefresh(syncResult, {
+    extensionsReloaded: options?.extensionsReloaded,
+    onLanguageChange: () => {
+      const saved = getSavedLanguage();
+      if (saved === "zh" || saved === "en") {
+        setLanguage(saved);
+        useAppStore.getState().setLanguage(saved);
+      }
+    },
+    onModelAvailabilityChange: () => {
+      ModelManager.handleProviderAvailabilityChange();
+    },
+    onHydrateExtensions: () => {
+      if (options?.bridge) {
+        void hydrateExtensions(options.bridge);
+      }
+    },
+    onBroadcastSnapshot: () => {
+      scheduleSnapshotBroadcast();
+    },
+  });
+}
+
 /** Direct in-process Chromium `createImageBitmap` decoder for Desktop Companion
  * host runtime: avoids base64 + iframe postMessage copies and decodes full-res
  * PNG/JPEG/WebP natively in C++. */
@@ -244,6 +289,29 @@ export async function startCompanionHostRuntime(
   useAppStore.getState().setLanguage(initialLang);
 
   void hydrateComfyUiWorkflows();
+  const bridge = (
+    globalThis as typeof globalThis & { mygo?: MyGoBridge }
+  ).mygo;
+  const syncExternalPrefs = (
+    globalThis as typeof globalThis & {
+      __HENJI_DESKTOP_HOST__?: {
+        syncExternalPrefs?: () => Promise<ExternalPrefsSyncResult>;
+      };
+    }
+  ).__HENJI_DESKTOP_HOST__?.syncExternalPrefs;
+  if (bridge) {
+    void hydrateExtensions(bridge);
+    startExtensionHotReload(
+      bridge,
+      2500,
+      syncExternalPrefs
+        ? async ({ extensionsReloaded }) => {
+            const res = await syncExternalPrefs();
+            applyExternalPrefsRefresh(res, { bridge, extensionsReloaded });
+          }
+        : undefined,
+    );
+  }
   void warmConfiguredProviderEndpoints();
   void initializeTaskHistoryPersistence().catch((error) => {
     console.warn(

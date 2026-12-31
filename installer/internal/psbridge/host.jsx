@@ -316,8 +316,93 @@ $.global.henji = (function () {
         return { count: count, hasBg: hasBg };
     }
 
+    function readBoundsObjectStrict(desc, propName) {
+        try {
+            var pid = s(propName);
+            if (!desc.hasKey(pid)) return null;
+            var b = desc.getObjectValue(pid);
+            if (!b) return null;
+            var l = readRectNumber(b, c("Left"));
+            var t = readRectNumber(b, c("Top "));
+            var r = readRectNumber(b, c("Rght"));
+            var bt = readRectNumber(b, c("Btom"));
+            if (l === null || t === null || r === null || bt === null) return null;
+            return { width: r - l, height: bt - t };
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function readLayerLocked(ld, isBg) {
+        if (isBg) return true;
+        try {
+            if (ld.hasKey(s("layerLocking"))) {
+                var lockDesc = ld.getObjectValue(s("layerLocking"));
+                if (lockDesc) {
+                    var lockKeys = [
+                        "protectAll",
+                        "protectComposite",
+                        "protectPosition",
+                        "protectTransparency",
+                        "protectArtboardAutonest"
+                    ];
+                    for (var k = 0; k < lockKeys.length; k++) {
+                        var kid = s(lockKeys[k]);
+                        if (lockDesc.hasKey(kid) && lockDesc.getBoolean(kid)) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        } catch (eL) {}
+        return false;
+    }
+
+    function readLayerClipped(ld) {
+        try {
+            if (ld.hasKey(s("group"))) {
+                return ld.getBoolean(s("group"));
+            }
+        } catch (eCl) {}
+        return false;
+    }
+
+    function readHasEffects(ld) {
+        try {
+            if (!ld.hasKey(s("layerEffects"))) return false;
+            var fx = ld.getObjectValue(s("layerEffects"));
+            if (!fx) return false;
+            var cnt = fx.count;
+            if (cnt <= 0) return false;
+            if (cnt === 1 && fx.getKey(0) === s("scale")) return false;
+            return true;
+        } catch (eFx) {}
+        return false;
+    }
+
+    function readIsEmptyPixelLayer(ld, sec, kindCode, isBg, isAb) {
+        if (sec !== "layerSectionContent") return false;
+        if (kindCode !== 1 || isBg || isAb) return false;
+        try {
+            if (ld.hasKey(s("textKey")) || ld.hasKey(s("smartObject")) ||
+                ld.hasKey(s("smartObjectMore")) || ld.hasKey(s("adjustment"))) {
+                return false;
+            }
+            var bNoFx = readBoundsObjectStrict(ld, "boundsNoEffects");
+            if (bNoFx !== null) {
+                return bNoFx.width === 0 && bNoFx.height === 0;
+            }
+            var bMain = readBoundsObjectStrict(ld, "bounds");
+            if (bMain !== null) {
+                return bMain.width === 0 && bMain.height === 0;
+            }
+        } catch (eEm) {}
+        return false;
+    }
+
     // 用 ActionDescriptor 线性扫描图层树，大文档（上百图层）下比遍历 DOM 快一个数量级。
-    function readLayerTree(docId) {
+    // detailed 仅在扩展显式调用 getLayers 时启用，避免拖慢常规 fullState 同步。
+    function readLayerTree(docId, detailed) {
         var root = [];
         try {
             var hdr = readDocLayerHeader(docId);
@@ -365,6 +450,13 @@ $.global.henji = (function () {
                     isArtboard: isAb,
                     bounds: readBoundsDesc(ld)
                 };
+                if (detailed) {
+                    node.locked = readLayerLocked(ld, isBg);
+                    node.clipped = readLayerClipped(ld);
+                    node.hasMask = hasUM || hasVM;
+                    node.hasEffects = readHasEffects(ld);
+                    node.isEmpty = readIsEmptyPixelLayer(ld, sec, kindCode, isBg, isAb);
+                }
                 if (abBounds) node.artboardBounds = abBounds;
                 var currentList = stack[stack.length - 1];
                 currentList.push(node);
@@ -375,6 +467,19 @@ $.global.henji = (function () {
             }
         } catch (e) {}
         return root;
+    }
+
+    function getLayers() {
+        if (!app.documents.length || !app.activeDocument) {
+            return { activeLayerIds: [], layers: [] };
+        }
+        return inPixels(function () {
+            var doc = app.activeDocument;
+            return {
+                activeLayerIds: readActiveLayerIds(doc.id),
+                layers: readLayerTree(doc.id, true)
+            };
+        });
     }
 
     function state() {
@@ -643,50 +748,135 @@ $.global.henji = (function () {
         return arr.length > 0 && arr[0] && arr[0]._property === "selection";
     }
 
+    function runBatchPlayStep(item) {
+        if (!item || !item._obj) {
+            return {
+                failed: true,
+                message: "Missing _obj in batchPlay descriptor",
+                value: { _obj: "error", message: "Missing _obj in batchPlay descriptor", result: -1 }
+            };
+        }
+        try {
+            if (item._obj === "get") {
+                var ref = buildRef(item._target || item["null"]);
+                var got = executeActionGet(ref);
+                var mapped = fromDescriptor(got);
+                if (isSelectionPropertyGet(item) && !mapped.hasOwnProperty("selection")) {
+                    return { failed: false, value: {} };
+                }
+                return { failed: false, value: mapped };
+            }
+            if (item._obj === "exportSelectionAsFileTypePressed" && item.destFolder) {
+                var expTarget = (item._target instanceof Array) ? item._target[0] : item._target;
+                var expLayerId = (expTarget && typeof expTarget._id === "number") ? expTarget._id : activeLayerId();
+                var folderPath = String(item.destFolder).replace(/[\\\/]+$/, "");
+                var outPath = folderPath + "/layer_" + expLayerId + ".png";
+                captureLayerPng({
+                    documentId: app.activeDocument ? app.activeDocument.id : 0,
+                    layerId: expLayerId,
+                    path: outPath,
+                    trimTransparent: true
+                });
+                return { failed: false, value: {} };
+            }
+            var ad = buildDescriptor(item);
+            var res = executeAction(toID(item._obj), ad, DialogModes.NO);
+            return { failed: false, value: res ? fromDescriptor(res) : {} };
+        } catch (e) {
+            if (isSelectionPropertyGet(item)) {
+                return { failed: false, value: {} };
+            }
+            var msg = String(e.message || e);
+            return {
+                failed: true,
+                message: msg,
+                value: { _obj: "error", message: msg, result: e.number || -1 }
+            };
+        }
+    }
+
     function batchPlay(args) {
         var descriptors = args && args.descriptors ? args.descriptors : [];
         var withState = args && args.withState === true;
-        var results = [];
-        for (var i = 0; i < descriptors.length; i++) {
-            var item = descriptors[i];
-            if (!item || !item._obj) {
-                results.push({ _obj: "error", message: "Missing _obj in batchPlay descriptor", result: -1 });
-                continue;
+        var historyName = (args && typeof args.historyName === "string")
+            ? args.historyName.replace(/^\s+|\s+$/g, "")
+            : "";
+
+        if (historyName) {
+            if (!descriptors.length) {
+                return {
+                    results: [],
+                    state: withState ? fullState() : null
+                };
             }
-            try {
-                if (item._obj === "get") {
-                    var ref = buildRef(item._target || item["null"]);
-                    var got = executeActionGet(ref);
-                    var mapped = fromDescriptor(got);
-                    if (isSelectionPropertyGet(item) && !mapped.hasOwnProperty("selection")) {
-                        results.push({});
-                    } else {
-                        results.push(mapped);
+            if (!app.documents.length || !app.activeDocument) {
+                throw new Error("没有打开的文档，无法合并历史记录");
+            }
+            var doc = app.activeDocument;
+            var preHistId = 0;
+            try { preHistId = historyId(); } catch (ePreH) {}
+
+            var batchState = {
+                results: [],
+                completed: 0,
+                failedIndex: -1,
+                failMessage: ""
+            };
+            var prevJob = $.global.henjiJob;
+            $.global.henjiJob = {
+                run: function () {
+                    for (var i = 0; i < descriptors.length; i++) {
+                        var step = runBatchPlayStep(descriptors[i]);
+                        if (step.failed) {
+                            batchState.failedIndex = i;
+                            batchState.failMessage = step.message || "batchPlay step failed";
+                            throw new Error(batchState.failMessage);
+                        }
+                        batchState.results.push(step.value);
+                        batchState.completed = i + 1;
                     }
-                } else if (item._obj === "exportSelectionAsFileTypePressed" && item.destFolder) {
-                    var expTarget = (item._target instanceof Array) ? item._target[0] : item._target;
-                    var expLayerId = (expTarget && typeof expTarget._id === "number") ? expTarget._id : activeLayerId();
-                    var folderPath = String(item.destFolder).replace(/[\\\/]+$/, "");
-                    var outPath = folderPath + "/layer_" + expLayerId + ".png";
-                    captureLayerPng({
-                        documentId: app.activeDocument ? app.activeDocument.id : 0,
-                        layerId: expLayerId,
-                        path: outPath,
-                        trimTransparent: true
-                    });
-                    results.push({});
-                } else {
-                    var ad = buildDescriptor(item);
-                    var res = executeAction(toID(item._obj), ad, DialogModes.NO);
-                    results.push(res ? fromDescriptor(res) : {});
                 }
-            } catch (e) {
-                if (isSelectionPropertyGet(item)) {
-                    results.push({});
+            };
+            try {
+                doc.suspendHistory(historyName, "$.global.henjiJob.run()");
+            } catch (eBatch) {
+                var rolledBack = false;
+                if (preHistId > 0) {
+                    try {
+                        if (historyId() === preHistId) {
+                            rolledBack = true;
+                        } else if (selectHistoryById(preHistId)) {
+                            rolledBack = true;
+                        }
+                    } catch (eRb) {}
+                }
+                var failIdx = batchState.failedIndex >= 0 ? batchState.failedIndex : batchState.completed;
+                var baseMsg = batchState.failMessage || String(eBatch.message || eBatch);
+                var detail = "batchPlay 第 " + (failIdx + 1) + "/" + descriptors.length + " 步执行失败：" + baseMsg;
+                if (batchState.completed > 0) {
+                    detail += rolledBack
+                        ? "（前 " + batchState.completed + " 步已部分执行，已回滚到执行前状态）"
+                        : "（前 " + batchState.completed + " 步已部分执行，未能自动回滚到执行前状态）";
                 } else {
-                    results.push({ _obj: "error", message: String(e.message || e), result: e.number || -1 });
+                    detail += "（未产生前置部分执行）";
+                }
+                throw new Error(detail);
+            } finally {
+                if (prevJob === undefined) {
+                    delete $.global.henjiJob;
+                } else {
+                    $.global.henjiJob = prevJob;
                 }
             }
+            return {
+                results: batchState.results,
+                state: withState ? fullState() : null
+            };
+        }
+
+        var results = [];
+        for (var j = 0; j < descriptors.length; j++) {
+            results.push(runBatchPlayStep(descriptors[j]).value);
         }
         return {
             results: results,
@@ -1877,6 +2067,7 @@ $.global.henji = (function () {
     var api = {
         state: state,
         fullState: fullState,
+        getLayers: getLayers,
         batchPlay: batchPlay,
         capture: capture,
         capturePixels: capturePixels,

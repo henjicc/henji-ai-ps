@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createProxiedFetch } from "./net-proxy";
 import { createDesktopPhotoshop } from "./ps-shim";
-import type { DesktopInitInfo, MyGoBridge } from "./types";
-import { createDesktopUxpAndOs } from "./uxp-shim";
+import type { DesktopInitInfo, DesktopPrefSyncDiff, MyGoBridge } from "./types";
+import { createDesktopUxpAndOs, dispatchExternalPrefsRefresh } from "./uxp-shim";
 
 function createFakeInit(): DesktopInitInfo {
   return {
@@ -670,5 +670,135 @@ describe("companion desktop adapters", () => {
     expect(target.activeLayers[0]?.id).toBe(201);
     // Even the held `artboardProxy` reflects its newly nested child layer live!
     expect(artboardProxy.layers?.map((l: { id: number }) => l.id)).toEqual([201]);
+  });
+
+  it("syncs external prefs.json diffs into prefMap without self-write feedback loops and refreshes UI", async () => {
+    const rpcCalls: Array<{ method: string; args: unknown[] }> = [];
+    let nextDiff: DesktopPrefSyncDiff = { changed: false };
+    let secretLookupCount = 0;
+    let resolveDelayedPoll: ((d: DesktopPrefSyncDiff) => void) | null = null;
+
+    const bridge: MyGoBridge = {
+      async call<T>(method: string, ...args: unknown[]): Promise<T> {
+        rpcCalls.push({ method, args });
+        if (method === "DesktopHost.PrefPollChanges") {
+          if (resolveDelayedPoll) {
+            return await new Promise<T>((resolve) => {
+              const fn = resolveDelayedPoll!;
+              resolveDelayedPoll = (d) => {
+                fn(d);
+                resolve(d as T);
+              };
+            });
+          }
+          const cur = nextDiff;
+          nextDiff = { changed: false };
+          return cur as T;
+        }
+        if (method === "DesktopHost.SecretGet") {
+          secretLookupCount += 1;
+          return "" as T;
+        }
+        return undefined as T;
+      },
+      on: () => () => {},
+    };
+
+    const init = createFakeInit();
+    init.prefs = {
+      provider_enabled_fal: "false",
+      hidden_models: '["old-model"]',
+      keep_me: "1",
+      remove_me: "bye",
+    };
+
+    const ctrl = createDesktopUxpAndOs(bridge, init);
+    const storage = ctrl.uxp.storage as {
+      localStorage: Storage;
+      secureStorage: { getItem: (k: string) => Promise<Uint8Array | null> };
+    };
+
+    // Prime secret cache for fal and unrelated kie.
+    await storage.secureStorage.getItem("api_key_fal");
+    await storage.secureStorage.getItem("api_key_kie");
+    expect(secretLookupCount).toBe(2);
+
+    // 1. External edits from Manager (provider toggle + model toggle + ext config + key removal).
+    nextDiff = {
+      changed: true,
+      set: {
+        provider_enabled_fal: "true",
+        hidden_models: '["ext:acme:m1"]',
+        ext_cfg_acme: '{"endpoint":"https://example.com"}',
+      },
+      removed: ["remove_me"],
+    };
+
+    const syncRes = await ctrl.syncExternalPrefs();
+    expect(syncRes.changed).toBe(true);
+    expect(syncRes.changedKeys.sort()).toEqual([
+      "ext_cfg_acme",
+      "hidden_models",
+      "provider_enabled_fal",
+    ]);
+    expect(syncRes.removedKeys).toEqual(["remove_me"]);
+
+    // prefMap reflects all external updates without echoing any PrefSet / PrefRemove back to Go.
+    expect(storage.localStorage.getItem("provider_enabled_fal")).toBe("true");
+    expect(storage.localStorage.getItem("hidden_models")).toBe('["ext:acme:m1"]');
+    expect(storage.localStorage.getItem("ext_cfg_acme")).toBe('{"endpoint":"https://example.com"}');
+    expect(storage.localStorage.getItem("keep_me")).toBe("1");
+    expect(storage.localStorage.getItem("remove_me")).toBeNull();
+    expect(
+      rpcCalls.filter(
+        (c) =>
+          c.method === "DesktopHost.PrefSet" ||
+          c.method === "DesktopHost.PrefRemove" ||
+          c.method === "DesktopHost.PrefClear",
+      ),
+    ).toHaveLength(0);
+
+    // Only fal's secret cache entry was invalidated, not unrelated kie.
+    await storage.secureStorage.getItem("api_key_kie");
+    expect(secretLookupCount).toBe(2);
+    await storage.secureStorage.getItem("api_key_fal");
+    expect(secretLookupCount).toBe(3);
+
+    // 2. Refresh dispatcher notifies model manager, snapshot broadcast, and extension hydration.
+    const onModel = vi.fn();
+    const onBroadcast = vi.fn();
+    const onHydrate = vi.fn();
+    dispatchExternalPrefsRefresh(syncRes, {
+      extensionsReloaded: false,
+      onModelAvailabilityChange: onModel,
+      onBroadcastSnapshot: onBroadcast,
+      onHydrateExtensions: onHydrate,
+    });
+    expect(onModel).toHaveBeenCalledTimes(1);
+    expect(onBroadcast).toHaveBeenCalledTimes(1);
+    expect(onHydrate).toHaveBeenCalledTimes(1);
+
+    // When ExtRevision already reloaded extensions in the same tick, do not double-hydrate.
+    onHydrate.mockClear();
+    dispatchExternalPrefsRefresh(syncRes, {
+      extensionsReloaded: true,
+      onModelAvailabilityChange: onModel,
+      onBroadcastSnapshot: onBroadcast,
+      onHydrateExtensions: onHydrate,
+    });
+    expect(onHydrate).not.toHaveBeenCalled();
+
+    // 3. In-flight local write during poll must not be clobbered by stale poll response.
+    resolveDelayedPoll = () => {};
+    const pendingPoll = ctrl.syncExternalPrefs();
+    storage.localStorage.setItem("hidden_models", '["local-newest"]');
+    resolveDelayedPoll({
+      changed: true,
+      set: { hidden_models: '["stale-external"]', other_ext: "yes" },
+    });
+    const racedRes = await pendingPoll;
+    expect(storage.localStorage.getItem("hidden_models")).toBe('["local-newest"]');
+    expect(storage.localStorage.getItem("other_ext")).toBe("yes");
+    expect(racedRes.changedKeys).toEqual(["other_ext"]);
   });
 });

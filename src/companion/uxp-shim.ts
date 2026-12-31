@@ -7,6 +7,7 @@ import type {
   DesktopBridgeStatus,
   DesktopFsEntryInfo,
   DesktopInitInfo,
+  DesktopPrefSyncDiff,
   MyGoBridge,
 } from "./types";
 
@@ -171,11 +172,76 @@ class DesktopFsEntry {
   }
 }
 
+export interface ExternalPrefsSyncResult {
+  changed: boolean;
+  changedKeys: string[];
+  removedKeys: string[];
+}
+
+export interface ExternalPrefsRefreshCallbacks {
+  extensionsReloaded?: boolean;
+  onModelAvailabilityChange: () => void;
+  onBroadcastSnapshot: () => void;
+  onHydrateExtensions?: () => void;
+  onLanguageChange?: () => void;
+}
+
+const MODEL_REFRESH_EXACT_KEYS = new Set([
+  "hidden_models",
+  "hidden_models_preset_version",
+  "default_model",
+  "default_edit_model",
+  "default_gen_model",
+  "erase_model_id",
+  "comfyui_config",
+]);
+
+/** Dispatch targeted UI refresh callbacks based on which pref keys changed externally. */
+export function dispatchExternalPrefsRefresh(
+  syncResult: ExternalPrefsSyncResult,
+  callbacks: ExternalPrefsRefreshCallbacks,
+): void {
+  if (!syncResult.changed) return;
+  const allKeys = [...syncResult.changedKeys, ...syncResult.removedKeys];
+  if (allKeys.length === 0) return;
+
+  let needsModelRefresh = false;
+  let needsExtensionHydrate = false;
+  let needsLanguageSync = false;
+
+  for (const key of allKeys) {
+    if (
+      MODEL_REFRESH_EXACT_KEYS.has(key) ||
+      key.startsWith("provider_enabled_")
+    ) {
+      needsModelRefresh = true;
+    }
+    if (key.startsWith("ext_cfg_")) {
+      needsExtensionHydrate = true;
+    }
+    if (key === "ui_language") {
+      needsLanguageSync = true;
+    }
+  }
+
+  if (needsLanguageSync) {
+    callbacks.onLanguageChange?.();
+  }
+  if (needsModelRefresh) {
+    callbacks.onModelAvailabilityChange();
+  }
+  if (needsExtensionHydrate && !callbacks.extensionsReloaded) {
+    callbacks.onHydrateExtensions?.();
+  }
+  callbacks.onBroadcastSnapshot();
+}
+
 export interface DesktopUxpController {
   uxp: Record<string, unknown>;
   os: Record<string, unknown>;
   updateHostVersion: (status: DesktopBridgeStatus) => void;
   flushPrefs: () => Promise<void>;
+  syncExternalPrefs: () => Promise<ExternalPrefsSyncResult>;
 }
 
 export function createDesktopUxpAndOs(
@@ -188,6 +254,9 @@ export function createDesktopUxpAndOs(
   // When idle, start the first op synchronously so single writes incur zero microtask lag.
   let prefWriteChain: Promise<void> = Promise.resolve();
   let prefWritesPending = 0;
+  let activePollDirtyKeys: Set<string> | null = null;
+  let activePollCleared = false;
+  let inFlightPrefPoll: Promise<ExternalPrefsSyncResult> | null = null;
   const enqueuePrefWrite = (op: () => Promise<unknown>, label: string): void => {
     const startNow = prefWritesPending === 0;
     prefWritesPending += 1;
@@ -221,14 +290,19 @@ export function createDesktopUxpAndOs(
     setItem(key: string, value: string): void {
       const str = String(value);
       prefMap.set(key, str);
+      activePollDirtyKeys?.add(key);
       enqueuePrefWrite(() => bridge.call("DesktopHost.PrefSet", key, str), "PrefSet");
     },
     removeItem(key: string): void {
       prefMap.delete(key);
+      activePollDirtyKeys?.add(key);
       enqueuePrefWrite(() => bridge.call("DesktopHost.PrefRemove", key), "PrefRemove");
     },
     clear(): void {
       prefMap.clear();
+      if (activePollDirtyKeys) {
+        activePollCleared = true;
+      }
       enqueuePrefWrite(() => bridge.call("DesktopHost.PrefClear"), "PrefClear");
     },
   };
@@ -445,10 +519,79 @@ export function createDesktopUxpAndOs(
     homedir: () => init.homeDir || "",
   };
 
+  const invalidateProviderSecretCache = (key: string): void => {
+    let providerId = "";
+    if (key.startsWith("provider_enabled_")) {
+      providerId = key.slice("provider_enabled_".length).trim().toLowerCase();
+    } else if (key.startsWith("llm_provider_enabled_")) {
+      providerId = key.slice("llm_provider_enabled_".length).trim().toLowerCase();
+    }
+    if (!providerId) return;
+    secretVersion += 1;
+    secretCache.delete(`api_key_${providerId}`);
+    secretCache.delete(`llm_api_key_${providerId}`);
+    inFlightSecretGets.delete(`api_key_${providerId}`);
+    inFlightSecretGets.delete(`llm_api_key_${providerId}`);
+  };
+
+  const syncExternalPrefs = async (): Promise<ExternalPrefsSyncResult> => {
+    if (inFlightPrefPoll) return inFlightPrefPoll;
+    inFlightPrefPoll = (async () => {
+      if (prefWritesPending > 0) {
+        await prefWriteChain;
+      }
+      const dirtyKeys = new Set<string>();
+      activePollDirtyKeys = dirtyKeys;
+      activePollCleared = false;
+      let diff: DesktopPrefSyncDiff | null = null;
+      try {
+        diff = await bridge.call<DesktopPrefSyncDiff>(
+          "DesktopHost.PrefPollChanges",
+        );
+      } finally {
+        activePollDirtyKeys = null;
+      }
+      if (activePollCleared || !diff?.changed) {
+        return { changed: false, changedKeys: [], removedKeys: [] };
+      }
+      const changedKeys: string[] = [];
+      const removedKeys: string[] = [];
+      if (diff.set && typeof diff.set === "object") {
+        for (const [k, v] of Object.entries(diff.set)) {
+          if (dirtyKeys.has(k)) continue;
+          const str = String(v);
+          if (prefMap.get(k) !== str) {
+            prefMap.set(k, str);
+            changedKeys.push(k);
+            invalidateProviderSecretCache(k);
+          }
+        }
+      }
+      if (Array.isArray(diff.removed)) {
+        for (const k of diff.removed) {
+          if (dirtyKeys.has(k)) continue;
+          if (prefMap.delete(k)) {
+            removedKeys.push(k);
+            invalidateProviderSecretCache(k);
+          }
+        }
+      }
+      return {
+        changed: changedKeys.length > 0 || removedKeys.length > 0,
+        changedKeys,
+        removedKeys,
+      };
+    })().finally(() => {
+      inFlightPrefPoll = null;
+    });
+    return inFlightPrefPoll;
+  };
+
   return {
     uxp,
     os,
     flushPrefs: () => prefWriteChain,
+    syncExternalPrefs,
     updateHostVersion(status: DesktopBridgeStatus) {
       if (status.psVersion) {
         hostInfo.version = status.psVersion;

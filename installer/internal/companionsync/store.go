@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
+	"github.com/henjicc/henji-ai-ps/installer/internal/jsonstore"
 )
 
 // Store reads and writes the exact same prefs.json and OS credential store used by
@@ -18,6 +19,14 @@ type Store struct {
 	extensionsDir string
 	secrets       companion.SecretBackend
 	mu            sync.Mutex
+
+	// Snapshots recorded by readPrefsLocked / readSecretKeysLocked so legacy callers in
+	// companionsync (e.g. extensions.go) automatically apply key-level diffs under the
+	// shared cross-process lock and never clobber corrupted files.
+	lastPrefsBase      map[string]string
+	lastPrefsErr       error
+	lastSecretKeysBase map[string]bool
+	lastSecretKeysErr  error
 }
 
 // DefaultExtensionsDir returns <os.UserConfigDir()>/HenjiAI/extensions.
@@ -80,20 +89,21 @@ func (s *Store) secretKeysPath() string {
 }
 
 func (s *Store) readPrefsLocked() map[string]string {
-	out := map[string]string{}
 	p := s.prefsPath()
 	if p == "" {
-		return out
+		s.lastPrefsBase = nil
+		s.lastPrefsErr = nil
+		return map[string]string{}
 	}
-	raw, err := os.ReadFile(p)
+	data, err := jsonstore.ReadMap(p)
 	if err != nil {
-		return out
+		s.lastPrefsBase = nil
+		s.lastPrefsErr = err
+		return map[string]string{}
 	}
-	_ = json.Unmarshal(raw, &out)
-	if out == nil {
-		out = map[string]string{}
-	}
-	return out
+	s.lastPrefsErr = nil
+	s.lastPrefsBase = cloneStringMap(data)
+	return data
 }
 
 func (s *Store) writePrefsLocked(prefs map[string]string) error {
@@ -101,28 +111,72 @@ func (s *Store) writePrefsLocked(prefs map[string]string) error {
 	if p == "" {
 		return nil
 	}
-	return writeJSONAtomic(p, prefs)
+	if s.lastPrefsErr != nil {
+		err := s.lastPrefsErr
+		s.lastPrefsErr = nil
+		return err
+	}
+	base := s.lastPrefsBase
+	s.lastPrefsBase = nil
+	_, _, err := jsonstore.UpdateMap(p, jsonstore.DefaultLockTimeout, func(disk map[string]string) (bool, error) {
+		changed := false
+		if base != nil {
+			for k := range base {
+				if _, stillPresent := prefs[k]; !stillPresent {
+					if _, onDisk := disk[k]; onDisk {
+						delete(disk, k)
+						changed = true
+					}
+				}
+			}
+			for k, v := range prefs {
+				if prev, existed := base[k]; !existed || prev != v {
+					if cur, ok := disk[k]; !ok || cur != v {
+						disk[k] = v
+						changed = true
+					}
+				}
+			}
+			return changed, nil
+		}
+		for k, v := range prefs {
+			if cur, ok := disk[k]; !ok || cur != v {
+				disk[k] = v
+				changed = true
+			}
+		}
+		return changed, nil
+	})
+	return err
+}
+
+func (s *Store) updatePrefsLocked(mutate func(prefs map[string]string) (bool, error)) error {
+	p := s.prefsPath()
+	if p == "" {
+		return nil
+	}
+	s.lastPrefsBase = nil
+	s.lastPrefsErr = nil
+	_, _, err := jsonstore.UpdateMap(p, jsonstore.DefaultLockTimeout, mutate)
+	return err
 }
 
 func (s *Store) readSecretKeysLocked() map[string]bool {
-	out := map[string]bool{}
 	p := s.secretKeysPath()
 	if p == "" {
-		return out
+		s.lastSecretKeysBase = nil
+		s.lastSecretKeysErr = nil
+		return map[string]bool{}
 	}
-	raw, err := os.ReadFile(p)
+	keys, err := jsonstore.ReadStringSet(p)
 	if err != nil {
-		return out
+		s.lastSecretKeysBase = nil
+		s.lastSecretKeysErr = err
+		return map[string]bool{}
 	}
-	var keys []string
-	if json.Unmarshal(raw, &keys) == nil {
-		for _, k := range keys {
-			if strings.TrimSpace(k) != "" {
-				out[k] = true
-			}
-		}
-	}
-	return out
+	s.lastSecretKeysErr = nil
+	s.lastSecretKeysBase = cloneBoolMap(keys)
+	return keys
 }
 
 func (s *Store) writeSecretKeysLocked(keys map[string]bool) error {
@@ -130,14 +184,72 @@ func (s *Store) writeSecretKeysLocked(keys map[string]bool) error {
 	if p == "" {
 		return nil
 	}
-	list := make([]string, 0, len(keys))
-	for k, ok := range keys {
-		if ok && strings.TrimSpace(k) != "" {
-			list = append(list, k)
+	if s.lastSecretKeysErr != nil {
+		err := s.lastSecretKeysErr
+		s.lastSecretKeysErr = nil
+		return err
+	}
+	base := s.lastSecretKeysBase
+	s.lastSecretKeysBase = nil
+	_, err := jsonstore.UpdateStringSet(p, jsonstore.DefaultLockTimeout, func(disk map[string]bool) (bool, error) {
+		changed := false
+		if base != nil {
+			for k := range base {
+				if !keys[k] {
+					if disk[k] {
+						delete(disk, k)
+						changed = true
+					}
+				}
+			}
+			for k, ok := range keys {
+				if ok && strings.TrimSpace(k) != "" && !base[k] {
+					if !disk[k] {
+						disk[k] = true
+						changed = true
+					}
+				}
+			}
+			return changed, nil
+		}
+		for k, ok := range keys {
+			if ok && strings.TrimSpace(k) != "" && !disk[k] {
+				disk[k] = true
+				changed = true
+			}
+		}
+		return changed, nil
+	})
+	return err
+}
+
+func (s *Store) updateSecretKeysLocked(mutate func(keys map[string]bool) (bool, error)) error {
+	p := s.secretKeysPath()
+	if p == "" {
+		return nil
+	}
+	s.lastSecretKeysBase = nil
+	s.lastSecretKeysErr = nil
+	_, err := jsonstore.UpdateStringSet(p, jsonstore.DefaultLockTimeout, mutate)
+	return err
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	cp := make(map[string]string, len(src))
+	for k, v := range src {
+		cp[k] = v
+	}
+	return cp
+}
+
+func cloneBoolMap(src map[string]bool) map[string]bool {
+	cp := make(map[string]bool, len(src))
+	for k, v := range src {
+		if v {
+			cp[k] = true
 		}
 	}
-	sort.Strings(list)
-	return writeJSONAtomic(p, list)
+	return cp
 }
 
 // ProviderSnapshot summarizes one built-in cloud provider's live settings.
@@ -200,13 +312,18 @@ func (s *Store) SetProviderEnabled(providerID string, enabled bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prefs := s.readPrefsLocked()
+	val := "false"
 	if enabled {
-		prefs["provider_enabled_"+pid] = "true"
-	} else {
-		prefs["provider_enabled_"+pid] = "false"
+		val = "true"
 	}
-	return s.writePrefsLocked(prefs)
+	key := "provider_enabled_" + pid
+	return s.updatePrefsLocked(func(prefs map[string]string) (bool, error) {
+		if cur, ok := prefs[key]; ok && cur == val {
+			return false, nil
+		}
+		prefs[key] = val
+		return true, nil
+	})
 }
 
 // GetAPIKey returns the unified provider API key from OS credential storage,
@@ -252,14 +369,23 @@ func (s *Store) SaveAPIKey(providerID, key string) error {
 	// Clear any legacy duplicate LLM key just like saveUnifiedProviderApiKey.
 	_ = s.secrets.Delete(legacyKey)
 
-	keys := s.readSecretKeysLocked()
-	if trimmed != "" {
-		keys[mainKey] = true
-	} else {
-		delete(keys, mainKey)
-	}
-	delete(keys, legacyKey)
-	return s.writeSecretKeysLocked(keys)
+	return s.updateSecretKeysLocked(func(keys map[string]bool) (bool, error) {
+		changed := false
+		if trimmed != "" {
+			if !keys[mainKey] {
+				keys[mainKey] = true
+				changed = true
+			}
+		} else if keys[mainKey] {
+			delete(keys, mainKey)
+			changed = true
+		}
+		if keys[legacyKey] {
+			delete(keys, legacyKey)
+			changed = true
+		}
+		return changed, nil
+	})
 }
 
 func parseHiddenImageModelsFromPrefs(prefs map[string]string) map[string]bool {
@@ -307,14 +433,15 @@ func (s *Store) SetImageModelEnabled(modelID string, enabled bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prefs := s.readPrefsLocked()
-	hidden := parseHiddenImageModelsFromPrefs(prefs)
-	if enabled {
-		delete(hidden, id)
-	} else {
-		hidden[id] = true
-	}
-	return s.saveHiddenImageModelsLocked(prefs, hidden)
+	return s.updatePrefsLocked(func(prefs map[string]string) (bool, error) {
+		hidden := parseHiddenImageModelsFromPrefs(prefs)
+		if enabled {
+			delete(hidden, id)
+		} else {
+			hidden[id] = true
+		}
+		return applyHiddenImageModelsToPrefs(prefs, hidden)
+	})
 }
 
 // SetImageModelsEnabled enables or disables a batch of model IDs in hidden_models atomically.
@@ -324,25 +451,26 @@ func (s *Store) SetImageModelsEnabled(modelIDs []string, enabled bool) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prefs := s.readPrefsLocked()
-	hidden := parseHiddenImageModelsFromPrefs(prefs)
-	changed := false
-	for _, rawID := range modelIDs {
-		id := strings.TrimSpace(rawID)
-		if id == "" {
-			continue
+	return s.updatePrefsLocked(func(prefs map[string]string) (bool, error) {
+		hidden := parseHiddenImageModelsFromPrefs(prefs)
+		touched := false
+		for _, rawID := range modelIDs {
+			id := strings.TrimSpace(rawID)
+			if id == "" {
+				continue
+			}
+			touched = true
+			if enabled {
+				delete(hidden, id)
+			} else {
+				hidden[id] = true
+			}
 		}
-		changed = true
-		if enabled {
-			delete(hidden, id)
-		} else {
-			hidden[id] = true
+		if !touched {
+			return false, nil
 		}
-	}
-	if !changed {
-		return nil
-	}
-	return s.saveHiddenImageModelsLocked(prefs, hidden)
+		return applyHiddenImageModelsToPrefs(prefs, hidden)
+	})
 }
 
 // SetAllProviderImageModelsEnabled enables or disables all image models (optionally only primary/non-defaultHidden) for a provider.
@@ -353,22 +481,23 @@ func (s *Store) SetAllProviderImageModelsEnabled(providerID string, enabled bool
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prefs := s.readPrefsLocked()
-	hidden := parseHiddenImageModelsFromPrefs(prefs)
-	for _, m := range spec.ImageModels {
-		if !includeLegacy && m.DefaultHidden {
-			continue
+	return s.updatePrefsLocked(func(prefs map[string]string) (bool, error) {
+		hidden := parseHiddenImageModelsFromPrefs(prefs)
+		for _, m := range spec.ImageModels {
+			if !includeLegacy && m.DefaultHidden {
+				continue
+			}
+			if enabled {
+				delete(hidden, m.ID)
+			} else {
+				hidden[m.ID] = true
+			}
 		}
-		if enabled {
-			delete(hidden, m.ID)
-		} else {
-			hidden[m.ID] = true
-		}
-	}
-	return s.saveHiddenImageModelsLocked(prefs, hidden)
+		return applyHiddenImageModelsToPrefs(prefs, hidden)
+	})
 }
 
-func (s *Store) saveHiddenImageModelsLocked(prefs map[string]string, hidden map[string]bool) error {
+func applyHiddenImageModelsToPrefs(prefs map[string]string, hidden map[string]bool) (bool, error) {
 	ids := make([]string, 0, len(hidden))
 	for id, isHidden := range hidden {
 		if isHidden && strings.TrimSpace(id) != "" {
@@ -378,11 +507,15 @@ func (s *Store) saveHiddenImageModelsLocked(prefs map[string]string, hidden map[
 	sort.Strings(ids)
 	raw, err := json.Marshal(ids)
 	if err != nil {
-		return err
+		return false, err
 	}
-	prefs["hidden_models"] = string(raw)
+	nextVal := string(raw)
+	if prefs["hidden_models"] == nextVal && prefs["hidden_models_preset_version"] == HiddenModelsPresetVersion {
+		return false, nil
+	}
+	prefs["hidden_models"] = nextVal
 	prefs["hidden_models_preset_version"] = HiddenModelsPresetVersion
-	return s.writePrefsLocked(prefs)
+	return true, nil
 }
 
 // LLMModelStorageKey matches llmModelStorageKey in src/infrastructure/storage/index.ts.
@@ -427,14 +560,15 @@ func (s *Store) SetLLMModelEnabled(providerID, modelID string, enabled bool) err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prefs := s.readPrefsLocked()
-	disabled := parseDisabledLLMModelsFromPrefs(prefs)
-	if enabled {
-		delete(disabled, key)
-	} else {
-		disabled[key] = true
-	}
-	return s.saveDisabledLLMModelsLocked(prefs, disabled)
+	return s.updatePrefsLocked(func(prefs map[string]string) (bool, error) {
+		disabled := parseDisabledLLMModelsFromPrefs(prefs)
+		if enabled {
+			delete(disabled, key)
+		} else {
+			disabled[key] = true
+		}
+		return applyDisabledLLMModelsToPrefs(prefs, disabled)
+	})
 }
 
 // SetAllProviderLLMModelsEnabled enables or disables all built-in LLM polish models for one provider.
@@ -445,20 +579,21 @@ func (s *Store) SetAllProviderLLMModelsEnabled(providerID string, enabled bool) 
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	prefs := s.readPrefsLocked()
-	disabled := parseDisabledLLMModelsFromPrefs(prefs)
-	for _, m := range spec.LLMModels {
-		key := LLMModelStorageKey(spec.ID, m.ID)
-		if enabled {
-			delete(disabled, key)
-		} else {
-			disabled[key] = true
+	return s.updatePrefsLocked(func(prefs map[string]string) (bool, error) {
+		disabled := parseDisabledLLMModelsFromPrefs(prefs)
+		for _, m := range spec.LLMModels {
+			key := LLMModelStorageKey(spec.ID, m.ID)
+			if enabled {
+				delete(disabled, key)
+			} else {
+				disabled[key] = true
+			}
 		}
-	}
-	return s.saveDisabledLLMModelsLocked(prefs, disabled)
+		return applyDisabledLLMModelsToPrefs(prefs, disabled)
+	})
 }
 
-func (s *Store) saveDisabledLLMModelsLocked(prefs map[string]string, disabled map[string]bool) error {
+func applyDisabledLLMModelsToPrefs(prefs map[string]string, disabled map[string]bool) (bool, error) {
 	ids := make([]string, 0, len(disabled))
 	for id, off := range disabled {
 		if off && strings.TrimSpace(id) != "" {
@@ -468,44 +603,16 @@ func (s *Store) saveDisabledLLMModelsLocked(prefs map[string]string, disabled ma
 	sort.Strings(ids)
 	raw, err := json.Marshal(ids)
 	if err != nil {
-		return err
+		return false, err
 	}
-	prefs["llm_disabled_models"] = string(raw)
-	return s.writePrefsLocked(prefs)
+	nextVal := string(raw)
+	if prefs["llm_disabled_models"] == nextVal {
+		return false, nil
+	}
+	prefs["llm_disabled_models"] = nextVal
+	return true, nil
 }
 
 func writeJSONAtomic(path string, v any) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	raw, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(dir, ".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	_ = os.Chmod(tmpName, 0o600)
-	if err := os.Rename(tmpName, path); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	return jsonstore.WriteJSONAtomic(path, v)
 }

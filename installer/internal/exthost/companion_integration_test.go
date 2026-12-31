@@ -58,7 +58,10 @@ func (m *testMemSecrets) Delete(key string) error {
 type fakePsBridge struct {
 	mu               sync.Mutex
 	fullState        any
+	layersResp       any
+	getLayersCalls   int
 	batchPlayDescs   [][]any
+	batchPlayHistory []string
 	exportResp       *psbridge.ExportDataURLResult
 	placedReqs       []companion.PlaceCompoundRequest
 	placedImgLengths []int
@@ -70,12 +73,37 @@ func (f *fakePsBridge) PsFullState(_ context.Context) (any, error) {
 	return f.fullState, nil
 }
 
-func (f *fakePsBridge) PsBatchPlay(_ context.Context, descriptors []any, _ bool) (any, error) {
+func (f *fakePsBridge) PsGetLayers(_ context.Context) (any, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.getLayersCalls++
+	if f.layersResp != nil {
+		return f.layersResp, nil
+	}
+	if st, ok := f.fullState.(map[string]any); ok {
+		if docs, ok := st["documents"].([]any); ok && len(docs) > 0 {
+			if dm, ok := docs[0].(map[string]any); ok {
+				return map[string]any{
+					"activeLayerIds": dm["activeLayerIds"],
+					"layers":         dm["layers"],
+				}, nil
+			}
+		}
+	}
+	return map[string]any{"activeLayerIds": []any{}, "layers": []any{}}, nil
+}
+
+func (f *fakePsBridge) PsBatchPlay(ctx context.Context, descriptors []any, withState bool) (any, error) {
+	return f.PsBatchPlayWithOptions(ctx, descriptors, withState, "")
+}
+
+func (f *fakePsBridge) PsBatchPlayWithOptions(_ context.Context, descriptors []any, _ bool, historyName string) (any, error) {
 	f.mu.Lock()
 	f.batchPlayDescs = append(f.batchPlayDescs, descriptors)
+	f.batchPlayHistory = append(f.batchPlayHistory, historyName)
 	f.mu.Unlock()
 	return map[string]any{
-		"results": []any{map[string]any{"ok": true, "count": len(descriptors)}},
+		"results": []any{map[string]any{"ok": true, "count": len(descriptors), "historyName": historyName}},
 	}, nil
 }
 
@@ -379,11 +407,16 @@ func TestCompanionPhotoshopPermissionsAndProtocol(t *testing.T) {
 							"bounds":  map[string]any{"left": 0, "top": 0, "right": 800, "bottom": 600, "width": 800, "height": 600},
 							"layers": []any{
 								map[string]any{
-									"id":      12,
-									"name":    "Child 1",
-									"kind":    "pixel",
-									"visible": true,
-									"bounds":  map[string]any{"left": 10, "top": 20, "right": 110, "bottom": 120, "width": 100, "height": 100},
+									"id":         12,
+									"name":       "Child 1",
+									"kind":       "pixel",
+									"visible":    true,
+									"locked":     true,
+									"clipped":    true,
+									"hasMask":    true,
+									"hasEffects": true,
+									"isEmpty":    true,
+									"bounds":     map[string]any{"left": 0, "top": 0, "right": 0, "bottom": 0, "width": 0, "height": 0},
 								},
 							},
 						},
@@ -484,6 +517,10 @@ export async function inspect(ctx) {
 			Selected     bool `json:"selected"`
 			IsBackground bool `json:"isBackground"`
 			Locked       bool `json:"locked"`
+			Clipped      bool `json:"clipped"`
+			HasMask      bool `json:"hasMask"`
+			HasEffects   bool `json:"hasEffects"`
+			IsEmpty      bool `json:"isEmpty"`
 		} `json:"layers"`
 		ExportedIsPng bool `json:"exportedIsPng"`
 		HasBatchPlay  bool `json:"hasBatchPlay"`
@@ -495,8 +532,14 @@ export async function inspect(ctx) {
 	if readRes.Doc.ID != 7 || len(readRes.Doc.SelectedLayerIDs) != 1 || readRes.Doc.SelectedLayerIDs[0] != 12 {
 		t.Fatalf("unexpected doc summary: %+v", readRes.Doc)
 	}
+	if psFake.getLayersCalls != 1 {
+		t.Fatalf("expected getLayers to call PsGetLayers once, got %d", psFake.getLayersCalls)
+	}
 	if len(readRes.Layers) != 3 || readRes.Layers[1].ParentID == nil || *readRes.Layers[1].ParentID != 10 ||
-		readRes.Layers[1].Depth != 1 || !readRes.Layers[1].Selected || !readRes.Layers[2].IsBackground || !readRes.Layers[2].Locked {
+		readRes.Layers[1].Depth != 1 || !readRes.Layers[1].Selected ||
+		!readRes.Layers[1].Locked || !readRes.Layers[1].Clipped || !readRes.Layers[1].HasMask ||
+		!readRes.Layers[1].HasEffects || !readRes.Layers[1].IsEmpty ||
+		!readRes.Layers[2].IsBackground || !readRes.Layers[2].Locked {
 		t.Fatalf("unexpected flattened layers: %+v", readRes.Layers)
 	}
 	if !readRes.ExportedIsPng {
@@ -524,9 +567,10 @@ export async function inspect(ctx) {
 		Manifest: rwManifest,
 		Code: `
 export async function mutate(ctx, dataUrl) {
+  const bpNoHist = await ctx.ps.batchPlay([{ _obj: "get", _target: [{ _ref: "layer", _id: 12 }] }]);
   const bp = await ctx.ps.batchPlay([{ _obj: "hide" }], { historyName: "Batch Hide" });
   const placed = await ctx.ps.placeImage(dataUrl, { name: "Ext Layer" });
-  return { bp, placed };
+  return { bpNoHist, bp, placed };
 }
 `,
 		Host: rwHost,
@@ -543,6 +587,9 @@ export async function mutate(ctx, dataUrl) {
 	}
 	if !strings.Contains(string(rwOut), `"layerId":42`) || strings.Contains(string(rwOut), "shouldBeStripped") {
 		t.Fatalf("unexpected mutate output: %s", string(rwOut))
+	}
+	if len(psFake.batchPlayHistory) != 2 || psFake.batchPlayHistory[0] != "" || psFake.batchPlayHistory[1] != "Batch Hide" {
+		t.Fatalf("unexpected batchPlay historyNames: %+v", psFake.batchPlayHistory)
 	}
 	if len(psFake.placedReqs) != 1 || psFake.placedReqs[0].LayerName != "Ext Layer" || psFake.placedReqs[0].DocumentID != 7 {
 		t.Fatalf("unexpected placedReqs: %+v", psFake.placedReqs)

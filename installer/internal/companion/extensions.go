@@ -20,6 +20,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/jsonstore"
 )
 
 const (
@@ -440,14 +442,20 @@ func (s *HostService) readExtConfigPrefsCached() map[string]string {
 
 	extCfgs := map[string]string{}
 	if stamp != "0" {
-		if raw, err := os.ReadFile(prefsPath); err == nil {
-			all := map[string]string{}
-			if json.Unmarshal(raw, &all) == nil {
-				for k, v := range all {
-					if strings.HasPrefix(k, "ext_cfg_") {
-						extCfgs[k] = v
-					}
-				}
+		all, rerr := jsonstore.ReadMap(prefsPath)
+		if rerr != nil {
+			// Keep previously cached extension configs when prefs.json is corrupted/unreadable.
+			s.extState.mu.Lock()
+			cp := make(map[string]string, len(s.extState.extCfgCache))
+			for k, v := range s.extState.extCfgCache {
+				cp[k] = v
+			}
+			s.extState.mu.Unlock()
+			return cp
+		}
+		for k, v := range all {
+			if strings.HasPrefix(k, "ext_cfg_") {
+				extCfgs[k] = v
 			}
 		}
 	}

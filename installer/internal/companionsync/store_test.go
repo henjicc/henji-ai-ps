@@ -2,14 +2,20 @@ package companionsync
 
 import (
 	"archive/zip"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
+	"github.com/henjicc/henji-ai-ps/installer/internal/jsonstore"
 )
 
 type memSecrets struct {
+	mu   sync.Mutex
 	vals map[string][]byte
 }
 
@@ -18,6 +24,8 @@ func newMemSecrets() *memSecrets {
 }
 
 func (m *memSecrets) Get(key string) ([]byte, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	v, ok := m.vals[key]
 	if !ok {
 		return nil, errors.New("not found")
@@ -26,11 +34,15 @@ func (m *memSecrets) Get(key string) ([]byte, error) {
 }
 
 func (m *memSecrets) Set(key string, value []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.vals[key] = append([]byte(nil), value...)
 	return nil
 }
 
 func (m *memSecrets) Delete(key string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	delete(m.vals, key)
 	return nil
 }
@@ -326,5 +338,120 @@ func TestExtensionSettingAdvancedFieldParsing(t *testing.T) {
 	}
 	if prev.Manifest.Settings[2].Advanced {
 		t.Fatal("expected advanced:false field to parse as false")
+	}
+}
+
+func TestConcurrentManagerAndCompanionWritesDoNotClobber(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "companion")
+	sec := newMemSecrets()
+
+	mgrStore := NewStore(cfgDir, filepath.Join(tmp, "extensions"), sec)
+	svc, err := companion.NewHostService(companion.Options{
+		ConfigDir:          cfgDir,
+		DataDir:            filepath.Join(tmp, "data"),
+		TempDir:            filepath.Join(tmp, "tmp"),
+		SharedInstallerDir: filepath.Join(tmp, "shared"),
+		Secrets:            sec,
+		EmitStatus:         func(companion.BridgeStatus) {},
+		EmitPsEvent:        func(companion.PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer svc.Cleanup()
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 64)
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		if err := mgrStore.SetProviderEnabled("fal", true); err != nil {
+			errs <- err
+		}
+		if err := mgrStore.SetImageModelEnabled("ext:demo:m1", false); err != nil {
+			errs <- err
+		}
+		if err := mgrStore.SaveAPIKey("fal", "sk-fal-mgr"); err != nil {
+			errs <- err
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		if err := svc.PrefSet("ui_language", "en"); err != nil {
+			errs <- err
+		}
+		if err := svc.PrefSet("default_model", "nano-banana-pro"); err != nil {
+			errs <- err
+		}
+		if err := svc.SecretSet("api_key_kie", base64.StdEncoding.EncodeToString([]byte("sk-kie-comp"))); err != nil {
+			errs <- err
+		}
+	}()
+	wg.Wait()
+	close(errs)
+	for e := range errs {
+		t.Fatalf("concurrent write error: %v", e)
+	}
+
+	prefs, err := jsonstore.ReadMap(filepath.Join(cfgDir, "prefs.json"))
+	if err != nil {
+		t.Fatalf("ReadMap prefs.json: %v", err)
+	}
+	if prefs["provider_enabled_fal"] != "true" || prefs["ui_language"] != "en" || prefs["default_model"] != "nano-banana-pro" {
+		t.Fatalf("prefs lost concurrent writes: %+v", prefs)
+	}
+	if !mgrStore.HiddenImageModels()["ext:demo:m1"] {
+		t.Fatalf("expected manager hidden_models entry preserved, got %+v", prefs["hidden_models"])
+	}
+
+	keys, err := jsonstore.ReadStringSet(filepath.Join(cfgDir, "secret-keys.json"))
+	if err != nil {
+		t.Fatalf("ReadStringSet secret-keys.json: %v", err)
+	}
+	if !keys["api_key_fal"] || !keys["api_key_kie"] {
+		t.Fatalf("secret-keys.json lost concurrent writes: %+v", keys)
+	}
+}
+
+func TestCorruptedPrefsAndSecretKeysNotOverwrittenByStore(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "companion")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	prefsPath := filepath.Join(cfgDir, "prefs.json")
+	secretKeysPath := filepath.Join(cfgDir, "secret-keys.json")
+	corruptPrefs := `{"provider_enabled_fal": "true", broken`
+	corruptSecrets := `["api_key_fal", broken`
+	if err := os.WriteFile(prefsPath, []byte(corruptPrefs), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secretKeysPath, []byte(corruptSecrets), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st := NewStore(cfgDir, filepath.Join(tmp, "extensions"), newMemSecrets())
+	if err := st.SetProviderEnabled("kie", true); !errors.Is(err, jsonstore.ErrCorrupted) {
+		t.Fatalf("expected ErrCorrupted on SetProviderEnabled, got %v", err)
+	}
+	if err := st.SetImageModelEnabled("m1", false); !errors.Is(err, jsonstore.ErrCorrupted) {
+		t.Fatalf("expected ErrCorrupted on SetImageModelEnabled, got %v", err)
+	}
+	if err := st.SaveExtensionConfig("demo", map[string]string{"a": "1"}); !errors.Is(err, jsonstore.ErrCorrupted) {
+		t.Fatalf("expected ErrCorrupted on SaveExtensionConfig, got %v", err)
+	}
+	if err := st.SaveAPIKey("kie", "sk-123"); !errors.Is(err, jsonstore.ErrCorrupted) {
+		t.Fatalf("expected ErrCorrupted on SaveAPIKey, got %v", err)
+	}
+
+	gotPrefs, _ := os.ReadFile(prefsPath)
+	if string(gotPrefs) != corruptPrefs {
+		t.Fatalf("corrupted prefs.json was overwritten: %q", string(gotPrefs))
+	}
+	gotSecrets, _ := os.ReadFile(secretKeysPath)
+	if string(gotSecrets) != corruptSecrets {
+		t.Fatalf("corrupted secret-keys.json was overwritten: %q", string(gotSecrets))
 	}
 }

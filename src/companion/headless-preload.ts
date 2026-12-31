@@ -93,6 +93,7 @@ const psCtrl = createDesktopPhotoshop(bridge, initInfo.psState);
   os: uxpCtrl.os,
   photoshop: psCtrl.photoshop,
   flushPrefs: uxpCtrl.flushPrefs,
+  syncExternalPrefs: uxpCtrl.syncExternalPrefs,
 };
 
 export const headlessPreload: HeadlessPreloadContext = {

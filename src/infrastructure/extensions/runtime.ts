@@ -681,6 +681,7 @@ export async function hydrateExtensions(
 export function startExtensionHotReload(
   bridge: ExtensionDesktopBridge,
   intervalMs = 2500,
+  onTick?: (info: { extensionsReloaded: boolean }) => Promise<void> | void,
 ): () => void {
   activeBridge = bridge;
   if (hotReloadTimer !== null) {
@@ -691,18 +692,27 @@ export function startExtensionHotReload(
   hotReloadTimer = setInterval(() => {
     if (checking) return;
     checking = true;
-    void bridge
-      .call<string>("DesktopHost.ExtRevision")
-      .then((rev) => {
+    void (async () => {
+      let extensionsReloaded = false;
+      try {
+        const rev = await bridge.call<string>("DesktopHost.ExtRevision");
         if (typeof rev === "string" && rev !== lastRevision) {
-          return hydrateExtensions(bridge);
+          await hydrateExtensions(bridge);
+          extensionsReloaded = true;
         }
-        return undefined;
-      })
-      .catch(() => {})
-      .finally(() => {
-        checking = false;
-      });
+      } catch {
+        // Ignore transient bridge errors; next tick retries.
+      }
+      if (onTick) {
+        try {
+          await onTick({ extensionsReloaded });
+        } catch {
+          // Ignore transient sync errors; next tick retries.
+        }
+      }
+    })().finally(() => {
+      checking = false;
+    });
   }, intervalMs);
 
   return () => {
