@@ -866,8 +866,11 @@ export function echo(ctx, v) {
 		t.Fatalf("expected DeadlineExceeded, got %v", err)
 	}
 
-	// Immediately issue a normal call on the same instance; it should succeed once the 2s grace interrupts the loop.
-	echoCtx, cancelEcho := context.WithTimeout(context.Background(), 5*time.Second)
+	// Immediately issue a normal call on the same instance; it should succeed once the default 5s grace interrupts the loop.
+	if DefaultCancelGrace != 5*time.Second {
+		t.Fatalf("DefaultCancelGrace = %v, want 5s", DefaultCancelGrace)
+	}
+	echoCtx, cancelEcho := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancelEcho()
 	out, err := instReuse.Invoke(echoCtx, "echo", json.RawMessage(`["recovered"]`))
 	if err != nil {
@@ -1034,5 +1037,282 @@ export async function probe() {
 		if got[method] == "allowed" || got[method] == "" {
 			t.Fatalf("expected Go host to reject %s, got %q", method, got[method])
 		}
+	}
+}
+
+type trackingFetchHost struct {
+	*fakeHost
+	mu             sync.Mutex
+	seenTimeoutMs  map[string]int
+}
+
+func (h *trackingFetchHost) Fetch(ctx context.Context, req companion.ExtFetchRequest) (*companion.ExtFetchResponse, error) {
+	h.mu.Lock()
+	if h.seenTimeoutMs == nil {
+		h.seenTimeoutMs = map[string]int{}
+	}
+	h.seenTimeoutMs[req.URL] = req.TimeoutMs
+	h.mu.Unlock()
+	return h.fakeHost.Fetch(ctx, req)
+}
+
+func TestCancelCleanupGraceAllowsStopFetchClampsTimeoutAndForceStops(t *testing.T) {
+	lib := loadTestLib(t)
+
+	inFlightStarted := make(chan struct{}, 2)
+	inFlightAborted := make(chan struct{}, 2)
+	stopCalled := make(chan struct{}, 2)
+	hangCleanupStarted := make(chan struct{}, 2)
+	hangCleanupAborted := make(chan struct{}, 2)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/in-flight":
+			select {
+			case inFlightStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+				select {
+				case inFlightAborted <- struct{}{}:
+				default:
+				}
+			case <-time.After(10 * time.Second):
+				w.WriteHeader(200)
+			}
+		case "/stop-task":
+			time.Sleep(120 * time.Millisecond)
+			select {
+			case stopCalled <- struct{}{}:
+			default:
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"stopped":true}`))
+		case "/hang-cleanup":
+			select {
+			case hangCleanupStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+				select {
+				case hangCleanupAborted <- struct{}{}:
+				default:
+				}
+			case <-time.After(10 * time.Second):
+				w.WriteHeader(200)
+			}
+		}
+	}))
+	defer srv.Close()
+
+	manifest := json.RawMessage(`{
+		"id": "cancel-cleanup-ext",
+		"name": "Cancel Cleanup",
+		"version": "1.0.0",
+		"permissions": { "network": ["127.0.0.1"] }
+	}`)
+	baseHost := newFakeHost("cancel-cleanup-ext", manifest, nil, nil)
+	host := &trackingFetchHost{fakeHost: baseHost}
+
+	code := `
+export async function generateWithCleanup(ctx, req) {
+  try {
+    await ctx.http.fetch(req.inFlightUrl);
+    return { late: "unexpected-success" };
+  } catch (e) {
+    if (req.isCancelled()) {
+      const stopRes = await ctx.http.fetch(req.stopUrl, { method: "POST", timeoutMs: 60000 });
+      ctx.storage.set("cleanupStatus", String(stopRes.status));
+      return { discarded: true };
+    }
+    throw e;
+  }
+}
+export async function generateWithHangingCleanup(ctx, req) {
+  try {
+    await ctx.http.fetch(req.inFlightUrl);
+  } catch (e) {
+    if (req.isCancelled()) {
+      try {
+        await ctx.http.fetch(req.hangUrl, { timeoutMs: 60000 });
+      } catch (e2) {
+        ctx.storage.set("hangCleanupErr", "aborted");
+        try {
+          await ctx.http.fetch(req.stopUrl);
+          ctx.storage.set("postDeadlineFetch", "allowed");
+        } catch (e3) {
+          ctx.storage.set("postDeadlineFetch", "rejected");
+        }
+      }
+    }
+  }
+}
+export async function generateWithCleanupLoop(ctx, req) {
+  try {
+    await ctx.http.fetch(req.inFlightUrl);
+  } catch (e) {
+    if (req.isCancelled()) {
+      while (true) {}
+    }
+  }
+}
+export async function siblingPing(ctx, v) {
+  await new Promise((r) => setTimeout(r, 40));
+  return "sibling:" + v;
+}
+`
+	grace := 450 * time.Millisecond
+	inst, err := New(context.Background(), Options{
+		ID:             "cancel-cleanup-ext",
+		Manifest:       manifest,
+		Code:           code,
+		Host:           host,
+		Lib:            lib,
+		InterruptGrace: grace,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer inst.Close()
+
+	// 1. Cancel aborts in-flight fetch immediately, Invoke returns immediately without waiting
+	//    for cleanup, cleanup fetch succeeds with clamped timeout, and sibling call stays unaffected.
+	callCtx, cancel := context.WithCancel(context.Background())
+	args, _ := json.Marshal([]any{map[string]string{
+		"inFlightUrl": srv.URL + "/in-flight",
+		"stopUrl":     srv.URL + "/stop-task",
+	}})
+	invDone := make(chan error, 1)
+	var invReturnElapsed time.Duration
+	go func() {
+		_, err := inst.Invoke(callCtx, "generateWithCleanup", args)
+		invDone <- err
+	}()
+
+	select {
+	case <-inFlightStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight fetch did not start")
+	}
+
+	cancelAt := time.Now()
+	cancel()
+	select {
+	case err := <-invDone:
+		invReturnElapsed = time.Since(cancelAt)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if invReturnElapsed > 100*time.Millisecond {
+			t.Fatalf("Invoke waited for cleanup instead of returning immediately (%v)", invReturnElapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Invoke did not return after cancel")
+	}
+
+	select {
+	case <-inFlightAborted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("in-flight request was not immediately aborted")
+	}
+
+	// Sibling call during cleanup window must succeed without interference.
+	sibOut, err := inst.Invoke(context.Background(), "siblingPing", json.RawMessage(`["ok"]`))
+	if err != nil || string(sibOut) != `"sibling:ok"` {
+		t.Fatalf("sibling Invoke during cleanup failed: out=%s err=%v", string(sibOut), err)
+	}
+
+	select {
+	case <-stopCalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cleanup stop-task fetch did not execute")
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if v, ok := host.StorageGet("cleanupStatus"); ok && v == "200" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if v, _ := host.StorageGet("cleanupStatus"); v != "200" {
+		t.Fatalf("expected cleanupStatus=200, got %q", v)
+	}
+	host.mu.Lock()
+	stopTimeoutMs := host.seenTimeoutMs[srv.URL+"/stop-task"]
+	host.mu.Unlock()
+	if stopTimeoutMs <= 0 || stopTimeoutMs > int(grace.Milliseconds()) {
+		t.Fatalf("cleanup fetch timeoutMs=%d was not clamped to <= %dms", stopTimeoutMs, grace.Milliseconds())
+	}
+
+	// 2. Cleanup fetch exceeding grace deadline is force-aborted, and subsequent fetch is rejected.
+	hangCtx, cancelHang := context.WithCancel(context.Background())
+	hangArgs, _ := json.Marshal([]any{map[string]string{
+		"inFlightUrl": srv.URL + "/in-flight",
+		"hangUrl":     srv.URL + "/hang-cleanup",
+		"stopUrl":     srv.URL + "/stop-task",
+	}})
+	hangDone := make(chan error, 1)
+	go func() {
+		_, err := inst.Invoke(hangCtx, "generateWithHangingCleanup", hangArgs)
+		hangDone <- err
+	}()
+	select {
+	case <-inFlightStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("hang test in-flight fetch did not start")
+	}
+	cancelHang()
+	<-hangDone
+	<-inFlightAborted
+
+	select {
+	case <-hangCleanupStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cleanup hang fetch did not start")
+	}
+	select {
+	case <-hangCleanupAborted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cleanup fetch exceeding grace was not force-aborted")
+	}
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if v, ok := host.StorageGet("postDeadlineFetch"); ok && v == "rejected" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if v, _ := host.StorageGet("postDeadlineFetch"); v != "rejected" {
+		t.Fatalf("expected post-deadline cleanup fetch to be rejected, got %q", v)
+	}
+
+	// 3. Infinite loop entered during cleanup is interrupted when grace expires and instance stays usable.
+	loopCtx, cancelLoop := context.WithCancel(context.Background())
+	loopArgs, _ := json.Marshal([]any{map[string]string{
+		"inFlightUrl": srv.URL + "/in-flight",
+	}})
+	loopDone := make(chan error, 1)
+	go func() {
+		_, err := inst.Invoke(loopCtx, "generateWithCleanupLoop", loopArgs)
+		loopDone <- err
+	}()
+	select {
+	case <-inFlightStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("loop test in-flight fetch did not start")
+	}
+	cancelLoop()
+	<-loopDone
+	<-inFlightAborted
+
+	recoverCtx, cancelRecover := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelRecover()
+	recOut, err := inst.Invoke(recoverCtx, "siblingPing", json.RawMessage(`["after-cleanup-loop"]`))
+	if err != nil || string(recOut) != `"sibling:after-cleanup-loop"` {
+		t.Fatalf("instance did not recover after cleanup infinite loop: out=%s err=%v", string(recOut), err)
 	}
 }

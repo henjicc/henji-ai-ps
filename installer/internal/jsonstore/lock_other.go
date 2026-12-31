@@ -2,8 +2,14 @@
 
 package jsonstore
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
-func acquireOSLock(_ string, _ time.Time) (func(), error) {
+func acquireOSLock(ctx context.Context, _ string, _ time.Time) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	return func() {}, nil
 }

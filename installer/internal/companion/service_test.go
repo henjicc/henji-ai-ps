@@ -311,7 +311,7 @@ func TestPrefPollChangesExternalSyncNoSelfLoopAndPrefClear(t *testing.T) {
 		t.Fatalf("expected post-reset key persisted, got %+v err=%v", diskAfterResetStamp, err)
 	}
 
-	// 5. Corrupted prefs.json is never overwritten and PrefPollChanges does not wipe state.
+	// 5. Corrupted prefs.json is never overwritten by normal writes, while PrefClear backs it up and resets to {}.
 	corruptRaw := `{"broken":`
 	if err := os.WriteFile(prefsPath, []byte(corruptRaw), 0o600); err != nil {
 		t.Fatal(err)
@@ -324,12 +324,34 @@ func TestPrefPollChangesExternalSyncNoSelfLoopAndPrefClear(t *testing.T) {
 	if err := svc.PrefSet("any", "val"); !errors.Is(err, jsonstore.ErrCorrupted) {
 		t.Fatalf("expected ErrCorrupted on PrefSet, got %v", err)
 	}
-	if err := svc.PrefClear(); !errors.Is(err, jsonstore.ErrCorrupted) {
-		t.Fatalf("expected ErrCorrupted on PrefClear, got %v", err)
+	if err := svc.PrefRemove("any"); !errors.Is(err, jsonstore.ErrCorrupted) {
+		t.Fatalf("expected ErrCorrupted on PrefRemove, got %v", err)
 	}
 	rawCheck, _ := os.ReadFile(prefsPath)
 	if string(rawCheck) != corruptRaw {
-		t.Fatalf("corrupted prefs.json was modified: %q", string(rawCheck))
+		t.Fatalf("corrupted prefs.json was modified by normal write: %q", string(rawCheck))
+	}
+	if err := svc.PrefClear(); err != nil {
+		t.Fatalf("PrefClear should recover corrupted prefs.json, got %v", err)
+	}
+	backups, err := filepath.Glob(prefsPath + ".corrupt-*")
+	if err != nil || len(backups) != 1 {
+		t.Fatalf("expected 1 corrupted backup file, got %v err=%v", backups, err)
+	}
+	backupRaw, err := os.ReadFile(backups[0])
+	if err != nil || string(backupRaw) != corruptRaw {
+		t.Fatalf("corrupted backup content = %q (err=%v), want %q", string(backupRaw), err, corruptRaw)
+	}
+	diskAfterRecover, err := jsonstore.ReadMap(prefsPath)
+	if err != nil || len(diskAfterRecover) != 0 {
+		t.Fatalf("expected empty prefs after PrefClear recovery, got %+v err=%v", diskAfterRecover, err)
+	}
+	if err := svc.PrefSet("recovered_key", "ok"); err != nil {
+		t.Fatalf("PrefSet after recovery failed: %v", err)
+	}
+	diskAfterWrite, err := jsonstore.ReadMap(prefsPath)
+	if err != nil || diskAfterWrite["recovered_key"] != "ok" {
+		t.Fatalf("expected recovered_key persisted, got %+v err=%v", diskAfterWrite, err)
 	}
 
 	// 6. SecretClear reads disk keys too so externally added secrets are cleaned.

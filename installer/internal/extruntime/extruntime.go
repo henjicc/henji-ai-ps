@@ -27,8 +27,10 @@ const (
 	// DefaultMaxStack caps JS recursion depth so stack overflow raises an Error instead of crashing Go.
 	DefaultMaxStack uintptr = 1 << 20
 	// DefaultLoadTimeout bounds initial extension evaluation/module loading.
-	DefaultLoadTimeout    = 10 * time.Second
-	defaultInterruptGrace = 2 * time.Second
+	DefaultLoadTimeout = 10 * time.Second
+	// DefaultCancelGrace is the cleanup window after cancellation during which new ctx.http.fetch calls
+	// are still allowed (with timeout clamped to remaining grace) before forced termination.
+	DefaultCancelGrace = 5 * time.Second
 
 	maxTimersPerInstance = 256
 	syncPsCallTimeout    = 15 * time.Second
@@ -77,18 +79,45 @@ type Options struct {
 
 	// LoadTimeout caps initial module evaluation (defaults to DefaultLoadTimeout if <= 0).
 	LoadTimeout time.Duration
-	// InterruptGrace is the grace period after Invoke cancellation before interrupting a wedged JS thread (defaults to 2s if <= 0).
+	// InterruptGrace is the cleanup/grace window after Invoke cancellation before forced termination (defaults to DefaultCancelGrace = 5s if <= 0).
 	InterruptGrace time.Duration
 
 	// LogFunc optionally receives console.* output from the extension.
 	LogFunc func(level, msg string)
 }
 
+type actorTask struct {
+	callID int32
+	fn     func(*jsruntime.Engine)
+}
+
 type activeCall struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	cancelled atomic.Bool
-	doneCh    chan invokeReply
+	inFlightCtx    context.Context
+	inFlightCancel context.CancelFunc
+	cancelled      atomic.Bool
+	doneCh         chan invokeReply
+
+	cleanupMu       sync.Mutex
+	cleanupCtx      context.Context
+	cleanupCancel   context.CancelFunc
+	cleanupDeadline time.Time
+	cleanupDoneCh   chan struct{}
+	cleanupDoneOnce sync.Once
+}
+
+func (c *activeCall) markCleanupDone() {
+	c.cleanupDoneOnce.Do(func() {
+		close(c.cleanupDoneCh)
+	})
+}
+
+func (c *activeCall) cancelCleanup() {
+	c.cleanupMu.Lock()
+	cancel := c.cleanupCancel
+	c.cleanupMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }
 
 type invokeReply struct {
@@ -110,16 +139,23 @@ type Instance struct {
 	psCanWrite     bool
 	interruptGrace time.Duration
 
-	tasks   chan func(*jsruntime.Engine)
+	instanceCtx    context.Context
+	instanceCancel context.CancelFunc
+
+	tasks   chan actorTask
 	stopCh  chan struct{}
 	doneCh  chan struct{}
 	closeMu sync.Mutex
 	closed  bool
 
+	cleanupWg sync.WaitGroup
+	timerWg   sync.WaitGroup
+
 	engMu              sync.Mutex
 	eng                *jsruntime.Engine
 	wantCloseInterrupt bool
 
+	actorCallID            atomic.Int32
 	actorExecSeq           atomic.Uint64
 	actorExecStartUnixNano atomic.Int64
 	needGC                 atomic.Bool
@@ -189,7 +225,7 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 	}
 	interruptGrace := opts.InterruptGrace
 	if interruptGrace <= 0 {
-		interruptGrace = defaultInterruptGrace
+		interruptGrace = DefaultCancelGrace
 	}
 
 	hasPsHost := opts.Host.Photoshop() != nil
@@ -223,6 +259,8 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 
 	cjsCode := transpileSimpleEsmToCjs(opts.Code)
 
+	instCtx, instCancel := context.WithCancel(context.Background())
+
 	inst := &Instance{
 		id:             extID,
 		host:           opts.Host,
@@ -233,7 +271,9 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 		psCanBatchPlay: psCanBatchPlay,
 		psCanWrite:     psCanWrite,
 		interruptGrace: interruptGrace,
-		tasks:          make(chan func(*jsruntime.Engine), 256),
+		instanceCtx:    instCtx,
+		instanceCancel: instCancel,
+		tasks:          make(chan actorTask, 256),
 		stopCh:         make(chan struct{}),
 		doneCh:         make(chan struct{}),
 		exports:        map[string]struct{}{},
@@ -322,12 +362,19 @@ func (i *Instance) actorLoop(
 		select {
 		case <-i.stopCh:
 			return
-		case fn := <-i.tasks:
-			if fn != nil {
+		default:
+		}
+		select {
+		case <-i.stopCh:
+			return
+		case task := <-i.tasks:
+			if task.fn != nil {
+				i.actorCallID.Store(task.callID)
 				i.actorExecStartUnixNano.Store(time.Now().UnixNano())
 				i.actorExecSeq.Add(1)
-				fn(eng)
+				task.fn(eng)
 				i.actorExecSeq.Add(1)
+				i.actorCallID.Store(0)
 
 				i.engMu.Lock()
 				closing := i.wantCloseInterrupt
@@ -389,29 +436,32 @@ func (i *Instance) Invoke(ctx context.Context, fnName string, argsJSON json.RawM
 	}
 
 	callID := i.nextCallID()
-	callCtx, callCancel := context.WithCancel(ctx)
+	inFlightCtx, inFlightCancel := context.WithCancel(ctx)
 	call := &activeCall{
-		ctx:    callCtx,
-		cancel: callCancel,
-		doneCh: make(chan invokeReply, 1),
+		inFlightCtx:    inFlightCtx,
+		inFlightCancel: inFlightCancel,
+		doneCh:         make(chan invokeReply, 1),
+		cleanupDoneCh:  make(chan struct{}),
 	}
 
 	i.callsMu.Lock()
 	select {
 	case <-i.stopCh:
 		i.callsMu.Unlock()
-		callCancel()
+		inFlightCancel()
 		return nil, ErrClosed
 	default:
 		i.calls[callID] = call
 	}
 	i.callsMu.Unlock()
 
-	cleanup := func(markCancelled bool) {
+	cleanupImmediate := func(markCancelled bool) {
 		if markCancelled {
 			call.cancelled.Store(true)
 		}
-		callCancel()
+		inFlightCancel()
+		call.cancelCleanup()
+		call.markCleanupDone()
 		i.callsMu.Lock()
 		delete(i.calls, callID)
 		i.callsMu.Unlock()
@@ -423,14 +473,18 @@ func (i *Instance) Invoke(ctx context.Context, fnName string, argsJSON json.RawM
 	}
 	payload, err := json.Marshal([]any{callID, fnName, argsStr})
 	if err != nil {
-		cleanup(true)
+		cleanupImmediate(true)
 		return nil, err
 	}
-	posted := i.postActor(func(eng *jsruntime.Engine) {
+	posted := i.postActor(callID, func(eng *jsruntime.Engine) {
 		if err := eng.EmitEvent("invoke", payload); err != nil {
 			// If QuickJS aborted during eval/microtask drain (e.g. OOM or stack overflow),
 			// reclaim memory and fail the pending Invoke immediately so it never hangs.
 			eng.GC()
+			if call.cancelled.Load() {
+				call.markCleanupDone()
+				return
+			}
 			select {
 			case call.doneCh <- invokeReply{ok: false, errMsg: err.Error()}:
 			default:
@@ -438,29 +492,42 @@ func (i *Instance) Invoke(ctx context.Context, fnName string, argsJSON json.RawM
 		}
 	})
 	if !posted {
-		cleanup(true)
+		cleanupImmediate(true)
 		return nil, ErrClosed
 	}
 
 	select {
 	case rep := <-call.doneCh:
-		cleanup(false)
+		cleanupImmediate(false)
 		if !rep.ok {
 			return nil, errors.New(rep.errMsg)
 		}
 		return rep.resultJSON, nil
 	case <-ctx.Done():
-		cleanup(true)
+		seqAtCancel := i.actorExecSeq.Load()
+		// Arm cleanupCtx BEFORE flipping cancelled & aborting in-flight requests so any
+		// catch/finally block woken by the abort can immediately issue cleanup ctx.http.fetch calls.
+		deadline := time.Now().Add(i.interruptGrace)
+		cleanupCtx, cleanupCancel := context.WithDeadline(i.instanceCtx, deadline)
+		call.cleanupMu.Lock()
+		call.cleanupCtx = cleanupCtx
+		call.cleanupCancel = cleanupCancel
+		call.cleanupDeadline = deadline
+		call.cleanupMu.Unlock()
+
+		call.cancelled.Store(true)
+		inFlightCancel()
 		i.tryEmitCancel(callID)
-		i.scheduleCancelWatchdog()
+		i.startCleanupWatchdog(callID, call, seqAtCancel)
 		return nil, ctx.Err()
 	case <-i.stopCh:
-		cleanup(true)
+		cleanupImmediate(true)
 		return nil, ErrClosed
 	}
 }
 
-// Close interrupts any running JS, cancels active calls and timers, stops the actor goroutine, and frees the QuickJS engine.
+// Close interrupts any running JS, cancels active calls, cleanup tasks, and timers,
+// stops the actor goroutine, and frees the QuickJS engine.
 func (i *Instance) Close() error {
 	i.closeMu.Lock()
 	if i.closed {
@@ -468,6 +535,7 @@ func (i *Instance) Close() error {
 		return nil
 	}
 	i.closed = true
+	i.instanceCancel()
 	close(i.stopCh)
 	i.closeMu.Unlock()
 
@@ -488,12 +556,16 @@ func (i *Instance) Close() error {
 	i.callsMu.Lock()
 	for id, call := range i.calls {
 		call.cancelled.Store(true)
-		call.cancel()
+		call.inFlightCancel()
+		call.cancelCleanup()
+		call.markCleanupDone()
 		delete(i.calls, id)
 	}
 	i.callsMu.Unlock()
 
 	<-i.doneCh
+	i.cleanupWg.Wait()
+	i.timerWg.Wait()
 	return nil
 }
 
@@ -508,49 +580,104 @@ func (i *Instance) tryEmitCancel(callID int32) {
 	default:
 	}
 	select {
-	case i.tasks <- func(eng *jsruntime.Engine) {
+	case i.tasks <- actorTask{callID: callID, fn: func(eng *jsruntime.Engine) {
 		_ = eng.EmitEvent("cancelCall", payload)
-	}:
+	}}:
 	default:
 	}
 }
 
-func (i *Instance) scheduleCancelWatchdog() {
-	grace := i.interruptGrace
-	seqAtCancel := i.actorExecSeq.Load()
+func (i *Instance) tryEmitAbortCall(callID int32) {
+	payload, err := json.Marshal([]any{callID})
+	if err != nil {
+		return
+	}
+	select {
+	case <-i.stopCh:
+		return
+	default:
+	}
+	select {
+	case i.tasks <- actorTask{callID: callID, fn: func(eng *jsruntime.Engine) {
+		_ = eng.EmitEvent("abortCall", payload)
+	}}:
+	default:
+	}
+}
+
+func (i *Instance) startCleanupWatchdog(callID int32, call *activeCall, seqAtCancel uint64) {
+	i.cleanupWg.Add(1)
 	go func() {
-		tm := time.NewTimer(grace)
-		defer tm.Stop()
+		defer i.cleanupWg.Done()
+
+		call.cleanupMu.Lock()
+		cleanupCtx := call.cleanupCtx
+		cleanupCancel := call.cleanupCancel
+		call.cleanupMu.Unlock()
+
+		finishedNormally := false
+		select {
+		case <-call.cleanupDoneCh:
+			finishedNormally = true
+		case <-cleanupCtx.Done():
+		case <-i.stopCh:
+		}
+
+		if cleanupCancel != nil {
+			cleanupCancel()
+		}
+		i.callsMu.Lock()
+		delete(i.calls, callID)
+		i.callsMu.Unlock()
+
+		if finishedNormally {
+			return
+		}
 		select {
 		case <-i.stopCh:
 			return
-		case <-tm.C:
+		default:
 		}
 
-		seq := i.actorExecSeq.Load()
-		if seq%2 == 0 {
-			return
-		}
-		if seq == seqAtCancel {
-			i.interruptIfSeq(seq)
-			return
-		}
-		startNano := i.actorExecStartUnixNano.Load()
-		elapsed := time.Since(time.Unix(0, startNano))
-		if elapsed < grace {
-			t2 := time.NewTimer(grace - elapsed)
-			defer t2.Stop()
-			select {
-			case <-i.stopCh:
-				return
-			case <-t2.C:
-			}
-			if i.actorExecSeq.Load() != seq {
-				return
-			}
-		}
-		i.interruptIfSeq(seq)
+		i.tryEmitAbortCall(callID)
+		i.interruptWedgedCall(callID, seqAtCancel)
 	}()
+}
+
+func (i *Instance) interruptWedgedCall(callID int32, seqAtCancel uint64) {
+	seq := i.actorExecSeq.Load()
+	if seq%2 == 0 {
+		return
+	}
+	runningCall := i.actorCallID.Load()
+	if seq == seqAtCancel && (runningCall == callID || runningCall == 0) {
+		i.interruptIfSeq(seq)
+		return
+	}
+	if runningCall == callID {
+		i.interruptIfSeq(seq)
+		return
+	}
+	// Never interrupt a healthy sibling invocation running on the same instance.
+	if runningCall != 0 && runningCall != callID {
+		return
+	}
+	// Timer/unattributed synchronous task wedged in QuickJS: interrupt after grace elapses.
+	startNano := i.actorExecStartUnixNano.Load()
+	elapsed := time.Since(time.Unix(0, startNano))
+	if elapsed < i.interruptGrace {
+		t2 := time.NewTimer(i.interruptGrace - elapsed)
+		defer t2.Stop()
+		select {
+		case <-i.stopCh:
+			return
+		case <-t2.C:
+		}
+		if i.actorExecSeq.Load() != seq {
+			return
+		}
+	}
+	i.interruptIfSeq(seq)
 }
 
 func (i *Instance) interruptIfSeq(targetSeq uint64) {
@@ -573,26 +700,26 @@ func (i *Instance) nextCallID() int32 {
 	}
 }
 
-func (i *Instance) postActor(fn func(*jsruntime.Engine)) bool {
+func (i *Instance) postActor(callID int32, fn func(*jsruntime.Engine)) bool {
 	select {
 	case <-i.stopCh:
 		return false
 	default:
 	}
 	select {
-	case i.tasks <- fn:
+	case i.tasks <- actorTask{callID: callID, fn: fn}:
 		return true
 	case <-i.stopCh:
 		return false
 	}
 }
 
-func (i *Instance) emitEvent(method string, args ...any) bool {
+func (i *Instance) emitEvent(callID int32, method string, args ...any) bool {
 	payload, err := json.Marshal(args)
 	if err != nil {
 		return false
 	}
-	return i.postActor(func(eng *jsruntime.Engine) {
+	return i.postActor(callID, func(eng *jsruntime.Engine) {
 		if err := eng.EmitEvent(method, payload); err != nil {
 			if strings.Contains(strings.ToLower(err.Error()), "out of memory") {
 				eng.GC()
@@ -721,7 +848,12 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 		i.callsMu.RLock()
 		call := i.calls[reqOrCallID]
 		i.callsMu.RUnlock()
-		if call == nil || call.cancelled.Load() {
+		if call == nil {
+			return nil
+		}
+		if call.cancelled.Load() {
+			// Discard any result/error produced after cancellation and end cleanup window immediately.
+			call.markCleanupDone()
 			return nil
 		}
 		var raw json.RawMessage
@@ -747,7 +879,7 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 		i.callsMu.RLock()
 		call := i.calls[reqOrCallID]
 		i.callsMu.RUnlock()
-		if call == nil || call.cancelled.Load() || call.ctx.Err() != nil {
+		if call == nil || call.cancelled.Load() || call.inFlightCtx.Err() != nil {
 			return []byte("1")
 		}
 		return []byte("0")
@@ -810,20 +942,21 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 		if companion.IsReservedExtSecretKey(p.Key) {
 			return syncErr(fmt.Sprintf("扩展无权直接读取受保护凭据 %q", strings.ToLower(strings.TrimSpace(p.Key))))
 		}
-		callCtx, ok := i.lookupCallCtx(env.CallID)
+		callCtx, _, ok := i.lookupFetchCtx(env.CallID)
 		if !ok {
 			return syncErr("调用已取消或结束")
 		}
 		reqID := reqOrCallID
+		callID := env.CallID
 		key := p.Key
 		go func() {
 			val, err := i.host.GetSecret(callCtx, key)
 			if err != nil {
-				i.emitEvent("resolveCall", reqID, false, err.Error())
+				i.emitEvent(callID, "resolveCall", reqID, false, err.Error())
 				return
 			}
 			b, _ := json.Marshal(val)
-			i.emitEvent("resolveCall", reqID, true, string(b))
+			i.emitEvent(callID, "resolveCall", reqID, true, string(b))
 		}()
 		return nil
 
@@ -839,18 +972,19 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 		if companion.IsReservedExtSecretKey(p.Key) {
 			return syncErr(fmt.Sprintf("扩展无权直接写入受保护凭据 %q", strings.ToLower(strings.TrimSpace(p.Key))))
 		}
-		callCtx, ok := i.lookupCallCtx(env.CallID)
+		callCtx, ok := i.lookupActiveCallCtx(env.CallID)
 		if !ok {
 			return syncErr("调用已取消或结束")
 		}
 		reqID := reqOrCallID
+		callID := env.CallID
 		key, val := p.Key, p.Value
 		go func() {
 			if err := i.host.SetSecret(callCtx, key, val); err != nil {
-				i.emitEvent("resolveCall", reqID, false, err.Error())
+				i.emitEvent(callID, "resolveCall", reqID, false, err.Error())
 				return
 			}
-			i.emitEvent("resolveCall", reqID, true, "null")
+			i.emitEvent(callID, "resolveCall", reqID, true, "null")
 		}()
 		return nil
 
@@ -860,25 +994,40 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 		if err := json.Unmarshal([]byte(argsJSON), &env); err != nil || json.Unmarshal(env.Payload, &req) != nil {
 			return syncErr("invalid fetch args")
 		}
-		callCtx, ok := i.lookupCallCtx(env.CallID)
+		fetchCtx, cleanupRem, ok := i.lookupFetchCtx(env.CallID)
 		if !ok {
 			return syncErr("调用已取消或结束")
+		}
+		if cleanupRem > 0 {
+			remMs := int(cleanupRem.Milliseconds())
+			if remMs < 1 {
+				remMs = 1
+			}
+			if req.TimeoutMs <= 0 || req.TimeoutMs > remMs {
+				req.TimeoutMs = remMs
+			}
 		}
 		// Always enforce the owning extension ID from Go; ignore anything supplied by JS.
 		req.ExtID = i.id
 		reqID := reqOrCallID
+		callID := env.CallID
 		go func() {
-			resp, err := i.host.Fetch(callCtx, req)
+			resp, err := i.host.Fetch(fetchCtx, req)
+			select {
+			case <-i.stopCh:
+				return
+			default:
+			}
 			if err != nil {
-				i.emitEvent("resolveCall", reqID, false, err.Error())
+				i.emitEvent(callID, "resolveCall", reqID, false, err.Error())
 				return
 			}
 			b, merr := json.Marshal(resp)
 			if merr != nil {
-				i.emitEvent("resolveCall", reqID, false, merr.Error())
+				i.emitEvent(callID, "resolveCall", reqID, false, merr.Error())
 				return
 			}
-			i.emitEvent("resolveCall", reqID, true, string(b))
+			i.emitEvent(callID, "resolveCall", reqID, true, string(b))
 		}()
 		return nil
 
@@ -897,7 +1046,7 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 		if p.Method != "getActiveDocument" {
 			return syncErr("未授权的 Photoshop 同步方法：" + p.Method)
 		}
-		baseCtx, ok := i.lookupCallCtx(env.CallID)
+		baseCtx, ok := i.lookupActiveCallCtx(env.CallID)
 		if !ok {
 			return syncErr("调用已取消或结束")
 		}
@@ -937,23 +1086,24 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 		default:
 			return syncErr("未授权的 Photoshop 方法：" + p.Method)
 		}
-		callCtx, ok := i.lookupCallCtx(env.CallID)
+		callCtx, ok := i.lookupActiveCallCtx(env.CallID)
 		if !ok {
 			return syncErr("调用已取消或结束")
 		}
 		psHost := i.host.Photoshop()
 		reqID := reqOrCallID
+		callID := env.CallID
 		psMethod, psArgs := p.Method, p.Args
 		go func() {
 			res, err := psHost.Call(callCtx, psMethod, psArgs)
 			if err != nil {
-				i.emitEvent("resolveCall", reqID, false, err.Error())
+				i.emitEvent(callID, "resolveCall", reqID, false, err.Error())
 				return
 			}
 			if len(res) == 0 {
 				res = json.RawMessage("null")
 			}
-			i.emitEvent("resolveCall", reqID, true, string(res))
+			i.emitEvent(callID, "resolveCall", reqID, true, string(res))
 		}()
 		return nil
 
@@ -964,14 +1114,41 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 	}
 }
 
-func (i *Instance) lookupCallCtx(callID int32) (context.Context, bool) {
+func (i *Instance) lookupActiveCallCtx(callID int32) (context.Context, bool) {
 	i.callsMu.RLock()
 	call := i.calls[callID]
 	i.callsMu.RUnlock()
-	if call == nil || call.cancelled.Load() || call.ctx.Err() != nil {
+	if call == nil || call.cancelled.Load() || call.inFlightCtx.Err() != nil {
 		return nil, false
 	}
-	return call.ctx, true
+	return call.inFlightCtx, true
+}
+
+func (i *Instance) lookupFetchCtx(callID int32) (context.Context, time.Duration, bool) {
+	i.callsMu.RLock()
+	call := i.calls[callID]
+	i.callsMu.RUnlock()
+	if call == nil {
+		return nil, 0, false
+	}
+	if !call.cancelled.Load() {
+		if call.inFlightCtx.Err() != nil {
+			return nil, 0, false
+		}
+		return call.inFlightCtx, 0, true
+	}
+	call.cleanupMu.Lock()
+	cleanupCtx := call.cleanupCtx
+	deadline := call.cleanupDeadline
+	call.cleanupMu.Unlock()
+	if cleanupCtx == nil || cleanupCtx.Err() != nil {
+		return nil, 0, false
+	}
+	rem := time.Until(deadline)
+	if rem <= 0 {
+		return nil, 0, false
+	}
+	return cleanupCtx, rem, true
 }
 
 func (i *Instance) startTimer(id int32, delay time.Duration, repeat bool) {
@@ -982,13 +1159,22 @@ func (i *Instance) startTimer(id int32, delay time.Duration, repeat bool) {
 		cancel()
 		return
 	}
+	select {
+	case <-i.stopCh:
+		i.timerMu.Unlock()
+		cancel()
+		return
+	default:
+	}
 	if old, ok := i.timers[id]; ok {
 		old()
 	}
 	i.timers[id] = cancel
+	i.timerWg.Add(1)
 	i.timerMu.Unlock()
 
 	go func() {
+		defer i.timerWg.Done()
 		defer func() {
 			i.timerMu.Lock()
 			delete(i.timers, id)
@@ -1007,7 +1193,7 @@ func (i *Instance) startTimer(id int32, delay time.Duration, repeat bool) {
 				case <-i.stopCh:
 					return
 				case <-tk.C:
-					i.emitEvent("fireTimer", id)
+					i.emitEvent(0, "fireTimer", id)
 				}
 			}
 		}
@@ -1019,7 +1205,7 @@ func (i *Instance) startTimer(id int32, delay time.Duration, repeat bool) {
 		case <-i.stopCh:
 			return
 		case <-tm.C:
-			i.emitEvent("fireTimer", id)
+			i.emitEvent(0, "fireTimer", id)
 		}
 	}()
 }

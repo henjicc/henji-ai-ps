@@ -285,13 +285,15 @@ type HostService struct {
 	emitStatus         func(BridgeStatus)
 	emitPsEvent        func(PsEventPayload)
 
-	prefsMu            sync.Mutex
-	prefs              map[string]string
-	jsSyncedPrefs      map[string]string
-	prefsDiskStamp     string
-	prefsExternalDirty bool
-	secretKeysMu       sync.Mutex
-	secretKeys         map[string]bool
+	prefsMu             sync.Mutex
+	prefs               map[string]string
+	jsSyncedPrefs       map[string]string
+	prefsDiskStamp      string
+	prefsExternalDirty  bool
+	secretRevsDiskStamp string
+	jsSyncedSecretRevs  map[string]string
+	secretKeysMu        sync.Mutex
+	secretKeys          map[string]bool
 
 	grantsMu      sync.RWMutex
 	grantedPaths  map[string]bool // granted files or folders from native dialogs
@@ -385,6 +387,7 @@ func NewHostService(opts Options) (*HostService, error) {
 		emitPsEvent:        emitPsEvent,
 		prefs:              map[string]string{},
 		jsSyncedPrefs:      map[string]string{},
+		jsSyncedSecretRevs: map[string]string{},
 		secretKeys:         map[string]bool{},
 		grantedPaths:       map[string]bool{},
 		folderTokens:       map[string]string{},
@@ -398,6 +401,11 @@ func NewHostService(opts Options) (*HostService, error) {
 		s.jsSyncedPrefs = cloneStringMap(loadedPrefs)
 	}
 	s.prefsDiskStamp, _ = jsonstore.FileStamp(prefsPath)
+	secretRevsPath := filepath.Join(configDir, "secret-revs.json")
+	if loadedRevs, rerr := jsonstore.ReadMap(secretRevsPath); rerr == nil {
+		s.jsSyncedSecretRevs = loadedRevs
+	}
+	s.secretRevsDiskStamp, _ = jsonstore.FileStamp(secretRevsPath)
 	if loadedKeys, rerr := jsonstore.ReadStringSet(filepath.Join(configDir, "secret-keys.json")); rerr == nil {
 		s.secretKeys = loadedKeys
 	}
@@ -708,6 +716,13 @@ func (s *HostService) Init() InitInfo {
 	prefsCopy := cloneStringMap(s.prefs)
 	s.jsSyncedPrefs = cloneStringMap(s.prefs)
 	s.prefsExternalDirty = false
+	secretRevsPath := s.secretRevsPath()
+	if revStamp, err := jsonstore.FileStamp(secretRevsPath); err == nil {
+		if diskRevs, rerr := jsonstore.ReadMap(secretRevsPath); rerr == nil {
+			s.jsSyncedSecretRevs = cloneStringMap(diskRevs)
+		}
+		s.secretRevsDiskStamp = revStamp
+	}
 	s.prefsMu.Unlock()
 
 	s.psMu.Lock()
@@ -770,11 +785,13 @@ func nodeArch(goarch string) string {
 
 // --- Preferences (uxp.storage.localStorage) ---
 
-// PrefSyncDiff carries external prefs.json changes detected since the main JS prefMap last synced.
+// PrefSyncDiff carries external prefs.json and secret revision changes detected since
+// the main JS runtime last synced. Secret values never travel through this struct—only key names.
 type PrefSyncDiff struct {
-	Changed bool              `json:"changed"`
-	Set     map[string]string `json:"set,omitempty"`
-	Removed []string          `json:"removed,omitempty"`
+	Changed            bool              `json:"changed"`
+	Set                map[string]string `json:"set,omitempty"`
+	Removed            []string          `json:"removed,omitempty"`
+	InvalidatedSecrets []string          `json:"invalidatedSecrets,omitempty"`
 }
 
 func (s *HostService) prefsPath() string {
@@ -783,6 +800,10 @@ func (s *HostService) prefsPath() string {
 
 func (s *HostService) secretKeysPath() string {
 	return filepath.Join(s.configDir, "secret-keys.json")
+}
+
+func (s *HostService) secretRevsPath() string {
+	return filepath.Join(s.configDir, "secret-revs.json")
 }
 
 func (s *HostService) PrefSet(key, value string) error {
@@ -828,74 +849,88 @@ func (s *HostService) PrefRemove(key string) error {
 func (s *HostService) PrefClear() error {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
-	latest, stamp, err := jsonstore.UpdateMap(s.prefsPath(), jsonstore.DefaultLockTimeout, func(disk map[string]string) (bool, error) {
-		if len(disk) == 0 {
-			return false, nil
-		}
-		for k := range disk {
-			delete(disk, k)
-		}
-		return true, nil
-	})
+	stamp, _, err := jsonstore.ResetMap(s.prefsPath(), jsonstore.DefaultLockTimeout)
 	if err != nil {
 		return err
 	}
-	s.prefs = latest
-	s.jsSyncedPrefs = cloneStringMap(latest)
+	s.prefs = map[string]string{}
+	s.jsSyncedPrefs = map[string]string{}
 	s.prefsDiskStamp = stamp
 	s.prefsExternalDirty = false
 	return nil
 }
 
-// PrefPollChanges checks whether another process updated prefs.json and returns only the keys
-// that differ from the main JS runtime's last synced snapshot. Self-writes update prefsDiskStamp
-// and jsSyncedPrefs synchronously so they never trigger a feedback loop.
+// PrefPollChanges checks whether another process updated prefs.json or secret-revs.json and
+// returns only the keys that differ from the main JS runtime's last synced snapshot.
+// Self-writes update prefsDiskStamp and jsSyncedPrefs synchronously so they never trigger a feedback loop.
+// Secret values never pass through PrefPollChanges—only changed secret key names are reported.
 func (s *HostService) PrefPollChanges() PrefSyncDiff {
 	s.prefsMu.Lock()
 	defer s.prefsMu.Unlock()
 
-	stamp, err := jsonstore.FileStamp(s.prefsPath())
-	if err != nil {
-		return PrefSyncDiff{}
-	}
-	if !s.prefsExternalDirty && stamp == s.prefsDiskStamp {
-		return PrefSyncDiff{}
-	}
-
-	disk, err := jsonstore.ReadMap(s.prefsPath())
-	if err != nil {
-		// Never wipe or overwrite a corrupted/unreadable prefs.json; wait until next stat change.
-		s.prefsDiskStamp = stamp
-		s.prefsExternalDirty = false
-		return PrefSyncDiff{}
-	}
-
-	setMap := map[string]string{}
+	var setMap map[string]string
 	var removed []string
-	for k, v := range disk {
-		if prev, ok := s.jsSyncedPrefs[k]; !ok || prev != v {
-			setMap[k] = v
+
+	if stamp, err := jsonstore.FileStamp(s.prefsPath()); err == nil && (s.prefsExternalDirty || stamp != s.prefsDiskStamp) {
+		disk, rerr := jsonstore.ReadMap(s.prefsPath())
+		if rerr != nil {
+			// Never wipe or overwrite a corrupted/unreadable prefs.json; wait until next stat change.
+			s.prefsDiskStamp = stamp
+			s.prefsExternalDirty = false
+		} else {
+			setMap = map[string]string{}
+			for k, v := range disk {
+				if prev, ok := s.jsSyncedPrefs[k]; !ok || prev != v {
+					setMap[k] = v
+				}
+			}
+			for k := range s.jsSyncedPrefs {
+				if _, ok := disk[k]; !ok {
+					removed = append(removed, k)
+				}
+			}
+			sort.Strings(removed)
+
+			s.prefs = cloneStringMap(disk)
+			s.jsSyncedPrefs = cloneStringMap(disk)
+			s.prefsDiskStamp = stamp
+			s.prefsExternalDirty = false
 		}
 	}
-	for k := range s.jsSyncedPrefs {
-		if _, ok := disk[k]; !ok {
-			removed = append(removed, k)
+
+	var invalidatedSecrets []string
+	if revStamp, err := jsonstore.FileStamp(s.secretRevsPath()); err == nil && revStamp != s.secretRevsDiskStamp {
+		diskRevs, rerr := jsonstore.ReadMap(s.secretRevsPath())
+		if rerr != nil {
+			s.secretRevsDiskStamp = revStamp
+		} else {
+			for k, v := range diskRevs {
+				if prev, ok := s.jsSyncedSecretRevs[k]; !ok || prev != v {
+					invalidatedSecrets = append(invalidatedSecrets, k)
+				}
+			}
+			for k := range s.jsSyncedSecretRevs {
+				if _, ok := diskRevs[k]; !ok {
+					invalidatedSecrets = append(invalidatedSecrets, k)
+				}
+			}
+			sort.Strings(invalidatedSecrets)
+			s.jsSyncedSecretRevs = cloneStringMap(diskRevs)
+			s.secretRevsDiskStamp = revStamp
 		}
 	}
-	sort.Strings(removed)
 
-	s.prefs = cloneStringMap(disk)
-	s.jsSyncedPrefs = cloneStringMap(disk)
-	s.prefsDiskStamp = stamp
-	s.prefsExternalDirty = false
-
-	if len(setMap) == 0 && len(removed) == 0 {
+	if len(setMap) == 0 {
+		setMap = nil
+	}
+	if len(setMap) == 0 && len(removed) == 0 && len(invalidatedSecrets) == 0 {
 		return PrefSyncDiff{}
 	}
 	return PrefSyncDiff{
-		Changed: true,
-		Set:     setMap,
-		Removed: removed,
+		Changed:            true,
+		Set:                setMap,
+		Removed:            removed,
+		InvalidatedSecrets: invalidatedSecrets,
 	}
 }
 

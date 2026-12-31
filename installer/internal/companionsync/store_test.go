@@ -7,8 +7,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 	"github.com/henjicc/henji-ai-ps/installer/internal/jsonstore"
@@ -453,5 +455,88 @@ func TestCorruptedPrefsAndSecretKeysNotOverwrittenByStore(t *testing.T) {
 	gotSecrets, _ := os.ReadFile(secretKeysPath)
 	if string(gotSecrets) != corruptSecrets {
 		t.Fatalf("corrupted secret-keys.json was overwritten: %q", string(gotSecrets))
+	}
+}
+
+func TestSaveAPIKeyNotifiesCompanionPrefPollWithoutLeakingSecret(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "companion")
+	extDir := filepath.Join(tmp, "extensions")
+	sec := newMemSecrets()
+
+	mgrStore := NewStore(cfgDir, extDir, sec)
+	if err := mgrStore.SetProviderEnabled("fal", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgrStore.SetProviderEnabled("kie", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgrStore.SaveAPIKey("fal", "sk-fal-v1-secret"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgrStore.SaveAPIKey("kie", "sk-kie-v1-secret"); err != nil {
+		t.Fatal(err)
+	}
+
+	svc, err := companion.NewHostService(companion.Options{
+		ConfigDir:          cfgDir,
+		DataDir:            filepath.Join(tmp, "data"),
+		TempDir:            filepath.Join(tmp, "tmp"),
+		SharedInstallerDir: filepath.Join(tmp, "shared"),
+		Secrets:            sec,
+		EmitStatus:         func(companion.BridgeStatus) {},
+		EmitPsEvent:        func(companion.PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer svc.Cleanup()
+
+	_ = svc.Init()
+	if diff := svc.PrefPollChanges(); diff.Changed {
+		t.Fatalf("expected clean initial poll, got %+v", diff)
+	}
+
+	// Manager updates ONLY the API key of an already-enabled provider (prefs.json untouched).
+	secretValue := "sk-fal-v2-ultra-secret-value"
+	if err := mgrStore.SaveAPIKey("fal", secretValue); err != nil {
+		t.Fatalf("SaveAPIKey: %v", err)
+	}
+	revsPath := filepath.Join(cfgDir, "secret-revs.json")
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(revsPath, future, future)
+
+	diff := svc.PrefPollChanges()
+	if !diff.Changed {
+		t.Fatal("expected PrefPollChanges to detect API key update")
+	}
+	if len(diff.Set) != 0 || len(diff.Removed) != 0 {
+		t.Fatalf("expected no pref diff when only API key changed, got %+v", diff)
+	}
+	hasFal := false
+	for _, k := range diff.InvalidatedSecrets {
+		if k == "api_key_fal" {
+			hasFal = true
+		}
+		if strings.Contains(k, "kie") {
+			t.Fatalf("unrelated provider kie should not be invalidated: %+v", diff.InvalidatedSecrets)
+		}
+	}
+	if !hasFal {
+		t.Fatalf("expected api_key_fal in InvalidatedSecrets, got %+v", diff.InvalidatedSecrets)
+	}
+
+	wireJSON, _ := json.Marshal(diff)
+	if strings.Contains(string(wireJSON), secretValue) {
+		t.Fatalf("secret value leaked into PrefPollChanges payload: %s", string(wireJSON))
+	}
+	revsRaw, _ := os.ReadFile(revsPath)
+	if strings.Contains(string(revsRaw), secretValue) {
+		t.Fatalf("secret value leaked into secret-revs.json: %s", string(revsRaw))
+	}
+
+	// Subsequent poll stabilizes.
+	if diff2 := svc.PrefPollChanges(); diff2.Changed {
+		t.Fatalf("expected second poll to stabilize, got %+v", diff2)
 	}
 }

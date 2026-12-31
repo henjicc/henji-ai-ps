@@ -83,6 +83,7 @@ export interface DesktopPrefSyncDiff {
   changed: boolean;
   set?: Record<string, string>;
   removed?: string[];
+  invalidatedSecrets?: string[];
 }
 
 export interface DesktopInitInfo {

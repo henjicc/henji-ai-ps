@@ -74,10 +74,14 @@ func NewHost(opts HostOptions) (*Host, error) {
 }
 
 func (h *Host) Fetch(ctx context.Context, req companion.ExtFetchRequest) (*companion.ExtFetchResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	req.ExtID = h.extID
 	policy := companion.ExtFetchPolicy{
 		ExtID:     h.extID,
 		Enabled:   h.enabled,
+		ExtDir:    h.extDir,
 		Manifest:  h.manifest,
 		Config:    h.config,
 		Transport: h.transport,
@@ -91,7 +95,13 @@ func (h *Host) Fetch(ctx context.Context, req companion.ExtFetchRequest) (*compa
 			if h.setSecret == nil {
 				return nil
 			}
-			return h.setSecret(ctx, key, value)
+			return h.setSecret(context.WithoutCancel(ctx), key, value)
+		},
+		SetRawSecretContext: func(saveCtx context.Context, key, value string) error {
+			if h.setSecret == nil {
+				return nil
+			}
+			return h.setSecret(saveCtx, key, value)
 		},
 	}
 	return companion.ExecuteExtFetch(ctx, policy, req)

@@ -35,9 +35,10 @@ type ManagerOptions struct {
 	DLLPath     string
 	DLLGzip     []byte
 	CacheDir    string
-	MemoryLimit uintptr
-	MaxStack    uintptr
-	LoadTimeout time.Duration
+	MemoryLimit    uintptr
+	MaxStack       uintptr
+	LoadTimeout    time.Duration
+	InterruptGrace time.Duration
 
 	GetSecret func(ctx context.Context, extID, key string) (string, error)
 	SetSecret func(ctx context.Context, extID, key, value string) error
@@ -49,6 +50,7 @@ type ManagerOptions struct {
 }
 
 type managedInstance struct {
+	extID       string
 	inst        *extruntime.Instance
 	fingerprint string
 
@@ -60,8 +62,9 @@ type managedInstance struct {
 	onClosed func(*managedInstance)
 }
 
-func newManagedInstance(inst *extruntime.Instance, fp string, onClosed func(*managedInstance)) *managedInstance {
+func newManagedInstance(extID string, inst *extruntime.Instance, fp string, onClosed func(*managedInstance)) *managedInstance {
 	return &managedInstance{
+		extID:       extID,
 		inst:        inst,
 		fingerprint: fp,
 		doneCh:      make(chan struct{}),
@@ -226,7 +229,7 @@ func (m *Manager) acquire(ctx context.Context, spec ExtensionSpec) (*managedInst
 		return nil, "", err
 	}
 
-	next := newManagedInstance(inst, fp, m.onInstanceClosed)
+	next := newManagedInstance(extID, inst, fp, m.onInstanceClosed)
 	next.inFlight = 1 // acquired for caller before publishing
 
 	m.mu.Lock()
@@ -311,17 +314,18 @@ func (m *Manager) buildInstance(ctx context.Context, extID string, spec Extensio
 	}
 
 	return extruntime.New(ctx, extruntime.Options{
-		ID:            extID,
-		Manifest:      manifestRaw,
-		Code:          spec.Code,
-		Config:        spec.Config,
-		HasWebSession: spec.HasWebSession,
-		Host:          host,
-		Lib:           lib,
-		MemoryLimit:   m.opts.MemoryLimit,
-		MaxStack:      m.opts.MaxStack,
-		LoadTimeout:   m.opts.LoadTimeout,
-		LogFunc:       logFn,
+		ID:             extID,
+		Manifest:       manifestRaw,
+		Code:           spec.Code,
+		Config:         spec.Config,
+		HasWebSession:  spec.HasWebSession,
+		Host:           host,
+		Lib:            lib,
+		MemoryLimit:    m.opts.MemoryLimit,
+		MaxStack:       m.opts.MaxStack,
+		LoadTimeout:    m.opts.LoadTimeout,
+		InterruptGrace: m.opts.InterruptGrace,
+		LogFunc:        logFn,
 	})
 }
 
@@ -364,23 +368,39 @@ func (m *Manager) RefreshModels(ctx context.Context, spec ExtensionSpec) (*Model
 	return RefreshModels(ctx, entry.inst, m.opts.ExtDir, version)
 }
 
-// Evict removes the cached instance for extID. Any in-flight calls on that instance finish
-// or cancel before it is closed.
+// Evict removes the cached instance for extID and force-closes it (along with any retiring
+// instances for the same extID) so disabling, uninstalling, or resetting an extension leaves
+// no background cleanup tasks running.
 func (m *Manager) Evict(extID string) {
 	cleanID, err := ValidateExtID(extID)
 	if err != nil {
 		return
 	}
+	var toClose []*managedInstance
 	m.mu.Lock()
-	old := m.entries[cleanID]
-	if old != nil {
+	if cur := m.entries[cleanID]; cur != nil {
 		delete(m.entries, cleanID)
-		m.retiring[old] = struct{}{}
+		m.retiring[cur] = struct{}{}
+		toClose = append(toClose, cur)
+	}
+	for e := range m.retiring {
+		if e.extID == cleanID {
+			already := false
+			for _, x := range toClose {
+				if x == e {
+					already = true
+					break
+				}
+			}
+			if !already {
+				toClose = append(toClose, e)
+			}
+		}
 	}
 	m.mu.Unlock()
 
-	if old != nil {
-		old.retire()
+	for _, e := range toClose {
+		e.forceClose()
 	}
 }
 

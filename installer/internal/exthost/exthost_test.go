@@ -5,6 +5,7 @@ package exthost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -417,5 +418,332 @@ export async function slowGen(ctx, url) {
 	case <-oldEntry.doneCh:
 	case <-time.After(2 * time.Second):
 		t.Fatal("old instance was not closed after its last in-flight call finished")
+	}
+}
+
+func TestEvictStopsCancelCleanupImmediately(t *testing.T) {
+	lib := loadTestLib(t)
+	extDir := t.TempDir()
+
+	inFlightStarted := make(chan struct{}, 1)
+	cleanupStarted := make(chan struct{}, 1)
+	cleanupAborted := make(chan struct{}, 1)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gen":
+			select {
+			case inFlightStarted <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+		case "/cancel":
+			select {
+			case cleanupStarted <- struct{}{}:
+			default:
+			}
+			select {
+			case <-r.Context().Done():
+				select {
+				case cleanupAborted <- struct{}{}:
+				default:
+				}
+			case <-time.After(10 * time.Second):
+				w.WriteHeader(200)
+			}
+		}
+	}))
+	defer srv.Close()
+
+	mgr := NewManager(ManagerOptions{
+		ExtDir: extDir,
+		Lib:    lib,
+	})
+	defer mgr.Close()
+
+	spec := ExtensionSpec{
+		ID:       "demo.evict",
+		Version:  "1.0.0",
+		Enabled:  true,
+		Manifest: json.RawMessage(`{"id":"demo.evict","name":"Evict","version":"1.0.0","permissions":{"network":["127.0.0.1"]}}`),
+		Code: `
+export async function run(ctx, req) {
+  try {
+    await ctx.http.fetch(req.genUrl);
+  } catch (e) {
+    if (req.isCancelled()) {
+      await ctx.http.fetch(req.cancelUrl);
+    }
+  }
+}
+`,
+	}
+
+	callCtx, cancel := context.WithCancel(context.Background())
+	args, _ := json.Marshal([]any{map[string]string{
+		"genUrl":    srv.URL + "/gen",
+		"cancelUrl": srv.URL + "/cancel",
+	}})
+	doneCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.Invoke(callCtx, spec, "run", args)
+		doneCh <- err
+	}()
+
+	select {
+	case <-inFlightStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight request did not start")
+	}
+	cancel()
+	<-doneCh
+
+	select {
+	case <-cleanupStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cleanup request did not start")
+	}
+
+	// Disabling / uninstalling calls Evict, which must immediately abort the background cleanup task.
+	t0 := time.Now()
+	mgr.Evict("demo.evict")
+	if elapsed := time.Since(t0); elapsed > 2*time.Second {
+		t.Fatalf("Evict took too long to terminate cleanup: %v", elapsed)
+	}
+	select {
+	case <-cleanupAborted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cleanup request was not aborted when extension was evicted")
+	}
+}
+
+func TestOAuthRefreshCancelReturnsImmediatelyAndCloseSavesInBackground(t *testing.T) {
+	lib := loadTestLib(t)
+	extDir := t.TempDir()
+
+	var refreshCount atomic.Int32
+	var tokenSeq atomic.Int32
+	var activeRefresh atomic.Value
+	var expectedAccess atomic.Value
+	activeRefresh.Store("rt-1")
+	expectedAccess.Store("at-1")
+
+	refreshStarted := make(chan struct{}, 4)
+	var gateMu sync.Mutex
+	refreshGate := make(chan struct{})
+	resetGate := func() {
+		gateMu.Lock()
+		refreshGate = make(chan struct{})
+		gateMu.Unlock()
+	}
+	openGate := func() {
+		gateMu.Lock()
+		ch := refreshGate
+		gateMu.Unlock()
+		close(ch)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = r.ParseForm()
+			gotRT := r.FormValue("refresh_token")
+			wantRT := activeRefresh.Load().(string)
+			select {
+			case refreshStarted <- struct{}{}:
+			default:
+			}
+			gateMu.Lock()
+			ch := refreshGate
+			gateMu.Unlock()
+			select {
+			case <-ch:
+			case <-r.Context().Done():
+				return
+			}
+			if gotRT != wantRT {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"invalid_grant"}`))
+				return
+			}
+			refreshCount.Add(1)
+			seq := tokenSeq.Add(1)
+			nextAT := fmt.Sprintf("at-new-%d", seq)
+			nextRT := fmt.Sprintf("rt-new-%d", seq)
+			activeRefresh.Store(nextRT)
+			expectedAccess.Store(nextAT)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  nextAT,
+				"refresh_token": nextRT,
+				"expires_in":    3600,
+			})
+		case "/api":
+			if r.Header.Get("Authorization") != "Bearer "+expectedAccess.Load().(string) {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"auth": r.Header.Get("Authorization"),
+			})
+		}
+	}))
+	defer srv.Close()
+
+	var secMu sync.Mutex
+	secrets := map[string]string{}
+	savedCh := make(chan string, 4)
+	setExpired := func(at, rt string) {
+		b, _ := json.Marshal(map[string]any{
+			"accessToken":   at,
+			"refreshToken":  rt,
+			"expiresAt":     time.Now().Unix() - 10,
+			"clientId":      "cid-1",
+			"tokenEndpoint": srv.URL + "/token",
+		})
+		secMu.Lock()
+		secrets["oauth_token"] = string(b)
+		secMu.Unlock()
+	}
+	setExpired("at-expired-1", "rt-1")
+
+	mgr := NewManager(ManagerOptions{
+		ExtDir: extDir,
+		Lib:    lib,
+		GetSecret: func(ctx context.Context, _, key string) (string, error) {
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			secMu.Lock()
+			defer secMu.Unlock()
+			return secrets[key], nil
+		},
+		SetSecret: func(ctx context.Context, _, key, value string) error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			secMu.Lock()
+			secrets[key] = value
+			secMu.Unlock()
+			if key == "oauth_token" {
+				select {
+				case savedCh <- value:
+				default:
+				}
+			}
+			return nil
+		},
+	})
+	defer mgr.Close()
+
+	manifest, _ := json.Marshal(map[string]any{
+		"id":      "oauth.e2e",
+		"name":    "OAuth E2E",
+		"version": "1.0.0",
+		"auth": map[string]any{
+			"type":     "oauth",
+			"loginUrl": srv.URL + "/login",
+		},
+		"permissions": map[string]any{
+			"network": []string{"127.0.0.1"},
+		},
+	})
+	spec := ExtensionSpec{
+		ID:       "oauth.e2e",
+		Version:  "1.0.0",
+		Enabled:  true,
+		Manifest: manifest,
+		Code: `
+export async function callApi(ctx, req) {
+  const res = await ctx.http.fetch(req.apiUrl, { useOAuthToken: true });
+  return { status: res.status, body: res.text };
+}
+`,
+	}
+	args, _ := json.Marshal([]any{map[string]string{"apiUrl": srv.URL + "/api"}})
+
+	// 1. Cancel Invoke mid-refresh: Invoke must return immediately while refresh finishes and persists.
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	errCh := make(chan error, 1)
+	go func() {
+		_, err := mgr.Invoke(ctx1, spec, "callApi", args)
+		errCh <- err
+	}()
+
+	select {
+	case <-refreshStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first OAuth refresh did not start")
+	}
+
+	cancelAt := time.Now()
+	cancel1()
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if elapsed := time.Since(cancelAt); elapsed > 200*time.Millisecond {
+			t.Fatalf("Invoke did not return immediately on cancel: %v", elapsed)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Invoke blocked on in-flight OAuth refresh after cancel")
+	}
+
+	openGate()
+	select {
+	case raw := <-savedCh:
+		if !strings.Contains(raw, `"accessToken":"at-new-1"`) || !strings.Contains(raw, `"refreshToken":"rt-new-1"`) {
+			t.Fatalf("unexpected saved token after cancel: %s", raw)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("refreshed token was not saved after Invoke cancel")
+	}
+
+	// Subsequent call directly uses saved token; server only refreshed once.
+	out, err := mgr.Invoke(context.Background(), spec, "callApi", args)
+	if err != nil {
+		t.Fatalf("subsequent Invoke failed: %v", err)
+	}
+	if !strings.Contains(string(out), "Bearer at-new-1") {
+		t.Fatalf("expected subsequent Invoke to use at-new-1, got %s", string(out))
+	}
+	if got := refreshCount.Load(); got != 1 {
+		t.Fatalf("expected exactly 1 server refresh, got %d", got)
+	}
+
+	// 2. Close instance mid-refresh: Close must not wait for refresh, yet background refresh finishes and saves safely.
+	resetGate()
+	setExpired("at-expired-2", "rt-new-1")
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	go func() {
+		_, _ = mgr.Invoke(ctx2, spec, "callApi", args)
+	}()
+
+	select {
+	case <-refreshStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("second OAuth refresh did not start")
+	}
+
+	closeAt := time.Now()
+	if err := mgr.Close(); err != nil {
+		t.Fatalf("mgr.Close: %v", err)
+	}
+	if elapsed := time.Since(closeAt); elapsed > 500*time.Millisecond {
+		t.Fatalf("mgr.Close waited for background OAuth refresh: %v", elapsed)
+	}
+
+	openGate()
+	select {
+	case raw := <-savedCh:
+		if !strings.Contains(raw, `"accessToken":"at-new-2"`) || !strings.Contains(raw, `"refreshToken":"rt-new-2"`) {
+			t.Fatalf("unexpected saved token after Close: %s", raw)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("in-flight OAuth refresh did not finish and save in background after Close")
 	}
 }

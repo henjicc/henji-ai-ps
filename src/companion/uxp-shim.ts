@@ -176,6 +176,7 @@ export interface ExternalPrefsSyncResult {
   changed: boolean;
   changedKeys: string[];
   removedKeys: string[];
+  invalidatedSecrets?: string[];
 }
 
 export interface ExternalPrefsRefreshCallbacks {
@@ -203,7 +204,8 @@ export function dispatchExternalPrefsRefresh(
 ): void {
   if (!syncResult.changed) return;
   const allKeys = [...syncResult.changedKeys, ...syncResult.removedKeys];
-  if (allKeys.length === 0) return;
+  const invalidatedSecrets = syncResult.invalidatedSecrets ?? [];
+  if (allKeys.length === 0 && invalidatedSecrets.length === 0) return;
 
   let needsModelRefresh = false;
   let needsExtensionHydrate = false;
@@ -221,6 +223,14 @@ export function dispatchExternalPrefsRefresh(
     }
     if (key === "ui_language") {
       needsLanguageSync = true;
+    }
+  }
+  for (const secretKey of invalidatedSecrets) {
+    if (
+      secretKey.startsWith("api_key_") ||
+      secretKey.startsWith("llm_api_key_")
+    ) {
+      needsModelRefresh = true;
     }
   }
 
@@ -256,6 +266,8 @@ export function createDesktopUxpAndOs(
   let prefWritesPending = 0;
   let activePollDirtyKeys: Set<string> | null = null;
   let activePollCleared = false;
+  let activePollDirtySecrets: Set<string> | null = null;
+  let activePollClearedSecrets = false;
   let inFlightPrefPoll: Promise<ExternalPrefsSyncResult> | null = null;
   const enqueuePrefWrite = (op: () => Promise<unknown>, label: string): void => {
     const startNow = prefWritesPending === 0;
@@ -356,6 +368,7 @@ export function createDesktopUxpAndOs(
     },
     async setItem(key: string, value: Uint8Array): Promise<void> {
       const snapshot = new Uint8Array(value);
+      activePollDirtySecrets?.add(key);
       return enqueueSecretWrite(async () => {
         secretVersion += 1;
         inFlightSecretGets.delete(key);
@@ -369,6 +382,7 @@ export function createDesktopUxpAndOs(
       });
     },
     async removeItem(key: string): Promise<void> {
+      activePollDirtySecrets?.add(key);
       return enqueueSecretWrite(async () => {
         secretVersion += 1;
         inFlightSecretGets.delete(key);
@@ -378,6 +392,9 @@ export function createDesktopUxpAndOs(
       });
     },
     async clear(): Promise<void> {
+      if (activePollDirtySecrets) {
+        activePollClearedSecrets = true;
+      }
       return enqueueSecretWrite(async () => {
         secretVersion += 1;
         inFlightSecretGets.clear();
@@ -519,6 +536,15 @@ export function createDesktopUxpAndOs(
     homedir: () => init.homeDir || "",
   };
 
+  const invalidateSecretKey = (secretKey: string): boolean => {
+    const clean = String(secretKey ?? "").trim();
+    if (!clean) return false;
+    secretVersion += 1;
+    secretCache.delete(clean);
+    inFlightSecretGets.delete(clean);
+    return true;
+  };
+
   const invalidateProviderSecretCache = (key: string): void => {
     let providerId = "";
     if (key.startsWith("provider_enabled_")) {
@@ -527,11 +553,8 @@ export function createDesktopUxpAndOs(
       providerId = key.slice("llm_provider_enabled_".length).trim().toLowerCase();
     }
     if (!providerId) return;
-    secretVersion += 1;
-    secretCache.delete(`api_key_${providerId}`);
-    secretCache.delete(`llm_api_key_${providerId}`);
-    inFlightSecretGets.delete(`api_key_${providerId}`);
-    inFlightSecretGets.delete(`llm_api_key_${providerId}`);
+    invalidateSecretKey(`api_key_${providerId}`);
+    invalidateSecretKey(`llm_api_key_${providerId}`);
   };
 
   const syncExternalPrefs = async (): Promise<ExternalPrefsSyncResult> => {
@@ -541,8 +564,11 @@ export function createDesktopUxpAndOs(
         await prefWriteChain;
       }
       const dirtyKeys = new Set<string>();
+      const dirtySecrets = new Set<string>();
       activePollDirtyKeys = dirtyKeys;
       activePollCleared = false;
+      activePollDirtySecrets = dirtySecrets;
+      activePollClearedSecrets = false;
       let diff: DesktopPrefSyncDiff | null = null;
       try {
         diff = await bridge.call<DesktopPrefSyncDiff>(
@@ -550,36 +576,58 @@ export function createDesktopUxpAndOs(
         );
       } finally {
         activePollDirtyKeys = null;
+        activePollDirtySecrets = null;
       }
-      if (activePollCleared || !diff?.changed) {
-        return { changed: false, changedKeys: [], removedKeys: [] };
+      if (!diff?.changed) {
+        return {
+          changed: false,
+          changedKeys: [],
+          removedKeys: [],
+          invalidatedSecrets: [],
+        };
       }
       const changedKeys: string[] = [];
       const removedKeys: string[] = [];
-      if (diff.set && typeof diff.set === "object") {
-        for (const [k, v] of Object.entries(diff.set)) {
-          if (dirtyKeys.has(k)) continue;
-          const str = String(v);
-          if (prefMap.get(k) !== str) {
-            prefMap.set(k, str);
-            changedKeys.push(k);
-            invalidateProviderSecretCache(k);
+      const invalidatedSecrets: string[] = [];
+      if (!activePollCleared) {
+        if (diff.set && typeof diff.set === "object") {
+          for (const [k, v] of Object.entries(diff.set)) {
+            if (dirtyKeys.has(k)) continue;
+            const str = String(v);
+            if (prefMap.get(k) !== str) {
+              prefMap.set(k, str);
+              changedKeys.push(k);
+              invalidateProviderSecretCache(k);
+            }
+          }
+        }
+        if (Array.isArray(diff.removed)) {
+          for (const k of diff.removed) {
+            if (dirtyKeys.has(k)) continue;
+            if (prefMap.delete(k)) {
+              removedKeys.push(k);
+              invalidateProviderSecretCache(k);
+            }
           }
         }
       }
-      if (Array.isArray(diff.removed)) {
-        for (const k of diff.removed) {
-          if (dirtyKeys.has(k)) continue;
-          if (prefMap.delete(k)) {
-            removedKeys.push(k);
-            invalidateProviderSecretCache(k);
+      if (!activePollClearedSecrets && Array.isArray(diff.invalidatedSecrets)) {
+        for (const rawSecretKey of diff.invalidatedSecrets) {
+          const secretKey = String(rawSecretKey ?? "").trim();
+          if (!secretKey || dirtySecrets.has(secretKey)) continue;
+          if (invalidateSecretKey(secretKey)) {
+            invalidatedSecrets.push(secretKey);
           }
         }
       }
       return {
-        changed: changedKeys.length > 0 || removedKeys.length > 0,
+        changed:
+          changedKeys.length > 0 ||
+          removedKeys.length > 0 ||
+          invalidatedSecrets.length > 0,
         changedKeys,
         removedKeys,
+        invalidatedSecrets,
       };
     })().finally(() => {
       inFlightPrefPoll = null;

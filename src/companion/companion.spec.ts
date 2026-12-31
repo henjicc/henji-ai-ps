@@ -800,5 +800,37 @@ describe("companion desktop adapters", () => {
     expect(storage.localStorage.getItem("hidden_models")).toBe('["local-newest"]');
     expect(storage.localStorage.getItem("other_ext")).toBe("yes");
     expect(racedRes.changedKeys).toEqual(["other_ext"]);
+
+    // 4. Secret-only invalidation (e.g. Manager edited API key of already-enabled provider)
+    //    clears ONLY the targeted secretCache entry and refreshes model availability.
+    resolveDelayedPoll = null;
+    const lookupsBefore = secretLookupCount;
+    nextDiff = {
+      changed: true,
+      invalidatedSecrets: ["api_key_fal", "llm_api_key_fal"],
+    };
+    const secretOnlyRes = await ctrl.syncExternalPrefs();
+    expect(secretOnlyRes.changed).toBe(true);
+    expect(secretOnlyRes.changedKeys).toEqual([]);
+    expect(secretOnlyRes.invalidatedSecrets).toEqual([
+      "api_key_fal",
+      "llm_api_key_fal",
+    ]);
+
+    // Unrelated kie remains cached; fal reloads from OS credential store.
+    await storage.secureStorage.getItem("api_key_kie");
+    expect(secretLookupCount).toBe(lookupsBefore);
+    await storage.secureStorage.getItem("api_key_fal");
+    expect(secretLookupCount).toBe(lookupsBefore + 1);
+
+    onModel.mockClear();
+    onBroadcast.mockClear();
+    dispatchExternalPrefsRefresh(secretOnlyRes, {
+      extensionsReloaded: false,
+      onModelAvailabilityChange: onModel,
+      onBroadcastSnapshot: onBroadcast,
+    });
+    expect(onModel).toHaveBeenCalledTimes(1);
+    expect(onBroadcast).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,6 +3,7 @@
 package jsonstore
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -12,7 +13,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func acquireOSLock(lockPath string, deadline time.Time) (func(), error) {
+func acquireOSLock(ctx context.Context, lockPath string, deadline time.Time) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return nil, err
 	}
@@ -23,6 +27,10 @@ func acquireOSLock(lockPath string, deadline time.Time) (func(), error) {
 
 	backoff := 5 * time.Millisecond
 	for {
+		if err := ctx.Err(); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 		err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
 		if err == nil {
 			return func() {
@@ -43,7 +51,14 @@ func acquireOSLock(lockPath string, deadline time.Time) (func(), error) {
 		if sleep > remaining {
 			sleep = remaining
 		}
-		time.Sleep(sleep)
+		timer := time.NewTimer(sleep)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			_ = f.Close()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 		if backoff < 25*time.Millisecond {
 			backoff *= 2
 		}

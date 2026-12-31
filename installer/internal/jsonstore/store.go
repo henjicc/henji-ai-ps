@@ -2,6 +2,7 @@ package jsonstore
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -50,7 +51,10 @@ func inProcessSemaphore(lockPath string) chan struct{} {
 	return actual.(chan struct{})
 }
 
-func acquireInProcessLock(lockPath string, deadline time.Time) (func(), error) {
+func acquireInProcessLock(ctx context.Context, lockPath string, deadline time.Time) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	sem := inProcessSemaphore(lockPath)
 	select {
 	case sem <- struct{}{}:
@@ -66,6 +70,8 @@ func acquireInProcessLock(lockPath string, deadline time.Time) (func(), error) {
 	select {
 	case sem <- struct{}{}:
 		return func() { <-sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
 	case <-timer.C:
 		return nil, fmt.Errorf("lock %s: %w", lockPath, ErrLockTimeout)
 	}
@@ -82,6 +88,14 @@ func LockPath(path string) string {
 // (LockFileEx on Windows, flock on Unix). Kernel locks are released automatically by the OS if
 // the holding process crashes or is killed.
 func WithLock(path string, timeout time.Duration, fn func() error) error {
+	return WithLockContext(context.Background(), path, timeout, fn)
+}
+
+// WithLockContext is like WithLock but also stops waiting when ctx is cancelled or expires.
+func WithLockContext(ctx context.Context, path string, timeout time.Duration, fn func() error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(path) == "" {
 		return errors.New("empty path")
 	}
@@ -90,14 +104,17 @@ func WithLock(path string, timeout time.Duration, fn func() error) error {
 	}
 	lockPath := LockPath(path)
 	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
 
-	releaseInProc, err := acquireInProcessLock(lockPath, deadline)
+	releaseInProc, err := acquireInProcessLock(ctx, lockPath, deadline)
 	if err != nil {
 		return err
 	}
 	defer releaseInProc()
 
-	releaseOS, err := acquireOSLock(lockPath, deadline)
+	releaseOS, err := acquireOSLock(ctx, lockPath, deadline)
 	if err != nil {
 		return err
 	}
@@ -197,6 +214,65 @@ func UpdateMap(
 		return nil
 	})
 	return latest, stamp, err
+}
+
+func renameCorruptedFile(path string) (string, error) {
+	ts := time.Now().UTC().Format("20060102-150405.000000000")
+	base := path + ".corrupt-" + ts
+	for seq := 0; seq < 100; seq++ {
+		candidate := base
+		if seq > 0 {
+			candidate = fmt.Sprintf("%s-%d", base, seq)
+		}
+		if _, err := os.Stat(candidate); err == nil {
+			continue
+		}
+		var renameErr error
+		for attempt := 0; attempt < 6; attempt++ {
+			renameErr = os.Rename(path, candidate)
+			if renameErr == nil {
+				return candidate, nil
+			}
+			if runtime.GOOS != "windows" {
+				break
+			}
+			time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+		}
+		return "", renameErr
+	}
+	return "", fmt.Errorf("failed to allocate backup path for corrupted file %s", path)
+}
+
+// ResetMap resets a JSON string map file to {} under the cross-process lock.
+// If the existing file is corrupted, it is first renamed aside as a backup before writing {}
+// so users can recover without silently destroying the original bytes.
+func ResetMap(path string, timeout time.Duration) (stamp string, backupPath string, err error) {
+	err = WithLock(path, timeout, func() error {
+		data, existed, rerr := readMapWithExistence(path)
+		if rerr != nil {
+			if !errors.Is(rerr, ErrCorrupted) {
+				return rerr
+			}
+			bk, berr := renameCorruptedFile(path)
+			if berr != nil {
+				return berr
+			}
+			backupPath = bk
+			if werr := WriteJSONAtomic(path, map[string]string{}); werr != nil {
+				return werr
+			}
+			stamp, _ = FileStamp(path)
+			return nil
+		}
+		if !existed || len(data) > 0 {
+			if werr := WriteJSONAtomic(path, map[string]string{}); werr != nil {
+				return werr
+			}
+		}
+		stamp, _ = FileStamp(path)
+		return nil
+	})
+	return stamp, backupPath, err
 }
 
 func readStringSetWithExistence(path string) (map[string]bool, bool, error) {

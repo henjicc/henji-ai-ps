@@ -371,7 +371,7 @@ const bootstrapJS = `
   function asyncHostCall(callId, method, payloadObj) {
     return new Promise((resolve, reject) => {
       const reqId = nextAsyncReqId++;
-      pendingAsync.set(reqId, { resolve, reject });
+      pendingAsync.set(reqId, { callId, resolve, reject });
       const body = jsonStringify({ callId, payload: payloadObj });
       const immediate = natDesktopCall(reqId, method, body);
       if (typeof immediate === "string" && immediate.length > 0) {
@@ -622,6 +622,16 @@ const bootstrapJS = `
 
     cancelCall(callId) {
       cancelledCalls.add(callId);
+    },
+
+    abortCall(callId) {
+      cancelledCalls.delete(callId);
+      for (const [reqId, entry] of pendingAsync.entries()) {
+        if (entry && entry.callId === callId) {
+          pendingAsync.delete(reqId);
+          entry.reject(new Error("调用收尾超时已强制终止"));
+        }
+      }
     },
 
     invoke(callId, fnName, argsJson) {

@@ -2,9 +2,11 @@ package companionsync
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -86,6 +88,45 @@ func (s *Store) secretKeysPath() string {
 		return ""
 	}
 	return filepath.Join(s.configDir, "secret-keys.json")
+}
+
+func (s *Store) secretRevsPath() string {
+	if s == nil || s.configDir == "" {
+		return ""
+	}
+	return filepath.Join(s.configDir, "secret-revs.json")
+}
+
+func (s *Store) bumpSecretRevsLocked(secretKeys ...string) error {
+	p := s.secretRevsPath()
+	if p == "" || len(secretKeys) == 0 {
+		return nil
+	}
+	bump := func() error {
+		_, _, err := jsonstore.UpdateMap(p, jsonstore.DefaultLockTimeout, func(revs map[string]string) (bool, error) {
+			changed := false
+			for _, rawKey := range secretKeys {
+				k := strings.TrimSpace(rawKey)
+				if k == "" {
+					continue
+				}
+				cur, _ := strconv.ParseInt(strings.TrimSpace(revs[k]), 10, 64)
+				revs[k] = strconv.FormatInt(cur+1, 10)
+				changed = true
+			}
+			return changed, nil
+		})
+		return err
+	}
+	err := bump()
+	if errors.Is(err, jsonstore.ErrCorrupted) {
+		// secret-revs.json only stores cache invalidation counters (never secret values);
+		// back up and reset it if corrupted so API key saves are never blocked.
+		if _, _, rerr := jsonstore.ResetMap(p, jsonstore.DefaultLockTimeout); rerr == nil {
+			err = bump()
+		}
+	}
+	return err
 }
 
 func (s *Store) readPrefsLocked() map[string]string {
@@ -369,7 +410,7 @@ func (s *Store) SaveAPIKey(providerID, key string) error {
 	// Clear any legacy duplicate LLM key just like saveUnifiedProviderApiKey.
 	_ = s.secrets.Delete(legacyKey)
 
-	return s.updateSecretKeysLocked(func(keys map[string]bool) (bool, error) {
+	err := s.updateSecretKeysLocked(func(keys map[string]bool) (bool, error) {
 		changed := false
 		if trimmed != "" {
 			if !keys[mainKey] {
@@ -386,6 +427,10 @@ func (s *Store) SaveAPIKey(providerID, key string) error {
 		}
 		return changed, nil
 	})
+	if err != nil {
+		return err
+	}
+	return s.bumpSecretRevsLocked(mainKey, legacyKey)
 }
 
 func parseHiddenImageModelsFromPrefs(prefs map[string]string) map[string]bool {
