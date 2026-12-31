@@ -1,13 +1,12 @@
 {
   "schemaVersion": 1,
   "id": "henji.ps-layer-tools",
-  "name": "PS 图层效率工具",
-  "version": "1.0.0",
+  "name": "图层工具",
+  "version": "2.0.0",
   "author": "痕迹 AI 官方",
-  "description": "零 API 密钥离线运行：在 Photoshop 工具页一键查看画布/图层摘要，或按规则快速重命名当前选中图层。",
+  "description": "批量重命名图层，清理空图层",
   "homepage": "https://henjicc.com/t/henji-ai-ps/",
   "entry": "connector.js",
-  "trust": "official",
   "auth": {
     "type": "none"
   },
@@ -17,28 +16,58 @@
   "contributes": {
     "tools": [
       {
-        "id": "canvas-summary",
-        "name": "画布与图层速览",
-        "description": "读取当前激活 Photoshop 文档的尺寸与顶层图层数量。",
-        "parameters": []
-      },
-      {
-        "id": "rename-active-layer",
-        "name": "规范命名当前图层",
-        "description": "按自定义前缀（可选附加画布尺寸）一键重命名当前选中的 Photoshop 图层。",
+        "id": "batch-rename",
+        "name": "批量重命名",
+        "description": "对选中的图层执行加前后缀、查找替换、重新编号或去掉“拷贝”后缀。",
         "parameters": [
           {
-            "id": "prefix",
-            "type": "textfield",
-            "label": "图层名称前缀",
-            "default": "AI_Output",
-            "placeholder": "例如 Hero / Poster"
+            "id": "mode",
+            "type": "select",
+            "label": "方式",
+            "default": "affix",
+            "options": [
+              { "value": "affix", "label": "加前后缀" },
+              { "value": "replace", "label": "查找替换" },
+              { "value": "number", "label": "重新编号" },
+              { "value": "strip-copy", "label": "去掉“拷贝”后缀" }
+            ]
           },
           {
-            "id": "appendSize",
+            "id": "firstText",
+            "type": "textfield",
+            "label": "前缀 / 查找",
+            "default": ""
+          },
+          {
+            "id": "secondText",
+            "type": "textfield",
+            "label": "后缀 / 替换为",
+            "default": ""
+          }
+        ]
+      },
+      {
+        "id": "clean-layers",
+        "name": "清理图层",
+        "description": "扫描并清理当前文档中的空图层、空图层组或隐藏图层。",
+        "parameters": [
+          {
+            "id": "emptyLayers",
             "type": "checkbox",
-            "label": "附加画布宽高 (例如 _1920x1080)",
+            "label": "空图层",
             "default": true
+          },
+          {
+            "id": "emptyGroups",
+            "type": "checkbox",
+            "label": "空图层组",
+            "default": true
+          },
+          {
+            "id": "hiddenLayers",
+            "type": "checkbox",
+            "label": "隐藏图层",
+            "default": false
           }
         ]
       }
