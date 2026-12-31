@@ -525,19 +525,36 @@ const bootstrapJS = `
     };
 
     if (boot.psAvailable) {
-      const psObj = {
-        getActiveDocument() {
-          return syncHostCall(callId, "ext.ps.sync", {
+      const psObj = {};
+      if (boot.psCanRead) {
+        psObj.getActiveDocument = () =>
+          syncHostCall(callId, "ext.ps.sync", {
             method: "getActiveDocument",
             args: [],
           });
-        },
-      };
+        psObj.getLayers = () =>
+          asyncHostCall(callId, "ext.ps.async", {
+            method: "getLayers",
+            args: [],
+          });
+        psObj.exportLayer = (layerId) =>
+          asyncHostCall(callId, "ext.ps.async", {
+            method: "exportLayer",
+            args: [layerId],
+          });
+      }
       if (boot.psCanBatchPlay) {
         psObj.batchPlay = (descriptors, options) =>
           asyncHostCall(callId, "ext.ps.async", {
             method: "batchPlay",
             args: [descriptors ?? [], options ?? {}],
+          });
+      }
+      if (boot.psCanWrite) {
+        psObj.placeImage = (dataUrl, options) =>
+          asyncHostCall(callId, "ext.ps.async", {
+            method: "placeImage",
+            args: [dataUrl, options ?? {}],
           });
       }
       ctxObj.ps = Object.freeze(psObj);

@@ -57,15 +57,16 @@ import {
   parseExtensionModelId,
   type ExtensionDesktopBridge,
 } from "./runtime";
+import type { ExtInvokeRequest } from "./types";
 
-describe("hjps extension runtime", () => {
+describe("hjps extension runtime (isolated host bridge)", () => {
   afterEach(() => {
     clearLoadedExtensions();
     hoisted.localItems.clear();
   });
 
-  it("loads provider & tool extensions, executes generation and tools, and enforces scoped permissions", async () => {
-    const fetchCalls: unknown[] = [];
+  it("registers merged models & tools, forwards execution via ExtInvoke, and preserves confirm results", async () => {
+    const invokeCalls: ExtInvokeRequest[] = [];
     const bridge: ExtensionDesktopBridge = {
       async call(method: string, ...args: unknown[]) {
         if (method === "DesktopHost.ExtListLoaded") {
@@ -74,89 +75,99 @@ describe("hjps extension runtime", () => {
             extensions: [
               {
                 id: "custom-api",
-                installDir: "/ext/custom-api",
                 hasWebSession: false,
-                config: { baseUrl: "https://api.example.com/v1" },
                 manifest: {
                   schemaVersion: 1,
                   id: "custom-api",
                   name: "自定义接口",
                   version: "1.0.0",
-                  entry: "connector.js",
-                  permissions: { network: ["api.example.com"] },
                   contributes: {
-                    provider: { id: "custom-api", name: "自定义接口" },
+                    provider: {
+                      id: "custom-api",
+                      name: "自定义接口",
+                      dynamicModels: true,
+                    },
                     models: [
                       {
                         id: "demo-img",
-                        name: "Demo Image",
-                        capabilities: ["generate", "edit"],
+                        name: "Static Demo",
+                        capabilities: ["generate"],
                       },
                     ],
                   },
                 },
-                code: `
-                  export async function generateImage(ctx, req) {
-                    if (ctx.ps) throw new Error("unexpected ps access without permission");
-                    const key = await ctx.secrets.get("apiKey");
-                    const res = await ctx.http.fetchJson(ctx.config.baseUrl + "/images", {
-                      method: "POST",
-                      headers: { Authorization: "Bearer " + key },
-                      body: { prompt: req.prompt }
-                    });
-                    return res.urls;
-                  }
-                `,
+                // Merged static + dynamic models provided by Go host (dynamic wins on id).
+                models: [
+                  {
+                    id: "demo-img",
+                    name: "Dynamic Demo",
+                    capabilities: ["generate", "edit"],
+                  },
+                  {
+                    id: "dyn/extra:v2",
+                    name: "Dynamic Extra",
+                    kind: "image",
+                    capabilities: ["generate"],
+                  },
+                ],
               },
               {
                 id: "ps-helper",
-                installDir: "/ext/ps-helper",
                 hasWebSession: false,
-                config: {},
                 manifest: {
                   schemaVersion: 1,
                   id: "ps-helper",
                   name: "PS 辅助工具",
                   version: "1.0.0",
-                  entry: "connector.js",
-                  permissions: { photoshop: ["read"] },
+                  permissions: { photoshop: ["read", "write"] },
                   contributes: {
                     tools: [
                       {
-                        id: "echo-tool",
-                        name: "测试工具",
-                        description: "演示工具",
+                        id: "clean-empty",
+                        name: "清理空图层",
+                        description: "删除所有空图层",
                         parameters: [
-                          { id: "prefix", type: "textfield", default: "Layer" },
+                          { id: "recursive", type: "checkbox", default: true },
                         ],
+                      },
+                    ],
+                    commands: [
+                      {
+                        id: "rename-cmd",
+                        name: "批量改名",
                       },
                     ],
                   },
                 },
-                code: `
-                  module.exports = {
-                    async runTool(ctx, toolId, params) {
-                      return { success: true, message: toolId + ":" + params.prefix + ":" + Boolean(ctx.ps) };
-                    }
-                  };
-                `,
               },
             ],
           } as never;
         }
-        if (method === "DesktopHost.ExtGetSecret") {
-          expect(args).toEqual(["custom-api", "apiKey"]);
-          return "sk-test-token" as never;
-        }
-        if (method === "DesktopHost.ExtFetch") {
-          fetchCalls.push(args[0]);
-          return {
-            status: 200,
-            statusText: "200 OK",
-            headers: { "content-type": "application/json" },
-            bodyText: JSON.stringify({ urls: ["https://cdn.example.com/out.png"] }),
-            isBinary: false,
-          } as never;
+        if (method === "DesktopHost.ExtInvoke") {
+          const req = args[0] as ExtInvokeRequest;
+          invokeCalls.push(req);
+          if (req.extId === "custom-api" && req.fnName === "generateImage") {
+            return ["https://cdn.example.com/out.png"] as never;
+          }
+          if (req.extId === "ps-helper" && req.fnName === "runTool") {
+            const [, params] = (req.argsJson ?? []) as [
+              string,
+              Record<string, unknown>,
+            ];
+            if (!params?._confirmed) {
+              return {
+                success: true,
+                confirm: {
+                  message: "将删除 3 个空图层",
+                  label: "确认删除",
+                },
+              } as never;
+            }
+            return { success: true, message: "已删除 3 个空图层" } as never;
+          }
+          if (req.extId === "ps-helper" && req.fnName === "runCommand") {
+            return { success: true, message: "已重命名" } as never;
+          }
         }
         return null as never;
       },
@@ -170,7 +181,10 @@ describe("hjps extension runtime", () => {
     const modelId = "ext:custom-api:demo-img";
     expect(isExtensionModelId(modelId)).toBe(true);
     const model = ModelManager.getModel(modelId);
-    expect(model?.name).toBe("Demo Image");
+    expect(model?.name).toBe("Dynamic Demo");
+    expect(ModelManager.getModel("ext:custom-api:dyn/extra:v2")?.name).toBe(
+      "Dynamic Extra",
+    );
 
     const payload = model!.createPayload({
       prompt: "draw a cat",
@@ -178,19 +192,112 @@ describe("hjps extension runtime", () => {
       height: 1024,
       isEditMode: false,
     });
-    const urls = await executeExtensionImageGeneration(modelId, payload, {});
+    const urls = await executeExtensionImageGeneration(modelId, payload, {
+      requestId: "req-gen-1",
+    });
     expect(urls).toEqual(["https://cdn.example.com/out.png"]);
-    expect(fetchCalls).toHaveLength(1);
+    expect(invokeCalls[0]).toMatchObject({
+      extId: "custom-api",
+      fnName: "generateImage",
+      callId: "req-gen-1",
+    });
+    expect((invokeCalls[0].argsJson?.[0] as Record<string, unknown>).prompt).toBe(
+      "draw a cat",
+    );
 
-    const tool = ToolManager.getTool("ext:ps-helper:echo-tool");
-    expect(tool?.name).toBe("测试工具");
-    const toolRes = await tool!.execute({ prefix: "Hero" });
-    expect(toolRes).toEqual({ success: true, message: "echo-tool:Hero:true" });
+    // Tool confirm round-trip preserves `confirm: { message, label }` verbatim.
+    const tool = ToolManager.getTool("ext:ps-helper:clean-empty");
+    expect(tool?.name).toBe("清理空图层");
+    const firstRes = await tool!.execute({ recursive: true });
+    expect(firstRes).toEqual({
+      success: true,
+      confirm: { message: "将删除 3 个空图层", label: "确认删除" },
+    });
+
+    const confirmedRes = await tool!.execute({
+      recursive: true,
+      _confirmed: true,
+    });
+    expect(confirmedRes).toEqual({ success: true, message: "已删除 3 个空图层" });
+
+    // Command forwards `runCommand`.
+    const cmd = ToolManager.getTool("ext:ps-helper:rename-cmd");
+    expect(await cmd!.execute({})).toEqual({ success: true, message: "已重命名" });
+    expect(invokeCalls.at(-1)?.fnName).toBe("runCommand");
 
     clearLoadedExtensions();
     expect(ModelManager.getModel(modelId)).toBeUndefined();
-    expect(ToolManager.getTool("ext:ps-helper:echo-tool")).toBeUndefined();
-    expect(vi.isMockFunction(bridge.call)).toBe(false);
+    expect(ToolManager.getTool("ext:ps-helper:clean-empty")).toBeUndefined();
+  });
+
+  it("forwards cancellation to DesktopHost.ExtCancel and rejects with Cancelled", async () => {
+    const cancelledCallIds: string[] = [];
+    let invokeStarted = false;
+    let resolvePendingInvoke!: (val: unknown) => void;
+
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string, ...args: unknown[]) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-cancel-1",
+            extensions: [
+              {
+                id: "slow-ext",
+                manifest: {
+                  schemaVersion: 1,
+                  id: "slow-ext",
+                  name: "Slow Ext",
+                  version: "1.0.0",
+                  contributes: {
+                    provider: { id: "slow-ext", name: "Slow Ext" },
+                    models: [{ id: "slow-img", name: "Slow Image" }],
+                  },
+                },
+              },
+            ],
+          } as never;
+        }
+        if (method === "DesktopHost.ExtInvoke") {
+          invokeStarted = true;
+          return (await new Promise<unknown>((resolve) => {
+            resolvePendingInvoke = resolve;
+          })) as never;
+        }
+        if (method === "DesktopHost.ExtCancel") {
+          cancelledCallIds.push(String(args[0]));
+          return true as never;
+        }
+        return null as never;
+      },
+    };
+
+    await hydrateExtensions(bridge);
+    const model = ModelManager.getModel("ext:slow-ext:slow-img")!;
+    const payload = model.createPayload({
+      prompt: "slow",
+      width: 512,
+      height: 512,
+      isEditMode: false,
+    });
+
+    let cancelled = false;
+    const promise = executeExtensionImageGeneration(
+      "ext:slow-ext:slow-img",
+      payload,
+      {
+        requestId: "cancel-call-42",
+        isCancelled: () => cancelled,
+      },
+    );
+
+    expect(invokeStarted).toBe(true);
+    cancelled = true;
+
+    await expect(promise).rejects.toThrow("Cancelled");
+    expect(cancelledCallIds).toEqual(["cancel-call-42"]);
+
+    // Late resolution after cancel must not crash or throw unhandled rejection.
+    resolvePendingInvoke(["https://late.example/ignored.png"]);
   });
 
   it("isolates upscale/outpaint/erase models from Create tab, supports '/' and ':' in modelId, and cleans up on hide/disable", async () => {
@@ -202,15 +309,12 @@ describe("hjps extension runtime", () => {
             extensions: [
               {
                 id: "suite-ext",
-                installDir: "/ext/suite-ext",
                 hasWebSession: false,
-                config: {},
                 manifest: {
                   schemaVersion: 1,
                   id: "suite-ext",
                   name: "工具套装",
                   version: "1.0.0",
-                  entry: "connector.js",
                   contributes: {
                     provider: { id: "suite-ext", name: "工具套装" },
                     models: [
@@ -238,7 +342,6 @@ describe("hjps extension runtime", () => {
                     ],
                   },
                 },
-                code: `export async function generateImage() { return ["https://cdn.example.com/ok.png"]; }`,
               },
             ],
           } as never;
@@ -260,7 +363,6 @@ describe("hjps extension runtime", () => {
 
     await hydrateExtensions(bridge);
 
-    // Only kind="image" enters Create tab and default model candidates.
     const createIds = ModelManager.getAllModels().map((m) => m.id);
     expect(createIds).toContain(imgId);
     expect(createIds).not.toContain(upId);
@@ -270,7 +372,6 @@ describe("hjps extension runtime", () => {
     setDefaultModel(upId);
     expect(ModelManager.getDefaultModel()?.id).not.toBe(upId);
 
-    // Each specialized model appears only in its own tool list; edit-capable image model also enters outpaint.
     expect(getUpscaleModels().map((m) => m.id)).toContain(upId);
     expect(getUpscaleModels().map((m) => m.id)).not.toContain(outId);
     expect(getUpscaleModels().map((m) => m.id)).not.toContain(eraseId);
@@ -284,7 +385,6 @@ describe("hjps extension runtime", () => {
     expect(getEraseModels().map((m) => m.id)).toContain(eraseId);
     expect(getEraseModels().map((m) => m.id)).not.toContain(upId);
 
-    // Hiding via existing hidden models removes tool models from tool lists.
     expect(ModelManager.toggleModelVisibility(upId)).toBe(true);
     expect(ModelManager.toggleModelVisibility(outId)).toBe(true);
     expect(ModelManager.toggleModelVisibility(eraseId)).toBe(true);
@@ -292,7 +392,6 @@ describe("hjps extension runtime", () => {
     expect(getOutpaintSelectableModels().map((m) => m.id)).not.toContain(outId);
     expect(getEraseModels().map((m) => m.id)).not.toContain(eraseId);
 
-    // Re-show then disable/unload extension -> disappears from every tool list.
     expect(ModelManager.toggleModelVisibility(upId)).toBe(true);
     expect(ModelManager.toggleModelVisibility(outId)).toBe(true);
     expect(ModelManager.toggleModelVisibility(eraseId)).toBe(true);

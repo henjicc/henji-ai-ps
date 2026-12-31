@@ -1,18 +1,12 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
 import type { GenPayload, Model, ModelCapabilities } from "../../core/types";
 import type { Tool, ToolResult } from "../../core/types/tool";
-import { photoshop } from "../../globals";
 import { getHiddenModels } from "../storage";
 import type {
-  ExtFetchInit,
-  ExtFetchResult,
+  ExtAllowedFunctionName,
+  ExtInvokeRequest,
   ExtListLoadedResponse,
-  ExtensionContext,
   ExtensionGenerateImageOutput,
   ExtensionGenerateImageRequest,
-  ExtensionModule,
-  ExtensionPhotoshopAPI,
   HjpsModelContrib,
   HjpsModelKind,
   HjpsToolContrib,
@@ -20,6 +14,7 @@ import type {
 } from "./types";
 
 export const EXTENSION_ID_PREFIX = "ext:";
+const CANCEL_POLL_INTERVAL_MS = 50;
 
 export interface ExtensionDesktopBridge {
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
@@ -47,8 +42,6 @@ interface ActiveExtensionRecord {
   payload: LoadedExtensionPayload;
   providerId: string;
   providerName: string;
-  module: ExtensionModule;
-  context: ExtensionContext;
 }
 
 type ExtensionChangeListener = () => void;
@@ -72,6 +65,12 @@ let loadedToolManager: {
 let activeBridge: ExtensionDesktopBridge | null = null;
 let lastRevision = "";
 let hotReloadTimer: ReturnType<typeof setInterval> | null = null;
+let callSeq = 0;
+
+function nextCallId(prefix: string): string {
+  callSeq += 1;
+  return `${prefix}-${Date.now()}-${callSeq}`;
+}
 
 async function ensureModelManager() {
   if (!loadedModelManager) {
@@ -95,17 +94,6 @@ function isExtensionModelHidden(id: string): boolean {
   } catch {
     return false;
   }
-}
-
-function emitExtensionToast(
-  message: string,
-  tone: "info" | "success" | "error",
-): void {
-  void import("../../webview-bridge/host/connection")
-    .then(({ emitToast }) => {
-      emitToast(message, tone, "ai-gen-panel");
-    })
-    .catch(() => {});
 }
 
 async function notifySnapshotBroadcast(): Promise<void> {
@@ -252,53 +240,6 @@ export function assertExtensionModelEnabled(
   return entry;
 }
 
-/**
- * Lightweight ESM -> CommonJS transform so extension authors (and AI agents) can write
- * either `module.exports = { ... }` or `export default { ... }` / `export async function ...`.
- */
-export function transpileSimpleEsmToCjs(source: string): string {
-  let code = String(source || "");
-  code = code.replace(
-    /^\s*export\s+default\s+/gm,
-    "module.exports = ",
-  );
-  code = code.replace(
-    /^\s*export\s+async\s+function\s+([A-Za-z_$][\w$]*)/gm,
-    "exports.$1 = async function $1",
-  );
-  code = code.replace(
-    /^\s*export\s+function\s+([A-Za-z_$][\w$]*)/gm,
-    "exports.$1 = function $1",
-  );
-  code = code.replace(
-    /^\s*export\s+(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=/gm,
-    "exports.$1 =",
-  );
-  return code;
-}
-
-export function compileExtensionModule(
-  extId: string,
-  source: string,
-): ExtensionModule {
-  const cjs = transpileSimpleEsmToCjs(source);
-  const mod: { exports: any } = { exports: {} };
-  const fn = new Function(
-    "module",
-    "exports",
-    `"use strict";\n${cjs}\n`,
-  );
-  fn(mod, mod.exports);
-  const exported =
-    mod.exports && typeof mod.exports === "object" && mod.exports.default
-      ? mod.exports.default
-      : mod.exports;
-  if (!exported || typeof exported !== "object") {
-    throw new Error(`扩展「${extId}」未导出有效对象`);
-  }
-  return exported as ExtensionModule;
-}
-
 function normalizeModelCapabilities(
   raw: HjpsModelContrib["capabilities"],
   kind: HjpsModelKind = "image",
@@ -353,180 +294,94 @@ function normalizeModelCapabilities(
   };
 }
 
-function buildScopedPhotoshopApi(
-  perms: readonly string[] | undefined,
-): ExtensionPhotoshopAPI | undefined {
-  if (!Array.isArray(perms) || perms.length === 0) return undefined;
-  const allowSet = new Set(perms.map((p) => String(p).trim().toLowerCase()));
-  const allowBatchPlay =
-    allowSet.has("*") ||
-    allowSet.has("batchplay") ||
-    allowSet.has("write") ||
-    allowSet.has("layers") ||
-    allowSet.has("document");
+async function invokeIsolatedExtension<T>(
+  extId: string,
+  fnName: ExtAllowedFunctionName,
+  argsJson: unknown[],
+  opts?: { callId?: string; isCancelled?: () => boolean },
+): Promise<T> {
+  const bridge = activeBridge;
+  if (!bridge) {
+    throw new Error(`扩展宿主桥接未就绪，无法调用「${extId}」`);
+  }
+  if (opts?.isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
 
-  const api: ExtensionPhotoshopAPI = {
-    getActiveDocument() {
-      const doc: any = photoshop?.app?.activeDocument;
-      if (!doc) return null;
-      const rawLayers = Array.isArray(doc.layers) ? doc.layers : [];
-      return {
-        id: Number(doc.id ?? 0),
-        title: String(doc.title ?? doc.name ?? ""),
-        width: Number(doc.width ?? 0),
-        height: Number(doc.height ?? 0),
-        layers: rawLayers.map((l: any) => ({
-          id: Number(l?.id ?? 0),
-          name: String(l?.name ?? ""),
-          visible: Boolean(l?.visible ?? true),
-        })),
-      };
-    },
+  const callId = opts?.callId?.trim() || nextCallId(`ext-${extId}-${fnName}`);
+  const req: ExtInvokeRequest = {
+    extId,
+    fnName,
+    argsJson,
+    callId,
   };
 
-  if (allowBatchPlay) {
-    api.batchPlay = async (descriptors, options) => {
-      return await photoshop.core.executeAsModal(
-        async () => {
-          return (await photoshop.action.batchPlay(
-            descriptors as any,
-            (options ?? {}) as any,
-          )) as unknown[];
-        },
-        { commandName: "痕迹 AI 扩展操作" },
-      );
+  let cancelTimer: ReturnType<typeof setInterval> | null = null;
+  let cancelSent = false;
+  let settled = false;
+
+  const invokePromise = bridge.call<T>("DesktopHost.ExtInvoke", req);
+
+  if (!opts?.isCancelled) {
+    return await invokePromise;
+  }
+
+  const isCancelled = opts.isCancelled;
+  return await new Promise<T>((resolve, reject) => {
+    const cleanup = () => {
+      if (cancelTimer !== null) {
+        clearInterval(cancelTimer);
+        cancelTimer = null;
+      }
     };
-  }
 
-  return api;
-}
+    const triggerCancel = () => {
+      if (cancelSent) return;
+      cancelSent = true;
+      cleanup();
+      void bridge.call("DesktopHost.ExtCancel", callId).catch(() => {});
+      if (!settled) {
+        settled = true;
+        reject(new Error("Cancelled"));
+      }
+    };
 
-function buildExtensionContext(
-  payload: LoadedExtensionPayload,
-  bridge: ExtensionDesktopBridge,
-): ExtensionContext {
-  const extId = payload.id;
-  const configDefaults: Record<string, string> = {};
-  for (const field of payload.manifest.settings ?? []) {
-    if (!field.secret && field.id && typeof field.default === "string") {
-      configDefaults[field.id] = field.default;
+    if (isCancelled()) {
+      triggerCancel();
+      void invokePromise.catch(() => {});
+      return;
     }
-  }
-  const mergedConfig = Object.freeze({
-    ...configDefaults,
-    ...(payload.config ?? {}),
+
+    cancelTimer = setInterval(() => {
+      if (isCancelled()) {
+        triggerCancel();
+      }
+    }, CANCEL_POLL_INTERVAL_MS);
+
+    invokePromise.then(
+      (value) => {
+        cleanup();
+        if (settled) return;
+        if (isCancelled()) {
+          settled = true;
+          reject(new Error("Cancelled"));
+          return;
+        }
+        settled = true;
+        resolve(value);
+      },
+      (err) => {
+        cleanup();
+        if (settled) return;
+        settled = true;
+        if (isCancelled()) {
+          reject(new Error("Cancelled"));
+          return;
+        }
+        reject(err);
+      },
+    );
   });
-
-  const kvPrefix = `henji_ext_kv_${extId}_`;
-  const psApi = buildScopedPhotoshopApi(payload.manifest.permissions?.photoshop);
-
-  const doFetch = async (
-    url: string,
-    init?: ExtFetchInit,
-  ): Promise<ExtFetchResult> => {
-    const headers: Record<string, string> = { ...(init?.headers ?? {}) };
-    let bodyText = "";
-    if (typeof init?.body === "string") {
-      bodyText = init.body;
-    } else if (init?.body && typeof init.body === "object") {
-      bodyText = JSON.stringify(init.body);
-      const hasCT = Object.keys(headers).some(
-        (k) => k.toLowerCase() === "content-type",
-      );
-      if (!hasCT) headers["Content-Type"] = "application/json";
-    }
-    const raw = await bridge.call<{
-      status: number;
-      statusText: string;
-      headers: Record<string, string>;
-      bodyText?: string;
-      bodyBase64?: string;
-      isBinary?: boolean;
-    }>("DesktopHost.ExtFetch", {
-      extId,
-      url,
-      method: init?.method ?? "GET",
-      headers,
-      bodyText,
-      bodyBase64: init?.bodyBase64 ?? "",
-      timeoutMs: init?.timeoutMs ?? 90_000,
-      useSessionCookies: Boolean(init?.useSessionCookies),
-      useOAuthToken: Boolean(init?.useOAuthToken),
-      responseType: init?.responseType ?? "auto",
-    });
-    const text = raw?.bodyText ?? "";
-    const status = Number(raw?.status ?? 0);
-    return {
-      ok: status >= 200 && status < 300,
-      status,
-      statusText: raw?.statusText ?? "",
-      headers: raw?.headers ?? {},
-      text,
-      base64: raw?.bodyBase64 ?? "",
-      isBinary: Boolean(raw?.isBinary),
-      json<T = unknown>() {
-        return JSON.parse(text) as T;
-      },
-    };
-  };
-
-  return {
-    id: extId,
-    manifest: payload.manifest,
-    config: mergedConfig,
-    hasWebSession: Boolean(payload.hasWebSession),
-    secrets: {
-      async get(key: string) {
-        return (
-          (await bridge.call<string>("DesktopHost.ExtGetSecret", extId, key)) ??
-          ""
-        );
-      },
-      async set(key: string, value: string) {
-        await bridge.call("DesktopHost.ExtSetSecret", extId, key, value);
-      },
-    },
-    storage: {
-      get(key: string) {
-        try {
-          return globalThis.localStorage?.getItem(kvPrefix + key) ?? null;
-        } catch {
-          return null;
-        }
-      },
-      set(key: string, value: string) {
-        try {
-          globalThis.localStorage?.setItem(kvPrefix + key, String(value));
-        } catch {
-          // Ignore quota errors in sandboxed KV
-        }
-      },
-      remove(key: string) {
-        try {
-          globalThis.localStorage?.removeItem(kvPrefix + key);
-        } catch {
-          // Ignore
-        }
-      },
-    },
-    http: {
-      fetch: doFetch,
-      async fetchJson<T = unknown>(url: string, init?: ExtFetchInit) {
-        const res = await doFetch(url, init);
-        if (!res.ok) {
-          throw new Error(
-            `HTTP ${res.status}: ${res.text.slice(0, 240) || res.statusText}`,
-          );
-        }
-        return res.json<T>();
-      },
-    },
-    ...(psApi ? { ps: psApi } : {}),
-    toast(message, kind = "info") {
-      const tone = kind === "warning" ? "info" : kind;
-      emitExtensionToast(String(message ?? ""), tone);
-    },
-  };
 }
 
 function buildDynamicModel(
@@ -580,25 +435,17 @@ function buildDynamicTool(
   isCommand: boolean,
 ): Tool {
   const fullId = `${EXTENSION_ID_PREFIX}${record.payload.id}:${spec.id}`;
+  const fnName: ExtAllowedFunctionName = isCommand ? "runCommand" : "runTool";
   return {
     id: fullId,
     name: spec.name || spec.id,
     description: spec.description || "",
     parameters: Array.isArray(spec.parameters) ? spec.parameters : [],
     async execute(params): Promise<ToolResult> {
-      const handler = isCommand
-        ? (record.module.runCommand ?? record.module.runTool)
-        : (record.module.runTool ?? record.module.runCommand);
-      if (typeof handler !== "function") {
-        return {
-          success: false,
-          message: `扩展「${record.payload.manifest.name}」未实现工具执行函数`,
-        };
-      }
-      const raw = await handler(
-        record.context,
-        spec.id,
-        params as Record<string, unknown>,
+      const raw = await invokeIsolatedExtension<unknown>(
+        record.payload.id,
+        fnName,
+        [spec.id, params as Record<string, unknown>],
       );
       if (typeof raw === "string") {
         return { success: true, message: raw };
@@ -630,7 +477,8 @@ function normalizeGenerateOutput(out: ExtensionGenerateImageOutput): string[] {
   return [];
 }
 
-/** Execute an extension-backed image/tool model (`image` / `upscale` / `outpaint` / `erase`). */
+/** Execute an extension-backed image/tool model (`image` / `upscale` / `outpaint` / `erase`)
+ *  inside the Go-managed isolated JS runtime. */
 export async function executeExtensionImageGeneration(
   fullModelId: string,
   payload: GenPayload,
@@ -643,12 +491,8 @@ export async function executeExtensionImageGeneration(
   if (!parsed) {
     throw new Error(`无效的扩展模型 ID：${fullModelId}`);
   }
-  const record = activeExtensions.get(parsed.extId);
-  if (!record) {
+  if (!activeExtensions.has(parsed.extId)) {
     throw new Error(`扩展「${parsed.extId}」未启用或未加载`);
-  }
-  if (typeof record.module.generateImage !== "function") {
-    throw new Error(`扩展「${record.payload.manifest.name}」未实现 generateImage`);
   }
 
   const registered = findExtensionModelById(fullModelId, {
@@ -684,10 +528,17 @@ export async function executeExtensionImageGeneration(
     ...(maskImage ? { maskImage } : {}),
     params: (payload._extRawOptions ?? {}) as Record<string, unknown>,
     requestId: opts.requestId,
-    isCancelled: opts.isCancelled,
   };
 
-  const out = await record.module.generateImage(record.context, req);
+  const out = await invokeIsolatedExtension<ExtensionGenerateImageOutput>(
+    parsed.extId,
+    "generateImage",
+    [req],
+    {
+      callId: opts.requestId,
+      isCancelled: opts.isCancelled,
+    },
+  );
   if (opts.isCancelled?.()) {
     throw new Error("Cancelled");
   }
@@ -713,12 +564,13 @@ function resetLoadedExtensions(silent: boolean): void {
   }
 }
 
-/** Clear every currently mounted extension (primarily used by reload & tests). */
+/** Clear every currently mounted extension metadata entry (primarily used by reload & tests). */
 export function clearLoadedExtensions(): void {
   resetLoadedExtensions(false);
 }
 
-/** Load and mount every enabled `.hjps` extension from the Go desktop host. */
+/** Register metadata, merged models, and tools for every enabled `.hjps` extension.
+ *  Extension code never enters the main JS runtime. */
 export async function hydrateExtensions(
   bridge?: ExtensionDesktopBridge,
 ): Promise<number> {
@@ -748,25 +600,23 @@ export async function hydrateExtensions(
       const extId = String(item.id || item.manifest?.id || "")
         .trim()
         .toLowerCase();
-      if (!extId || !item.code) continue;
-      const mod = compileExtensionModule(extId, item.code);
-      const ctx = buildExtensionContext(item, b);
+      if (!extId || !item.manifest) continue;
       const providerId = `${EXTENSION_ID_PREFIX}${extId}`;
       const providerName =
-        item.manifest?.contributes?.provider?.name?.trim() ||
-        item.manifest?.name?.trim() ||
+        item.manifest.contributes?.provider?.name?.trim() ||
+        item.manifest.name?.trim() ||
         extId;
 
       const rec: ActiveExtensionRecord = {
-        payload: item,
+        payload: { ...item, id: extId },
         providerId,
         providerName,
-        module: mod,
-        context: ctx,
       };
       activeExtensions.set(extId, rec);
 
-      const models = item.manifest?.contributes?.models ?? [];
+      const models = Array.isArray(item.models)
+        ? item.models
+        : (item.manifest.contributes?.models ?? []);
       if (models.length > 0) {
         providerNameById.set(providerId, providerName);
         const imageModels: Model[] = [];
@@ -803,10 +653,10 @@ export async function hydrateExtensions(
       }
 
       const tools: Tool[] = [];
-      for (const toolSpec of item.manifest?.contributes?.tools ?? []) {
+      for (const toolSpec of item.manifest.contributes?.tools ?? []) {
         tools.push(buildDynamicTool(rec, toolSpec, false));
       }
-      for (const cmdSpec of item.manifest?.contributes?.commands ?? []) {
+      for (const cmdSpec of item.manifest.contributes?.commands ?? []) {
         tools.push(buildDynamicTool(rec, cmdSpec, true));
       }
       if (tools.length > 0) {
@@ -816,7 +666,7 @@ export async function hydrateExtensions(
       loadedCount += 1;
     } catch (err) {
       console.warn(
-        `[Extensions] failed to load extension ${item?.id}:`,
+        `[Extensions] failed to register extension ${item?.id}:`,
         err instanceof Error ? err.message : String(err),
       );
     }
@@ -827,7 +677,7 @@ export async function hydrateExtensions(
   return loadedCount;
 }
 
-/** Lightweight revision check so Manager installs/toggles/config saves take effect live without restarting PS. */
+/** Lightweight revision check so Manager installs/toggles/config/model-cache changes take effect live. */
 export function startExtensionHotReload(
   bridge: ExtensionDesktopBridge,
   intervalMs = 2500,

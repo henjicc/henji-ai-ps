@@ -139,15 +139,12 @@ describe("upscale orchestration", () => {
             extensions: [
               {
                 id: "ext-up",
-                installDir: "/ext/ext-up",
                 hasWebSession: false,
-                config: {},
                 manifest: {
                   schemaVersion: 1,
                   id: "ext-up",
                   name: "扩展放大",
                   version: "1.0.0",
-                  entry: "connector.js",
                   contributes: {
                     provider: { id: "ext-up", name: "扩展放大" },
                     models: [
@@ -159,32 +156,27 @@ describe("upscale orchestration", () => {
                     ],
                   },
                 },
-                code: `
-                  export async function generateImage(ctx, req) {
-                    await ctx.http.fetch("https://ext.example.com/upscale", {
-                      method: "POST",
-                      body: {
-                        modelId: req.modelId,
-                        task: req.task,
-                        inputImages: req.inputImages,
-                      },
-                    });
-                    return ["https://result.example/ext-upscaled.png"];
-                  }
-                `,
               },
             ],
           } as never;
         }
-        if (method === "DesktopHost.ExtFetch") {
-          received.push(JSON.parse(String((args[0] as { bodyText: string }).bodyText)));
-          return {
-            status: 200,
-            statusText: "200 OK",
-            headers: {},
-            bodyText: "{}",
-            isBinary: false,
-          } as never;
+        if (method === "DesktopHost.ExtInvoke") {
+          const invoke = args[0] as {
+            argsJson?: Array<{
+              modelId: string;
+              task: string;
+              inputImages: string[];
+            }>;
+          };
+          const req = invoke.argsJson?.[0];
+          if (req) {
+            received.push({
+              modelId: req.modelId,
+              task: req.task,
+              inputImages: req.inputImages,
+            });
+          }
+          return ["https://result.example/ext-upscaled.png"] as never;
         }
         return null as never;
       },

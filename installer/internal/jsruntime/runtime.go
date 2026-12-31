@@ -66,6 +66,9 @@ type Config struct {
 	BundleJS []byte
 	// BundleGzip is the gzipped host-bundle.js.gz payload (used when BundleJS is empty).
 	BundleGzip []byte
+	// Lib optionally provides a preloaded shared QuickJS-NG native library so the
+	// main runtime and isolated extension instances share a single loaded DLL/dylib.
+	Lib *NativeLib
 	// DLLPath overrides the henji_qjs.dll path (optional; mainly for dev/tests).
 	DLLPath string
 	// DLLGzip is the embedded henji_qjs.dll.gz payload for single-EXE distribution.
@@ -117,6 +120,7 @@ var rawWSCodec = websocket.Codec{
 // filesystem, secret, and Photoshop bridge I/O.
 type Runtime struct {
 	cfg        Config
+	nativeLib  *NativeLib
 	httpClient *http.Client
 	historyDir string
 	startTime  time.Time
@@ -187,9 +191,18 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 	if cacheDir == "" {
 		cacheDir = filepath.Join(cfg.HostService.ConfigDir(), "runtime")
 	}
-	lib, err := resolveDLL(cfg.DLLPath, cfg.DLLGzip, cacheDir)
-	if err != nil {
-		return nil, err
+	var lib *dllLib
+	var nativeLib *NativeLib
+	if cfg.Lib != nil && cfg.Lib.lib != nil {
+		lib = cfg.Lib.lib
+		nativeLib = cfg.Lib
+	} else {
+		var err error
+		lib, err = resolveDLL(cfg.DLLPath, cfg.DLLGzip, cacheDir)
+		if err != nil {
+			return nil, err
+		}
+		nativeLib = &NativeLib{lib: lib}
 	}
 
 	httpClient := cfg.HTTPClient
@@ -199,6 +212,7 @@ func Start(ctx context.Context, cfg Config) (*Runtime, error) {
 
 	rt := &Runtime{
 		cfg:        cfg,
+		nativeLib:  nativeLib,
 		httpClient: httpClient,
 		historyDir: cfg.HostService.HistoryDir(),
 		startTime:  time.Now(),
@@ -811,7 +825,11 @@ func (r *Runtime) clearTimer(id int32) {
 // --- DesktopHost in-process dispatch ---
 
 func (r *Runtime) runDesktopCall(reqID int32, method string, argsJSON []byte) {
-	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	timeout := 180 * time.Second
+	if method == "DesktopHost.ExtInvoke" {
+		timeout = 10 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	go func() {
 		select {
@@ -1490,6 +1508,15 @@ func (r *Runtime) FlushPersistence(ctx context.Context) error {
 	case <-r.stopCh:
 		return nil
 	}
+}
+
+// NativeLib returns the loaded QuickJS-NG shared library handle so callers can reuse it
+// for isolated extension runtimes without loading the native library twice.
+func (r *Runtime) NativeLib() *NativeLib {
+	if r == nil {
+		return nil
+	}
+	return r.nativeLib
 }
 
 // RunGC triggers QuickJS garbage collection on the actor goroutine.

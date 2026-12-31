@@ -984,3 +984,48 @@ export function ping(ctx, v) {
 		t.Fatalf("post-OOM ping = %q (err=%v), want alive:after-oom", alive, err)
 	}
 }
+
+func TestPhotoshopHostPermissionAllowlistGoSide(t *testing.T) {
+	lib := loadTestLib(t)
+	// Extension declares only "read"; calling batchPlay/placeImage via raw __extAsyncCall must still be rejected in Go.
+	manifest := json.RawMessage(`{"id":"ps-deny","name":"PS Deny","version":"1.0.0","permissions":{"photoshop":["read"]}}`)
+	code := `
+export async function probe() {
+  const results = {};
+  for (const method of ["batchPlay", "placeImage", "unknownMethod"]) {
+    try {
+      await globalThis.__extAsyncCall("ext.ps.async", { method, args: [] });
+      results[method] = "allowed";
+    } catch (e) {
+      results[method] = String(e && e.message || e);
+    }
+  }
+  return results;
+}
+`
+	inst, err := New(context.Background(), Options{
+		ID:       "ps-deny",
+		Manifest: manifest,
+		Code:     code,
+		Host:     newFakeHost("ps-deny", manifest, nil, nil),
+		Lib:      lib,
+	})
+	if err != nil {
+		t.Fatalf("New ps-deny: %v", err)
+	}
+	defer inst.Close()
+
+	raw, err := inst.Invoke(context.Background(), "probe", nil)
+	if err != nil {
+		t.Fatalf("probe failed: %v", err)
+	}
+	var got map[string]string
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, method := range []string{"batchPlay", "placeImage", "unknownMethod"} {
+		if got[method] == "allowed" || got[method] == "" {
+			t.Fatalf("expected Go host to reject %s, got %q", method, got[method])
+		}
+	}
+}

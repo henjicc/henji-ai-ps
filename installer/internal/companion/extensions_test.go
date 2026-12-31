@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsHostAllowedByExtensionManifest(t *testing.T) {
@@ -32,7 +33,7 @@ func TestIsHostAllowedByExtensionManifest(t *testing.T) {
 	}
 }
 
-func TestExtListLoadedSecretsAndPermissionCheckedFetch(t *testing.T) {
+func TestExtRevisionScopedAndListLoadedOmitsCodeAndConfig(t *testing.T) {
 	tmp := t.TempDir()
 	cfgDir := filepath.Join(tmp, "companion")
 	extDir := filepath.Join(tmp, "extensions")
@@ -44,26 +45,31 @@ func TestExtListLoadedSecretsAndPermissionCheckedFetch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"cookie":"` + r.Header.Get("Cookie") + `","ok":true}`))
-	}))
-	defer srv.Close()
-
-	manifestJSON := `{"schemaVersion":1,"id":"demo-ext","name":"Demo Ext","version":"1.0.0","entry":"connector.js","auth":{"cookieDomains":["127.0.0.1"]},"permissions":{"network":["localhost"]}}`
+	manifestJSON := `{"schemaVersion":1,"id":"demo-ext","name":"Demo Ext","version":"1.0.0","entry":"connector.js","auth":{"type":"webLogin","cookieDomains":["127.0.0.1"]},"permissions":{"network":["localhost"]},"contributes":{"provider":{"id":"demo-ext","name":"Demo Ext"},"models":[{"id":"m1","name":"Model 1"}]}}`
 	if err := os.WriteFile(filepath.Join(extPkgDir, "manifest.json"), []byte(manifestJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(extPkgDir, "connector.js"), []byte(`module.exports = { ping: () => "pong" };`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(extPkgDir, "connector.js"), []byte(`module.exports = { generateImage: () => ["ok"] };`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	regJSON := `{"extensions":[{"manifest":` + manifestJSON + `,"enabled":true,"installDir":"` + filepath.ToSlash(extPkgDir) + `"}]}`
 	if err := os.WriteFile(filepath.Join(extDir, "extensions.json"), []byte(regJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(cfgDir, "prefs.json"), []byte(`{"ext_cfg_demo-ext":"{\"baseUrl\":\"https://example.com\"}"}`), 0o644); err != nil {
-		t.Fatal(err)
+	writePrefs := func(m map[string]string) {
+		t.Helper()
+		b, _ := json.Marshal(m)
+		if err := os.WriteFile(filepath.Join(cfgDir, "prefs.json"), b, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		// Ensure mtime advances on filesystems with coarse timestamp granularity.
+		future := time.Now().Add(time.Second)
+		_ = os.Chtimes(filepath.Join(cfgDir, "prefs.json"), future, future)
 	}
+	writePrefs(map[string]string{
+		"ui_language":      "zh",
+		"ext_cfg_demo-ext": `{"baseUrl":"https://example.com"}`,
+	})
 
 	memSec := &memSecrets{data: map[string][]byte{}}
 	svc, err := NewHostService(Options{
@@ -78,30 +84,7 @@ func TestExtListLoadedSecretsAndPermissionCheckedFetch(t *testing.T) {
 	}
 	defer svc.Cleanup()
 
-	// 1. Scoped secrets cannot cross-read or leak.
-	if err := svc.ExtSetSecret("demo-ext", "apiKey", "sk-secret-123"); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := svc.ExtGetSecret("demo-ext", "apiKey"); err != nil || got != "sk-secret-123" {
-		t.Fatalf("ExtGetSecret = %q, err=%v", got, err)
-	}
-	if got, _ := svc.ExtGetSecret("other-ext", "apiKey"); got != "" {
-		t.Fatalf("cross-extension secret read leaked: %q", got)
-	}
-	// Host-managed secrets cannot be read or written via ExtGetSecret/ExtSetSecret.
-	for _, reserved := range []string{"oauth_token", "web_cookies", "OAUTH_TOKEN", "Web_Cookies"} {
-		if err := svc.ExtSetSecret("demo-ext", reserved, "evil"); err == nil {
-			t.Fatalf("expected ExtSetSecret(%q) to be denied", reserved)
-		}
-		if _, err := svc.ExtGetSecret("demo-ext", reserved); err == nil {
-			t.Fatalf("expected ExtGetSecret(%q) to be denied", reserved)
-		}
-	}
-	if err := svc.extSetSecretRaw("demo-ext", "web_cookies", `[{"name":"sid","value":"abc","domain":"127.0.0.1"}]`); err != nil {
-		t.Fatal(err)
-	}
-
-	// 2. ExtListLoaded returns manifest + code + config + webSession status.
+	// 1. ExtListLoaded JSON payload must NOT expose code or config to main JS.
 	loaded, err := svc.ExtListLoaded()
 	if err != nil {
 		t.Fatalf("ExtListLoaded: %v", err)
@@ -109,31 +92,65 @@ func TestExtListLoadedSecretsAndPermissionCheckedFetch(t *testing.T) {
 	if len(loaded.Extensions) != 1 || loaded.Extensions[0].ID != "demo-ext" {
 		t.Fatalf("unexpected loaded extensions: %+v", loaded.Extensions)
 	}
-	if loaded.Extensions[0].Config["baseUrl"] != "https://example.com" || !loaded.Extensions[0].HasWebSession {
-		t.Fatalf("expected config & webSession hydrated: %+v", loaded.Extensions[0])
+	wireJSON, _ := json.Marshal(loaded)
+	if strings.Contains(string(wireJSON), "connector.js") && strings.Contains(string(wireJSON), "generateImage") {
+		t.Fatalf("ExtListLoaded leaked source code: %s", string(wireJSON))
+	}
+	if strings.Contains(string(wireJSON), "https://example.com") {
+		t.Fatalf("ExtListLoaded leaked user config: %s", string(wireJSON))
 	}
 
-	// 3. ExtFetch succeeds on declared localhost and injects session cookies.
-	resp, err := svc.ExtFetch(context.Background(), ExtFetchRequest{
-		ExtID:             "demo-ext",
-		URL:               srv.URL + "/test",
-		UseSessionCookies: true,
-	})
-	if err != nil {
-		t.Fatalf("ExtFetch allowed localhost failed: %v", err)
-	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(resp.BodyText), &parsed); err != nil || parsed["cookie"] != "sid=abc" {
-		t.Fatalf("unexpected ExtFetch response: %s", resp.BodyText)
+	// 2. Removed desktop methods must be rejected by DispatchDesktopCall.
+	for _, removed := range []string{"DesktopHost.ExtGetSecret", "DesktopHost.ExtSetSecret", "DesktopHost.ExtFetch"} {
+		if _, err := svc.DispatchDesktopCall(context.Background(), removed, []byte(`[]`)); err == nil {
+			t.Fatalf("expected removed method %s to fail", removed)
+		}
 	}
 
-	// 4. ExtFetch blocks undeclared domain.
-	_, err = svc.ExtFetch(context.Background(), ExtFetchRequest{
-		ExtID: "demo-ext",
-		URL:   "https://forbidden.example.com/data",
+	// 3. ExtRevision stays unchanged when unrelated prefs or unrelated provider secrets change.
+	rev0 := svc.ExtRevision()
+	writePrefs(map[string]string{
+		"ui_language":      "en",
+		"hidden_models":    `["openai-gpt-image-1"]`,
+		"ext_cfg_demo-ext": `{"baseUrl":"https://example.com"}`,
 	})
-	if err == nil || !strings.Contains(err.Error(), "未声明") {
-		t.Fatalf("expected permission denial error, got: %v", err)
+	if err := svc.SecretSet("api_key_openai", "c2stb3RoZXI="); err != nil {
+		t.Fatal(err)
+	}
+	if revAfterUnrelated := svc.ExtRevision(); revAfterUnrelated != rev0 {
+		t.Fatalf("ExtRevision changed on unrelated prefs/secret: %q -> %q", rev0, revAfterUnrelated)
+	}
+
+	// 4. ExtRevision changes when extension config changes.
+	writePrefs(map[string]string{
+		"ui_language":      "en",
+		"ext_cfg_demo-ext": `{"baseUrl":"https://changed.example.com"}`,
+	})
+	revAfterCfg := svc.ExtRevision()
+	if revAfterCfg == rev0 {
+		t.Fatal("ExtRevision did not change when ext_cfg_demo-ext changed")
+	}
+
+	// 5. ExtRevision changes when extension login state changes.
+	if err := svc.SetExtensionSecretRaw("demo-ext", "web_cookies", `[{"name":"sid","value":"1","domain":"127.0.0.1"}]`); err != nil {
+		t.Fatal(err)
+	}
+	revAfterLogin := svc.ExtRevision()
+	if revAfterLogin == revAfterCfg {
+		t.Fatal("ExtRevision did not change when extension login state changed")
+	}
+
+	// 6. ExtRevision changes when model-cache/<extId>.json changes.
+	cacheDir := filepath.Join(extDir, "model-cache")
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cacheDir, "demo-ext.json"), []byte(`{"extVersion":"1.0.0","models":[{"id":"dyn","name":"Dyn"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	revAfterCache := svc.ExtRevision()
+	if revAfterCache == revAfterLogin {
+		t.Fatal("ExtRevision did not change when model-cache changed")
 	}
 }
 
@@ -292,7 +309,7 @@ func TestExtFetchCredentialRulesAndRedirects(t *testing.T) {
 		}
 	}
 
-	// 7. Disabled extension cannot send requests (both ExecuteExtFetch and HostService.ExtFetch).
+	// 7. Disabled extension cannot send requests.
 	disabledPolicy := basePolicy
 	disabledPolicy.Enabled = false
 	if _, err := ExecuteExtFetch(context.Background(), disabledPolicy, ExtFetchRequest{
@@ -300,32 +317,5 @@ func TestExtFetchCredentialRulesAndRedirects(t *testing.T) {
 		URL:   primarySrv.URL + "/ping",
 	}); err == nil {
 		t.Fatal("expected disabled extension ExecuteExtFetch to fail")
-	}
-
-	tmp := t.TempDir()
-	cfgDir := filepath.Join(tmp, "companion")
-	extDir := filepath.Join(tmp, "extensions")
-	extPkgDir := filepath.Join(extDir, "disabled-ext")
-	_ = os.MkdirAll(cfgDir, 0o755)
-	_ = os.MkdirAll(extPkgDir, 0o755)
-	mJSON := `{"schemaVersion":1,"id":"disabled-ext","name":"Disabled","version":"1.0.0","permissions":{"network":["*"]}}`
-	_ = os.WriteFile(filepath.Join(extPkgDir, "manifest.json"), []byte(mJSON), 0o644)
-	_ = os.WriteFile(filepath.Join(extDir, "extensions.json"), []byte(`{"extensions":[{"manifest":`+mJSON+`,"enabled":false}]}`), 0o644)
-	svc, err := NewHostService(Options{
-		ConfigDir: cfgDir,
-		DataDir:   filepath.Join(tmp, "data"),
-		TempDir:   filepath.Join(tmp, "tmp"),
-		HomeDir:   tmp,
-		Secrets:   &memSecrets{data: map[string][]byte{}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer svc.Cleanup()
-	if _, err := svc.ExtFetch(context.Background(), ExtFetchRequest{
-		ExtID: "disabled-ext",
-		URL:   primarySrv.URL + "/ping",
-	}); err == nil || !strings.Contains(err.Error(), "停用") {
-		t.Fatalf("expected disabled extension error from HostService.ExtFetch, got: %v", err)
 	}
 }

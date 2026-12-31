@@ -40,9 +40,15 @@ export interface ToolExecuteParams {
   _actionTarget?: SaveTarget;
 }
 
+export interface ToolConfirmPrompt {
+  message: string;
+  label: string;
+}
+
 export interface ToolResult {
   success: boolean;
   message?: string;
+  confirm?: ToolConfirmPrompt;
 }
 
 export interface Tool {

@@ -314,36 +314,18 @@ func (s *HostService) DispatchDesktopCall(ctx context.Context, method string, ar
 		return s.ExtRevision(), nil
 	case "DesktopHost.ExtListLoaded":
 		return s.ExtListLoaded()
-	case "DesktopHost.ExtGetSecret":
-		extID, err := argAt[string](rawArgs, 0)
+	case "DesktopHost.ExtInvoke":
+		req, err := argAt[ExtInvokeRequest](rawArgs, 0)
 		if err != nil {
 			return nil, err
 		}
-		key, err := argAt[string](rawArgs, 1)
+		return s.ExtInvoke(ctx, req)
+	case "DesktopHost.ExtCancel":
+		callID, err := argAt[string](rawArgs, 0)
 		if err != nil {
 			return nil, err
 		}
-		return s.ExtGetSecret(extID, key)
-	case "DesktopHost.ExtSetSecret":
-		extID, err := argAt[string](rawArgs, 0)
-		if err != nil {
-			return nil, err
-		}
-		key, err := argAt[string](rawArgs, 1)
-		if err != nil {
-			return nil, err
-		}
-		val, err := argAt[string](rawArgs, 2)
-		if err != nil {
-			return nil, err
-		}
-		return nil, s.ExtSetSecret(extID, key, val)
-	case "DesktopHost.ExtFetch":
-		req, err := argAt[ExtFetchRequest](rawArgs, 0)
-		if err != nil {
-			return nil, err
-		}
-		return s.ExtFetch(ctx, req)
+		return s.ExtCancel(callID), nil
 	default:
 		return nil, fmt.Errorf("unknown desktop method: %s", method)
 	}

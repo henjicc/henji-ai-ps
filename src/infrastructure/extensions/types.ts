@@ -1,5 +1,5 @@
 import type { ModelCapabilities } from "../../core/types";
-import type { ToolParamDef, ToolResult } from "../../core/types/tool";
+import type { ToolParamDef } from "../../core/types/tool";
 
 export interface HjpsSettingField {
   id: string;
@@ -64,6 +64,7 @@ export interface HjpsManifest {
     provider?: {
       id: string;
       name: string;
+      dynamicModels?: boolean;
     };
     models?: HjpsModelContrib[];
     tools?: HjpsToolContrib[];
@@ -74,10 +75,8 @@ export interface HjpsManifest {
 export interface LoadedExtensionPayload {
   id: string;
   manifest: HjpsManifest;
-  code: string;
-  config: Record<string, string>;
-  hasWebSession: boolean;
-  installDir: string;
+  models?: HjpsModelContrib[];
+  hasWebSession?: boolean;
 }
 
 export interface ExtListLoadedResponse {
@@ -85,62 +84,17 @@ export interface ExtListLoadedResponse {
   extensions: LoadedExtensionPayload[];
 }
 
-export interface ExtFetchInit {
-  method?: string;
-  headers?: Record<string, string>;
-  body?: string | Record<string, unknown>;
-  bodyBase64?: string;
-  timeoutMs?: number;
-  useSessionCookies?: boolean;
-  useOAuthToken?: boolean;
-  responseType?: "text" | "base64" | "auto";
-}
+export type ExtAllowedFunctionName =
+  | "generateImage"
+  | "runTool"
+  | "runCommand"
+  | "listModels";
 
-export interface ExtFetchResult {
-  ok: boolean;
-  status: number;
-  statusText: string;
-  headers: Record<string, string>;
-  text: string;
-  base64: string;
-  isBinary: boolean;
-  json<T = unknown>(): T;
-}
-
-export interface ExtensionPhotoshopAPI {
-  getActiveDocument(): {
-    id: number;
-    title: string;
-    width: number;
-    height: number;
-    layers: Array<{ id: number; name: string; visible: boolean }>;
-  } | null;
-  batchPlay?(
-    descriptors: Record<string, unknown>[],
-    options?: Record<string, unknown>,
-  ): Promise<unknown[]>;
-}
-
-export interface ExtensionContext {
-  readonly id: string;
-  readonly manifest: HjpsManifest;
-  readonly config: Readonly<Record<string, string>>;
-  readonly hasWebSession: boolean;
-  readonly secrets: {
-    get(key: string): Promise<string>;
-    set(key: string, value: string): Promise<void>;
-  };
-  readonly storage: {
-    get(key: string): string | null;
-    set(key: string, value: string): void;
-    remove(key: string): void;
-  };
-  readonly http: {
-    fetch(url: string, init?: ExtFetchInit): Promise<ExtFetchResult>;
-    fetchJson<T = unknown>(url: string, init?: ExtFetchInit): Promise<T>;
-  };
-  readonly ps?: ExtensionPhotoshopAPI;
-  toast(message: string, kind?: "info" | "success" | "warning" | "error"): void;
+export interface ExtInvokeRequest {
+  extId: string;
+  fnName: ExtAllowedFunctionName;
+  argsJson?: unknown[];
+  callId?: string;
 }
 
 export interface ExtensionGenerateImageRequest {
@@ -157,27 +111,9 @@ export interface ExtensionGenerateImageRequest {
   maskImage?: string;
   params: Record<string, unknown>;
   requestId?: string;
-  isCancelled?: () => boolean;
 }
 
 export type ExtensionGenerateImageOutput =
   | string
   | string[]
   | { images?: string[]; urls?: string[]; url?: string };
-
-export interface ExtensionModule {
-  generateImage?: (
-    ctx: ExtensionContext,
-    req: ExtensionGenerateImageRequest,
-  ) => Promise<ExtensionGenerateImageOutput> | ExtensionGenerateImageOutput;
-  runTool?: (
-    ctx: ExtensionContext,
-    toolId: string,
-    params: Record<string, unknown>,
-  ) => Promise<ToolResult | string | void> | ToolResult | string | void;
-  runCommand?: (
-    ctx: ExtensionContext,
-    commandId: string,
-    params: Record<string, unknown>,
-  ) => Promise<ToolResult | string | void> | ToolResult | string | void;
-}

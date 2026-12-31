@@ -402,15 +402,12 @@ describe("erase provider & credential precheck (1.3)", () => {
             extensions: [
               {
                 id: "ext-erase",
-                installDir: "/ext/ext-erase",
                 hasWebSession: false,
-                config: {},
                 manifest: {
                   schemaVersion: 1,
                   id: "ext-erase",
                   name: "扩展擦除",
                   version: "1.0.0",
-                  entry: "connector.js",
                   contributes: {
                     provider: { id: "ext-erase", name: "扩展擦除" },
                     models: [
@@ -422,35 +419,29 @@ describe("erase provider & credential precheck (1.3)", () => {
                     ],
                   },
                 },
-                code: `
-                  export async function generateImage(ctx, req) {
-                    await ctx.http.fetch("https://ext.example.com/erase", {
-                      method: "POST",
-                      body: {
-                        modelId: req.modelId,
-                        task: req.task,
-                        inputImages: req.inputImages,
-                        maskImage: req.maskImage,
-                      },
-                    });
-                    return ["https://result.example/ext-erased.png"];
-                  }
-                `,
               },
             ],
           } as never;
         }
-        if (method === "DesktopHost.ExtFetch") {
-          received.push(
-            JSON.parse(String((args[0] as { bodyText: string }).bodyText)),
-          );
-          return {
-            status: 200,
-            statusText: "200 OK",
-            headers: {},
-            bodyText: "{}",
-            isBinary: false,
-          } as never;
+        if (method === "DesktopHost.ExtInvoke") {
+          const invoke = args[0] as {
+            argsJson?: Array<{
+              modelId: string;
+              task: string;
+              inputImages: string[];
+              maskImage?: string;
+            }>;
+          };
+          const req = invoke.argsJson?.[0];
+          if (req) {
+            received.push({
+              modelId: req.modelId,
+              task: req.task,
+              inputImages: req.inputImages,
+              maskImage: req.maskImage,
+            });
+          }
+          return ["https://result.example/ext-erased.png"] as never;
         }
         return null as never;
       },

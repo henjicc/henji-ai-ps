@@ -105,7 +105,9 @@ type Instance struct {
 	logFunc        func(level, msg string)
 	startTime      time.Time
 	psAvailable    bool
+	psCanRead      bool
 	psCanBatchPlay bool
+	psCanWrite     bool
 	interruptGrace time.Duration
 
 	tasks   chan func(*jsruntime.Engine)
@@ -190,8 +192,11 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 		interruptGrace = defaultInterruptGrace
 	}
 
-	psAvailable := len(policy.Photoshop) > 0 && opts.Host.Photoshop() != nil
-	psCanBatchPlay := psAvailable && allowPhotoshopBatchPlay(policy.Photoshop)
+	hasPsHost := opts.Host.Photoshop() != nil
+	psCanRead := hasPsHost && allowPhotoshopRead(policy.Photoshop)
+	psCanBatchPlay := hasPsHost && allowPhotoshopBatchPlay(policy.Photoshop)
+	psCanWrite := hasPsHost && allowPhotoshopWrite(policy.Photoshop)
+	psAvailable := psCanRead || psCanBatchPlay || psCanWrite
 
 	bootPayload, err := json.Marshal(struct {
 		ID             string            `json:"id"`
@@ -199,14 +204,18 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 		Config         map[string]string `json:"config"`
 		HasWebSession  bool              `json:"hasWebSession"`
 		PsAvailable    bool              `json:"psAvailable"`
+		PsCanRead      bool              `json:"psCanRead"`
 		PsCanBatchPlay bool              `json:"psCanBatchPlay"`
+		PsCanWrite     bool              `json:"psCanWrite"`
 	}{
 		ID:             extID,
 		Manifest:       manifestRaw,
 		Config:         mergedConfig,
 		HasWebSession:  opts.HasWebSession,
 		PsAvailable:    psAvailable,
+		PsCanRead:      psCanRead,
 		PsCanBatchPlay: psCanBatchPlay,
+		PsCanWrite:     psCanWrite,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("extruntime: marshal boot payload: %w", err)
@@ -220,7 +229,9 @@ func New(ctx context.Context, opts Options) (*Instance, error) {
 		logFunc:        opts.LogFunc,
 		startTime:      time.Now(),
 		psAvailable:    psAvailable,
+		psCanRead:      psCanRead,
 		psCanBatchPlay: psCanBatchPlay,
+		psCanWrite:     psCanWrite,
 		interruptGrace: interruptGrace,
 		tasks:          make(chan func(*jsruntime.Engine), 256),
 		stopCh:         make(chan struct{}),
@@ -872,8 +883,8 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 		return nil
 
 	case "ext.ps.sync":
-		if !i.psAvailable || i.host.Photoshop() == nil {
-			return syncErr("未获得 Photoshop 访问权限")
+		if !i.psCanRead || i.host.Photoshop() == nil {
+			return syncErr("未获得 Photoshop 读取权限")
 		}
 		var env callEnvelope
 		var p struct {
@@ -910,8 +921,21 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 		if err := json.Unmarshal([]byte(argsJSON), &env); err != nil || json.Unmarshal(env.Payload, &p) != nil {
 			return syncErr("invalid ps.async args")
 		}
-		if p.Method != "batchPlay" || !i.psCanBatchPlay {
-			return syncErr("缺少 Photoshop 写入权限：" + p.Method)
+		switch p.Method {
+		case "getLayers", "exportLayer":
+			if !i.psCanRead {
+				return syncErr("缺少 Photoshop 读取权限：" + p.Method)
+			}
+		case "batchPlay":
+			if !i.psCanBatchPlay {
+				return syncErr("缺少 Photoshop batchPlay 权限")
+			}
+		case "placeImage":
+			if !i.psCanWrite {
+				return syncErr("缺少 Photoshop 写入权限：" + p.Method)
+			}
+		default:
+			return syncErr("未授权的 Photoshop 方法：" + p.Method)
 		}
 		callCtx, ok := i.lookupCallCtx(env.CallID)
 		if !ok {
@@ -1032,10 +1056,30 @@ func mergeConfigWithManifestDefaults(manifestRaw json.RawMessage, userCfg map[st
 	return out
 }
 
+func allowPhotoshopRead(perms []string) bool {
+	for _, raw := range perms {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "*", "read", "write", "batchplay", "layers", "document":
+			return true
+		}
+	}
+	return false
+}
+
 func allowPhotoshopBatchPlay(perms []string) bool {
 	for _, raw := range perms {
 		switch strings.ToLower(strings.TrimSpace(raw)) {
 		case "*", "batchplay", "write", "layers", "document":
+			return true
+		}
+	}
+	return false
+}
+
+func allowPhotoshopWrite(perms []string) bool {
+	for _, raw := range perms {
+		switch strings.ToLower(strings.TrimSpace(raw)) {
+		case "*", "write", "layers", "document":
 			return true
 		}
 	}

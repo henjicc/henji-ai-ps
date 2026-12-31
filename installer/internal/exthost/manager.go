@@ -336,6 +336,24 @@ func (m *Manager) Invoke(ctx context.Context, spec ExtensionSpec, fnName string,
 	return entry.inst.Invoke(ctx, fnName, argsJSON)
 }
 
+// InvokeAny tries fnNames in order on the extension instance and invokes the first exported function.
+func (m *Manager) InvokeAny(ctx context.Context, spec ExtensionSpec, fnNames []string, argsJSON json.RawMessage) (json.RawMessage, error) {
+	if len(fnNames) == 0 {
+		return nil, fmt.Errorf("未指定要调用的扩展函数")
+	}
+	entry, _, err := m.acquire(ctx, spec)
+	if err != nil {
+		return nil, err
+	}
+	defer entry.release()
+	for _, name := range fnNames {
+		if name != "" && entry.inst.Has(name) {
+			return entry.inst.Invoke(ctx, name, argsJSON)
+		}
+	}
+	return nil, fmt.Errorf("扩展「%s」未实现函数 %s", entry.inst.ID(), strings.Join(fnNames, "/"))
+}
+
 // RefreshModels runs listModels on the extension described by spec and updates the on-disk model cache.
 func (m *Manager) RefreshModels(ctx context.Context, spec ExtensionSpec) (*ModelCache, error) {
 	entry, version, err := m.acquire(ctx, spec)

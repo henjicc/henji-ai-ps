@@ -2,6 +2,7 @@ package companion
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/psbridge"
 )
@@ -104,12 +105,9 @@ func (a *DesktopAPI) ExtRevision() string { return a.s.ExtRevision() }
 func (a *DesktopAPI) ExtListLoaded() (*ExtListLoadedResponse, error) {
 	return a.s.ExtListLoaded()
 }
-func (a *DesktopAPI) ExtGetSecret(extID, key string) (string, error) {
-	return a.s.ExtGetSecret(extID, key)
+func (a *DesktopAPI) ExtInvoke(ctx context.Context, req ExtInvokeRequest) (json.RawMessage, error) {
+	return a.s.ExtInvoke(ctx, req)
 }
-func (a *DesktopAPI) ExtSetSecret(extID, key, val string) error {
-	return a.s.ExtSetSecret(extID, key, val)
-}
-func (a *DesktopAPI) ExtFetch(ctx context.Context, req ExtFetchRequest) (*ExtFetchResponse, error) {
-	return a.s.ExtFetch(ctx, req)
+func (a *DesktopAPI) ExtCancel(callID string) bool {
+	return a.s.ExtCancel(callID)
 }

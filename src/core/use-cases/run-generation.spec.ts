@@ -1643,8 +1643,13 @@ describe("runGeneration extension models", () => {
     clearLoadedExtensions();
   });
 
-  async function mountTestExtension(code: string) {
-    const fetchPayloads: unknown[] = [];
+  async function mountTestExtension(resultUrls: string[]) {
+    const invokeReqs: Array<{
+      extId: string;
+      fnName: string;
+      argsJson?: unknown[];
+      callId?: string;
+    }> = [];
     const bridge: ExtensionDesktopBridge = {
       async call(method: string, ...args: unknown[]) {
         if (method === "DesktopHost.ExtListLoaded") {
@@ -1653,15 +1658,12 @@ describe("runGeneration extension models", () => {
             extensions: [
               {
                 id: "demo-ext",
-                installDir: "/ext/demo-ext",
                 hasWebSession: false,
-                config: { endpoint: "https://api.example.com/gen" },
                 manifest: {
                   schemaVersion: 1,
                   id: "demo-ext",
                   name: "Demo Extension",
                   version: "1.0.0",
-                  entry: "connector.js",
                   permissions: { network: ["api.example.com"] },
                   contributes: {
                     provider: { id: "demo-ext", name: "Demo Extension" },
@@ -1674,20 +1676,20 @@ describe("runGeneration extension models", () => {
                     ],
                   },
                 },
-                code,
               },
             ],
           } as never;
         }
-        if (method === "DesktopHost.ExtFetch") {
-          fetchPayloads.push(args[0]);
-          return {
-            status: 200,
-            statusText: "200 OK",
-            headers: { "content-type": "application/json" },
-            bodyText: JSON.stringify({ ok: true }),
-            isBinary: false,
-          } as never;
+        if (method === "DesktopHost.ExtInvoke") {
+          invokeReqs.push(
+            args[0] as {
+              extId: string;
+              fnName: string;
+              argsJson?: unknown[];
+              callId?: string;
+            },
+          );
+          return resultUrls as never;
         }
         return null as never;
       },
@@ -1695,24 +1697,13 @@ describe("runGeneration extension models", () => {
     await hydrateExtensions(bridge);
     const model = ModelManager.getModel("ext:demo-ext:img-v1");
     expect(model).toBeDefined();
-    return { model: model!, fetchPayloads };
+    return { model: model!, invokeReqs };
   }
 
   it("runs text-to-image for an extension model without SDK binding or assertCanSubmit", async () => {
-    const { model, fetchPayloads } = await mountTestExtension(`
-      export async function generateImage(ctx, req) {
-        await ctx.http.fetchJson(ctx.config.endpoint, {
-          method: "POST",
-          body: {
-            modelId: req.modelId,
-            prompt: req.prompt,
-            isEditMode: req.isEditMode,
-            inputImages: req.inputImages,
-          },
-        });
-        return ["data:image/png;base64,AA=="];
-      }
-    `);
+    const { model, invokeReqs } = await mountTestExtension([
+      "data:image/png;base64,AA==",
+    ]);
 
     const sdkBridge = {
       supports: vi.fn(() => false),
@@ -1739,10 +1730,12 @@ describe("runGeneration extension models", () => {
     expect(sdkBridge.supports).not.toHaveBeenCalled();
     expect(sdkBridge.assertCanSubmit).not.toHaveBeenCalled();
     expect(sdkBridge.generate).not.toHaveBeenCalled();
-    expect(fetchPayloads).toHaveLength(1);
-    expect(
-      JSON.parse(String((fetchPayloads[0] as { bodyText: string }).bodyText)),
-    ).toEqual({
+    expect(invokeReqs).toHaveLength(1);
+    expect(invokeReqs[0]).toMatchObject({
+      extId: "demo-ext",
+      fnName: "generateImage",
+    });
+    expect(invokeReqs[0].argsJson?.[0]).toMatchObject({
       modelId: "img-v1",
       prompt: "draw a mountain",
       isEditMode: false,
@@ -1751,18 +1744,9 @@ describe("runGeneration extension models", () => {
   });
 
   it("passes captured selection image and reference images to extension model in edit mode", async () => {
-    const { model, fetchPayloads } = await mountTestExtension(`
-      export async function generateImage(ctx, req) {
-        await ctx.http.fetchJson(ctx.config.endpoint, {
-          method: "POST",
-          body: {
-            isEditMode: req.isEditMode,
-            inputImages: req.inputImages,
-          },
-        });
-        return ["https://result.example/ext-edit.png"];
-      }
-    `);
+    const { model, invokeReqs } = await mountTestExtension([
+      "https://result.example/ext-edit.png",
+    ]);
 
     getSelectionCapture.mockResolvedValue({
       base64: "data:image/jpeg;base64,SEL_IMG",
@@ -1795,10 +1779,8 @@ describe("runGeneration extension models", () => {
     expect(sdkBridge.supports).not.toHaveBeenCalled();
     expect(sdkBridge.assertCanSubmit).not.toHaveBeenCalled();
     expect(sdkBridge.generate).not.toHaveBeenCalled();
-    expect(fetchPayloads).toHaveLength(1);
-    expect(
-      JSON.parse(String((fetchPayloads[0] as { bodyText: string }).bodyText)),
-    ).toEqual({
+    expect(invokeReqs).toHaveLength(1);
+    expect(invokeReqs[0].argsJson?.[0]).toMatchObject({
       isEditMode: true,
       inputImages: [
         "data:image/jpeg;base64,SEL_IMG",

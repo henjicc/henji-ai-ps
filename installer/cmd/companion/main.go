@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -22,6 +23,7 @@ import (
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/applog"
 	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
+	"github.com/henjicc/henji-ai-ps/installer/internal/exthost"
 	"github.com/henjicc/henji-ai-ps/installer/internal/follow"
 	"github.com/henjicc/henji-ai-ps/installer/internal/jsruntime"
 	"github.com/henjicc/henji-ai-ps/installer/internal/nativeui"
@@ -109,26 +111,58 @@ func main() {
 	appState := nativeui.NewAppState(nil, hostSvc, nil)
 	appPtr.Store(appState)
 
+	hostSvc.SetExtensionToastHandler(func(_ string, message, kind string) {
+		tone := "info"
+		switch strings.ToLower(strings.TrimSpace(kind)) {
+		case "error":
+			tone = "error"
+		case "success":
+			tone = "success"
+		}
+		appState.PushToast(tone, message)
+	})
+
 	stopCh := make(chan struct{})
 	var stopOnce sync.Once
 	var rtMu sync.Mutex
 	var jsRT *jsruntime.Runtime
+	var extMgr *exthost.Manager
 
 	shutdown := func() {
 		stopOnce.Do(func() {
 			flushCtx, flushCancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 			appState.FlushSettingsSync(flushCtx)
 			flushCancel()
+
+			// Cancel active extension calls and background refreshes before closing engines.
+			hostSvc.CancelAllExtensionCalls()
 			close(stopCh)
+
 			rtMu.Lock()
 			rt := jsRT
 			jsRT = nil
+			mgr := extMgr
+			extMgr = nil
 			rtMu.Unlock()
+
 			if rt != nil {
 				ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
 				_ = rt.FlushPersistence(ctx)
 				cancel()
 				_ = rt.Close()
+			}
+			if mgr != nil {
+				hostSvc.SetExtensionRunner(nil)
+				done := make(chan struct{})
+				go func() {
+					_ = mgr.Close()
+					close(done)
+				}()
+				select {
+				case <-done:
+				case <-time.After(3 * time.Second):
+					applog.Warn("shutdown", "exthost.Manager.Close timed out after 3s")
+				}
 			}
 		})
 	}
@@ -212,28 +246,75 @@ func main() {
 			// Start Photoshop bridge loop immediately in parallel with JS runtime boot.
 			go hostSvc.RunBridgeLoop(follower, onMenuToggle)
 
-			// Boot in-process QuickJS-NG headless TS host (~74ms warm bytecode).
+			// Boot in-process QuickJS-NG headless TS host (~74ms warm bytecode) and isolated extension manager.
 			go func() {
 				bootCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
+				runtimeCacheDir := filepath.Join(hostSvc.ConfigDir(), "runtime")
+				sharedLib, libErr := jsruntime.LoadNativeLib(payload.DLLPath, payload.DLLGzip, runtimeCacheDir)
+				if libErr != nil {
+					applog.Error("boot", "load quickjs native lib failed: %v", libErr)
+					appState.PushToast("error", "核心引擎加载失败: "+libErr.Error())
+					return
+				}
+
 				var jsLogFunc func(level, msg string)
+				var extLogFunc func(extID, level, msg string)
 				if logger != nil {
 					jsLogFunc = logger.JSLogFunc()
+					extLogFunc = func(extID, level, msg string) {
+						jsLogFunc(level, "[ext:"+extID+"] "+msg)
+					}
 				}
+
+				mgr := exthost.NewManager(exthost.ManagerOptions{
+					ExtDir:    hostSvc.ExtensionsDir(),
+					Lib:       sharedLib,
+					CacheDir:  runtimeCacheDir,
+					Transport: sharedHTTP.Transport,
+					GetSecret: func(_ context.Context, extID, key string) (string, error) {
+						return hostSvc.GetExtensionSecretRaw(extID, key)
+					},
+					SetSecret: func(_ context.Context, extID, key, value string) error {
+						return hostSvc.SetExtensionSecretRaw(extID, key, value)
+					},
+					Toast:     hostSvc.HandleExtensionToast,
+					Photoshop: exthost.NewCompanionPhotoshopHost(hostSvc),
+					LogFunc:   extLogFunc,
+				})
+
+				select {
+				case <-stopCh:
+					_ = mgr.Close()
+					return
+				default:
+				}
+
+				rtMu.Lock()
+				extMgr = mgr
+				rtMu.Unlock()
+				hostSvc.SetExtensionRunner(exthost.NewCompanionRunner(mgr, hostSvc.ExtensionsDir()))
+
 				rt, startErr := jsruntime.Start(bootCtx, jsruntime.Config{
 					HostService: hostSvc,
 					HTTPClient:  sharedHTTP,
 					BundleJS:    payload.BundleJS,
 					BundleGzip:  payload.BundleGzip,
-					DLLPath:     payload.DLLPath,
-					DLLGzip:     payload.DLLGzip,
-					CacheDir:    filepath.Join(hostSvc.ConfigDir(), "runtime"),
+					Lib:         sharedLib,
+					CacheDir:    runtimeCacheDir,
 					LogFunc:     jsLogFunc,
 					OnUIMessage: appState.HandleUIMessage,
 				})
 				if startErr != nil {
 					applog.Error("boot", "start headless jsruntime failed: %v", startErr)
 					appState.PushToast("error", "核心引擎启动失败: "+startErr.Error())
+					hostSvc.SetExtensionRunner(nil)
+					rtMu.Lock()
+					if extMgr == mgr {
+						extMgr = nil
+					}
+					rtMu.Unlock()
+					_ = mgr.Close()
 					return
 				}
 				applog.Info("boot", "jsruntime ready in %v (warmBytecode=%v)", rt.BootDuration, rt.WarmBytecode)

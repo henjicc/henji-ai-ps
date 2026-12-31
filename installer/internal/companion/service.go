@@ -262,8 +262,10 @@ type Options struct {
 	HTTPClient         *http.Client
 	Secrets            SecretBackend
 	Actions            DesktopActions
-	EmitStatus         func(BridgeStatus)
-	EmitPsEvent        func(PsEventPayload)
+	EmitStatus            func(BridgeStatus)
+	EmitPsEvent           func(PsEventPayload)
+	ExtensionRunner       ExtensionRunner
+	ExtensionToastHandler func(extID, message, kind string)
 }
 
 // HostService exposes all desktop OS & Photoshop bridge capabilities to the companion WebView.
@@ -290,6 +292,8 @@ type HostService struct {
 	grantsMu      sync.RWMutex
 	grantedPaths  map[string]bool // granted files or folders from native dialogs
 	folderTokens  map[string]string
+
+	extState extHostState
 
 	psMu        sync.Mutex
 	host        *psbridge.Host
@@ -382,6 +386,7 @@ func NewHostService(opts Options) (*HostService, error) {
 		reconnectCh:        make(chan struct{}, 1),
 		stopCh:             make(chan struct{}),
 	}
+	s.extState.init(opts.ExtensionRunner, opts.ExtensionToastHandler)
 	s.loadJSON(filepath.Join(configDir, "prefs.json"), &s.prefs)
 	var keyList []string
 	s.loadJSON(filepath.Join(configDir, "secret-keys.json"), &keyList)
@@ -636,6 +641,7 @@ func (s *HostService) Cleanup() {
 			close(s.stopCh)
 		}
 	})
+	s.CancelAllExtensionCalls()
 	s.psMu.Lock()
 	host := s.host
 	s.host = nil

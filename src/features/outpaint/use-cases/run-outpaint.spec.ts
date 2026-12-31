@@ -2035,15 +2035,12 @@ describe("runOutpaintGeneration", () => {
             extensions: [
               {
                 id: "ext-out",
-                installDir: "/ext/ext-out",
                 hasWebSession: false,
-                config: { resultUrl: tinyPng },
                 manifest: {
                   schemaVersion: 1,
                   id: "ext-out",
                   name: "扩展扩图",
                   version: "1.0.0",
-                  entry: "connector.js",
                   contributes: {
                     provider: { id: "ext-out", name: "扩展扩图" },
                     models: [
@@ -2061,36 +2058,33 @@ describe("runOutpaintGeneration", () => {
                     ],
                   },
                 },
-                code: `
-                  export async function generateImage(ctx, req) {
-                    await ctx.http.fetch("https://ext.example.com/outpaint", {
-                      method: "POST",
-                      body: {
-                        modelId: req.modelId,
-                        task: req.task,
-                        isEditMode: req.isEditMode,
-                        hasImage: Array.isArray(req.inputImages) && req.inputImages[0]?.startsWith("data:image/png;base64,"),
-                        promptLen: String(req.prompt || "").length,
-                      },
-                    });
-                    return [ctx.config.resultUrl];
-                  }
-                `,
               },
             ],
           } as never;
         }
-        if (method === "DesktopHost.ExtFetch") {
-          received.push(
-            JSON.parse(String((args[0] as { bodyText: string }).bodyText)),
-          );
-          return {
-            status: 200,
-            statusText: "200 OK",
-            headers: {},
-            bodyText: "{}",
-            isBinary: false,
-          } as never;
+        if (method === "DesktopHost.ExtInvoke") {
+          const invoke = args[0] as {
+            argsJson?: Array<{
+              modelId: string;
+              task: string;
+              isEditMode: boolean;
+              inputImages?: string[];
+              prompt?: string;
+            }>;
+          };
+          const req = invoke.argsJson?.[0];
+          if (req) {
+            received.push({
+              modelId: req.modelId,
+              task: req.task,
+              isEditMode: req.isEditMode,
+              hasImage:
+                Array.isArray(req.inputImages) &&
+                Boolean(req.inputImages[0]?.startsWith("data:image/png;base64,")),
+              promptLen: String(req.prompt || "").length,
+            });
+          }
+          return [tinyPng] as never;
         }
         return null as never;
       },

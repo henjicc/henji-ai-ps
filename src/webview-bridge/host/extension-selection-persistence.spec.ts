@@ -105,15 +105,12 @@ function createSuiteBridge(revision: string, enabled: boolean): ExtensionDesktop
             ? [
                 {
                   id: "suite-ext",
-                  installDir: "/ext/suite-ext",
                   hasWebSession: false,
-                  config: {},
                   manifest: {
                     schemaVersion: 1,
                     id: "suite-ext",
                     name: "Suite Ext",
                     version: "1.0.0",
-                    entry: "connector.js",
                     contributes: {
                       provider: { id: "suite-ext", name: "Suite Ext" },
                       models: [
@@ -141,7 +138,6 @@ function createSuiteBridge(revision: string, enabled: boolean): ExtensionDesktop
                       ],
                     },
                   },
-                  code: `export async function generateImage() { return ["https://cdn.example.com/ok.png"]; }`,
                 },
               ]
             : [],
