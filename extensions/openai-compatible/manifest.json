@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "id": "henji.openai-compatible",
+  "name": "OpenAI 兼容接口",
+  "version": "1.0.0",
+  "author": "痕迹 AI 官方",
+  "description": "接入任意 OpenAI /v1/images/generations 兼容中转或自建生图服务，在创作页直接使用自定义模型。",
+  "homepage": "https://henjicc.com/t/henji-ai-ps/",
+  "entry": "connector.js",
+  "trust": "official",
+  "auth": {
+    "type": "apiKey",
+    "label": "API Key"
+  },
+  "settings": [
+    {
+      "id": "baseUrl",
+      "label": "接口地址 (Base URL)",
+      "type": "url",
+      "placeholder": "https://api.openai.com/v1",
+      "default": "https://api.openai.com/v1"
+    },
+    {
+      "id": "apiKey",
+      "label": "API Key",
+      "type": "password",
+      "placeholder": "sk-...",
+      "secret": true
+    },
+    {
+      "id": "model",
+      "label": "模型名称",
+      "type": "text",
+      "placeholder": "gpt-image-1 / dall-e-3 / 自定义模型 ID",
+      "default": "gpt-image-1"
+    }
+  ],
+  "permissions": {
+    "network": ["*"]
+  },
+  "contributes": {
+    "provider": {
+      "id": "openai-compatible",
+      "name": "OpenAI 兼容接口"
+    },
+    "models": [
+      {
+        "id": "custom-image",
+        "name": "自定义生图模型",
+        "capabilities": ["generate", "edit"],
+        "supportedRatios": ["1:1", "16:9", "9:16", "4:3", "3:4"]
+      }
+    ]
+  }
+}

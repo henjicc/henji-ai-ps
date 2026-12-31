@@ -8,6 +8,10 @@ import { photoshop } from "../globals";
 import { initLanguageFromHost } from "../i18n";
 import { warmConfiguredProviderEndpoints } from "../infrastructure/ai-sdk";
 import { hydrateComfyUiWorkflows } from "../infrastructure/comfyui";
+import {
+  hydrateExtensions,
+  startExtensionHotReload,
+} from "../infrastructure/extensions/runtime";
 import { getSavedLanguage } from "../infrastructure/storage";
 import { applyPendingPluginResetIfNeeded } from "../infrastructure/storage/plugin-reset";
 import { useAppStore } from "../store/app-store";
@@ -149,6 +153,8 @@ async function bootHeadlessHost(): Promise<void> {
   useAppStore.getState().setLanguage(initialLang);
 
   void hydrateComfyUiWorkflows();
+  void hydrateExtensions(bridge);
+  startExtensionHotReload(bridge);
   void warmConfiguredProviderEndpoints();
   void initializeTaskHistoryPersistence().catch((error) => {
     console.warn(

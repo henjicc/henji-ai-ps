@@ -34,27 +34,45 @@ type ExtensionPermissions struct {
 	FS        string   `json:"fs,omitempty"`
 }
 
+// ExtensionSettingField declares one user-configurable field rendered in the Manager's
+// extension detail page (non-secret values go into prefs.json; secret values go into OS Credential Manager).
+type ExtensionSettingField struct {
+	ID          string   `json:"id"`
+	Label       string   `json:"label"`
+	Type        string   `json:"type,omitempty"` // "text" | "password" | "url" | "select" | "boolean"
+	Placeholder string   `json:"placeholder,omitempty"`
+	Default     string   `json:"default,omitempty"`
+	Options     []string `json:"options,omitempty"`
+	Secret      bool     `json:"secret,omitempty"`
+}
+
 // ExtensionAuth declares how the extension authenticates (apiKey / oauth / webLogin / mcp / none).
 type ExtensionAuth struct {
-	Type     string `json:"type,omitempty"`
-	LoginURL string `json:"loginUrl,omitempty"`
-	KeyURL   string `json:"keyUrl,omitempty"`
-	Label    string `json:"label,omitempty"`
+	Type          string   `json:"type,omitempty"`
+	LoginURL      string   `json:"loginUrl,omitempty"`
+	KeyURL        string   `json:"keyUrl,omitempty"`
+	Label         string   `json:"label,omitempty"`
+	CookieDomains []string `json:"cookieDomains,omitempty"`
 }
 
 // ExtensionModelContrib describes one model exposed by a provider extension.
 type ExtensionModelContrib struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Capabilities []string `json:"capabilities,omitempty"`
+	ID                string         `json:"id"`
+	Name              string         `json:"name"`
+	Capabilities      any            `json:"capabilities,omitempty"` // []string or map[string]any
+	SupportedRatios   []string       `json:"supportedRatios,omitempty"`
+	ResolutionOptions []string       `json:"resolutionOptions,omitempty"`
+	QualityOptions    []string       `json:"qualityOptions,omitempty"`
+	DefaultParams     map[string]any `json:"defaultParams,omitempty"`
 }
 
 // ExtensionToolContrib describes one tool or PS command contributed by an extension.
 type ExtensionToolContrib struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Category    string `json:"category,omitempty"`
-	Description string `json:"description,omitempty"`
+	ID          string           `json:"id"`
+	Name        string           `json:"name"`
+	Category    string           `json:"category,omitempty"`
+	Description string           `json:"description,omitempty"`
+	Parameters  []map[string]any `json:"parameters,omitempty"`
 }
 
 // ExtensionContributes summarizes providers, models, tools, and PS commands in a .hjps manifest.
@@ -80,9 +98,10 @@ type ExtensionManifest struct {
 	Entry         string               `json:"entry,omitempty"`
 	Icon          string               `json:"icon,omitempty"`
 	Trust         string               `json:"trust,omitempty"` // "official" | "third-party"
-	Auth          ExtensionAuth        `json:"auth,omitempty"`
-	Permissions   ExtensionPermissions `json:"permissions,omitempty"`
-	Contributes   ExtensionContributes `json:"contributes,omitempty"`
+	Auth          ExtensionAuth           `json:"auth,omitempty"`
+	Settings      []ExtensionSettingField `json:"settings,omitempty"`
+	Permissions   ExtensionPermissions    `json:"permissions,omitempty"`
+	Contributes   ExtensionContributes    `json:"contributes,omitempty"`
 }
 
 // KindSummary returns a concise Chinese category label for the extension.
@@ -248,7 +267,137 @@ func (s *Store) UninstallExtension(id string) error {
 		targetDir := filepath.Join(s.extensionsDir, id)
 		_ = os.RemoveAll(targetDir)
 	}
+	// Clean up extension config in prefs.json and scoped secrets in OS credential store.
+	prefs := s.readPrefsLocked()
+	cfgKey := ExtensionConfigPrefKey(id)
+	if _, exists := prefs[cfgKey]; exists {
+		delete(prefs, cfgKey)
+		_ = s.writePrefsLocked(prefs)
+	}
+	s.clearExtensionSecretsLocked(id)
 	return nil
+}
+
+// ExtensionConfigPrefKey returns the prefs.json key holding a JSON object of non-secret settings for extID.
+func ExtensionConfigPrefKey(extID string) string {
+	return "ext_cfg_" + strings.ToLower(strings.TrimSpace(extID))
+}
+
+// ExtensionSecretKey returns the OS credential key for a scoped extension secret.
+func ExtensionSecretKey(extID, fieldID string) string {
+	return "ext_secret_" + strings.ToLower(strings.TrimSpace(extID)) + "_" + strings.ToLower(strings.TrimSpace(fieldID))
+}
+
+// GetExtensionConfig reads non-secret key/value settings for extID from shared prefs.json.
+func (s *Store) GetExtensionConfig(extID string) map[string]string {
+	out := map[string]string{}
+	if s == nil || !validExtensionIDRe.MatchString(strings.ToLower(strings.TrimSpace(extID))) {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw := strings.TrimSpace(s.readPrefsLocked()[ExtensionConfigPrefKey(extID)])
+	if raw == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	if out == nil {
+		out = map[string]string{}
+	}
+	return out
+}
+
+// SaveExtensionConfig saves non-secret key/value settings for extID into shared prefs.json.
+func (s *Store) SaveExtensionConfig(extID string, cfg map[string]string) error {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	if s == nil || !validExtensionIDRe.MatchString(cleanID) {
+		return fmt.Errorf("无效的扩展标识：%q", extID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prefs := s.readPrefsLocked()
+	if len(cfg) == 0 {
+		delete(prefs, ExtensionConfigPrefKey(cleanID))
+	} else {
+		raw, err := json.Marshal(cfg)
+		if err != nil {
+			return err
+		}
+		prefs[ExtensionConfigPrefKey(cleanID)] = string(raw)
+	}
+	return s.writePrefsLocked(prefs)
+}
+
+// GetExtensionSecret retrieves a scoped secret (e.g. apiKey or web_cookies) for extID.
+func (s *Store) GetExtensionSecret(extID, fieldID string) string {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	cleanField := strings.ToLower(strings.TrimSpace(fieldID))
+	if s == nil || s.secrets == nil || !validExtensionIDRe.MatchString(cleanID) || cleanField == "" {
+		return ""
+	}
+	raw, err := s.secrets.Get(ExtensionSecretKey(cleanID, cleanField))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// SaveExtensionSecret stores or removes a scoped secret for extID in the OS credential store.
+func (s *Store) SaveExtensionSecret(extID, fieldID, value string) error {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	cleanField := strings.ToLower(strings.TrimSpace(fieldID))
+	if s == nil || s.secrets == nil {
+		return nil
+	}
+	if !validExtensionIDRe.MatchString(cleanID) || cleanField == "" {
+		return fmt.Errorf("无效的扩展密钥标识：%s/%s", extID, fieldID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	secKey := ExtensionSecretKey(cleanID, cleanField)
+	trimmed := strings.TrimSpace(value)
+	keys := s.readSecretKeysLocked()
+	if trimmed == "" {
+		_ = s.secrets.Delete(secKey)
+		delete(keys, secKey)
+		_ = s.writeSecretKeysLocked(keys)
+		return nil
+	}
+	if err := s.secrets.Set(secKey, []byte(trimmed)); err != nil {
+		return err
+	}
+	keys[secKey] = true
+	_ = s.writeSecretKeysLocked(keys)
+	return nil
+}
+
+// HasExtensionWebSession reports whether extID currently holds captured webLogin cookies.
+func (s *Store) HasExtensionWebSession(extID string) bool {
+	return s.GetExtensionSecret(extID, "web_cookies") != ""
+}
+
+// ClearExtensionWebSession clears stored webLogin cookies for extID.
+func (s *Store) ClearExtensionWebSession(extID string) error {
+	return s.SaveExtensionSecret(extID, "web_cookies", "")
+}
+
+func (s *Store) clearExtensionSecretsLocked(extID string) {
+	if s == nil || s.secrets == nil {
+		return
+	}
+	prefix := "ext_secret_" + strings.ToLower(strings.TrimSpace(extID)) + "_"
+	keys := s.readSecretKeysLocked()
+	changed := false
+	for k := range keys {
+		if strings.HasPrefix(k, prefix) {
+			_ = s.secrets.Delete(k)
+			delete(keys, k)
+			changed = true
+		}
+	}
+	if changed {
+		_ = s.writeSecretKeysLocked(keys)
+	}
 }
 
 // InspectArchive safely reads and validates a .hjps archive without extracting it.

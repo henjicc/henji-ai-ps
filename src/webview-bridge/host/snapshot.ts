@@ -34,6 +34,7 @@ import {
 } from "../../infrastructure/storage";
 import { SITE_BASE_URL, SITE_DOWNLOAD_URL } from "../../infrastructure/updater";
 import { getEraseModels } from "../../models/erase";
+import { getEnabledExtensionProviders } from "../../infrastructure/extensions/runtime";
 import { useAppStore } from "../../store/app-store";
 import { useEraseStore } from "../../store/erase-store";
 import { useHistoryHealth } from "../../store/history-health";
@@ -110,6 +111,10 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
   );
   if (comfyCfg.enabled) {
     enabledProviderIds.add("comfyui");
+  }
+  for (const extProv of getEnabledExtensionProviders()) {
+    enabledProviderIds.add(extProv.id);
+    providerLabelById.set(extProv.id, extProv.name);
   }
 
   const hiddenModelIds = new Set(ModelManager.getHiddenModelIds());

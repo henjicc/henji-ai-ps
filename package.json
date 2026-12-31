@@ -21,6 +21,7 @@
     "dev": "cross-env MODE=dev vite build --watch",
     "build": "cross-env MODE=build vite build",
     "companion:build": "vite build --config vite.headless.config.ts",
+    "ext:build": "node scripts/build-extensions.mjs",
     "qjs:build": "node scripts/build-qjs.mjs",
     "installer:build": "node scripts/build-installer-local.mjs",
     "ccx": "cross-env MODE=package vite build",

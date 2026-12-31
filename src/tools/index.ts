@@ -37,16 +37,37 @@ const TOOLS: Tool[] = [
 ];
 
 class ToolManagerClass {
+  private dynamicTools = new Map<string, Tool[]>();
+
+  setDynamicTools(source: string, tools: Tool[]): void {
+    const key = source.trim().toLowerCase();
+    if (!key) return;
+    if (tools.length === 0) {
+      this.dynamicTools.delete(key);
+      return;
+    }
+    this.dynamicTools.set(key, [...tools]);
+  }
+
+  clearDynamicTools(source: string): void {
+    this.dynamicTools.delete(source.trim().toLowerCase());
+  }
+
   getTools(): Tool[] {
-    return TOOLS;
+    if (this.dynamicTools.size === 0) return TOOLS;
+    const dynamic: Tool[] = [];
+    for (const list of this.dynamicTools.values()) {
+      dynamic.push(...list);
+    }
+    return [...TOOLS, ...dynamic];
   }
 
   getTool(id: string): Tool | undefined {
-    return TOOLS.find((tool) => tool.id === id);
+    return this.getTools().find((tool) => tool.id === id);
   }
 
   getDefaultTool(): Tool | undefined {
-    return TOOLS[0];
+    return this.getTools()[0];
   }
 }
 

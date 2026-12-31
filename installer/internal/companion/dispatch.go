@@ -310,6 +310,40 @@ func (s *HostService) DispatchDesktopCall(ctx context.Context, method string, ar
 			return nil, err
 		}
 		return s.PsPutLayerMask(ctx, req)
+	case "DesktopHost.ExtRevision":
+		return s.ExtRevision(), nil
+	case "DesktopHost.ExtListLoaded":
+		return s.ExtListLoaded()
+	case "DesktopHost.ExtGetSecret":
+		extID, err := argAt[string](rawArgs, 0)
+		if err != nil {
+			return nil, err
+		}
+		key, err := argAt[string](rawArgs, 1)
+		if err != nil {
+			return nil, err
+		}
+		return s.ExtGetSecret(extID, key)
+	case "DesktopHost.ExtSetSecret":
+		extID, err := argAt[string](rawArgs, 0)
+		if err != nil {
+			return nil, err
+		}
+		key, err := argAt[string](rawArgs, 1)
+		if err != nil {
+			return nil, err
+		}
+		val, err := argAt[string](rawArgs, 2)
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.ExtSetSecret(extID, key, val)
+	case "DesktopHost.ExtFetch":
+		req, err := argAt[ExtFetchRequest](rawArgs, 0)
+		if err != nil {
+			return nil, err
+		}
+		return s.ExtFetch(ctx, req)
 	default:
 		return nil, fmt.Errorf("unknown desktop method: %s", method)
 	}

@@ -91,6 +91,11 @@ import {
 } from "../../infrastructure/comfyui";
 import { recordDiagnostic } from "../../infrastructure/diagnostics/ring-buffer";
 import {
+  executeExtensionImageGeneration,
+  isExtensionModelId,
+  isExtensionProviderEnabled,
+} from "../../infrastructure/extensions/runtime";
+import {
   collectModelOptions,
   type GenControls,
 } from "../models/model-ui-controls";
@@ -372,7 +377,7 @@ export async function runGeneration(
   const caps = settings.capabilities;
   const providerKey = model.providerId || model.provider;
 
-  if (!isProviderEnabled(providerKey)) {
+  if (!isProviderEnabled(providerKey) && !isExtensionProviderEnabled(providerKey)) {
     throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
   }
 
@@ -865,7 +870,7 @@ export async function runGeneration(
     ...(resolvedAspectRatio ? { resolvedAspectRatio } : {}),
   });
 
-  if (!isProviderEnabled(providerKey)) {
+  if (!isProviderEnabled(providerKey) && !isExtensionProviderEnabled(providerKey)) {
     throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
   }
   throwIfCancelled(isCancelled);
@@ -935,13 +940,22 @@ export async function runGeneration(
         },
         run: async () => {
           throwIfCancelled(isCancelled);
-          const urls = await sdkBridge.generate({
-            legacyModelId: model.id,
-            payload: { ...payload },
-            requestId: `${baseRequestId}#${slotIndex}`,
-            isCancelled,
-            onPending: slotIndex === 0 ? input.onPending : undefined,
-          });
+          const urls = isExtensionModelId(model.id)
+            ? await executeExtensionImageGeneration(
+                model.id,
+                { ...payload },
+                {
+                  requestId: `${baseRequestId}#${slotIndex}`,
+                  isCancelled,
+                },
+              )
+            : await sdkBridge.generate({
+                legacyModelId: model.id,
+                payload: { ...payload },
+                requestId: `${baseRequestId}#${slotIndex}`,
+                isCancelled,
+                onPending: slotIndex === 0 ? input.onPending : undefined,
+              });
           const validUrls = (urls ?? [])
             .map((u) => (typeof u === "string" ? u.trim() : ""))
             .filter(Boolean);
@@ -1395,7 +1409,7 @@ async function runComfyUiGeneration(
   } = captured;
 
   throwIfCancelled(isCancelled);
-  if (!isProviderEnabled(providerKey)) {
+  if (!isProviderEnabled(providerKey) && !isExtensionProviderEnabled(providerKey)) {
     throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
   }
 

@@ -100,3 +100,16 @@ func (a *DesktopAPI) PsPutSelection(ctx context.Context, req PutMaskRequest) (an
 func (a *DesktopAPI) PsPutLayerMask(ctx context.Context, req PutMaskRequest) (any, error) {
 	return a.s.PsPutLayerMask(ctx, req)
 }
+func (a *DesktopAPI) ExtRevision() string { return a.s.ExtRevision() }
+func (a *DesktopAPI) ExtListLoaded() (*ExtListLoadedResponse, error) {
+	return a.s.ExtListLoaded()
+}
+func (a *DesktopAPI) ExtGetSecret(extID, key string) (string, error) {
+	return a.s.ExtGetSecret(extID, key)
+}
+func (a *DesktopAPI) ExtSetSecret(extID, key, val string) error {
+	return a.s.ExtSetSecret(extID, key, val)
+}
+func (a *DesktopAPI) ExtFetch(ctx context.Context, req ExtFetchRequest) (*ExtFetchResponse, error) {
+	return a.s.ExtFetch(ctx, req)
+}

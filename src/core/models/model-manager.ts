@@ -9,6 +9,7 @@ import {
   getProviders,
   isProviderEnabled,
 } from "../../infrastructure/storage";
+import { isExtensionProviderEnabled } from "../../infrastructure/extensions/runtime";
 import type { Model } from "../types";
 
 type Listener = () => void;
@@ -386,7 +387,9 @@ class ModelManagerClass {
   }
 
   private isModelProviderEnabled(model: Model): boolean {
-    return isProviderEnabled(model.providerId || model.provider);
+    const pid = model.providerId || model.provider;
+    if (isExtensionProviderEnabled(pid)) return true;
+    return isProviderEnabled(pid);
   }
 }
 

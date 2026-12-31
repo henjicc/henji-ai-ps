@@ -104,6 +104,10 @@ type App struct {
 	ExtSkillDialogOpen     *mui.Signal[bool]
 	ExtUninstallOpen       *mui.Signal[bool]
 	ExtUninstallTarget     *mui.Signal[companionsync.InstalledExtension]
+	ExtFieldDrafts         map[string]*mui.Signal[string]
+	ExtFieldReveal         map[string]*mui.Signal[bool]
+	ExtWebLoginBusy        *mui.Signal[bool]
+	ExtWebLoginRev         *mui.Signal[int]
 	lastLoadedServiceProv  string
 	pendingExtMu           sync.Mutex
 	pendingExtPath         string
@@ -284,6 +288,10 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		ExtSkillDialogOpen:     mui.NewSignal(false),
 		ExtUninstallOpen:       mui.NewSignal(false),
 		ExtUninstallTarget:     mui.NewSignalFunc[companionsync.InstalledExtension](companionsync.InstalledExtension{}, nil),
+		ExtFieldDrafts:         map[string]*mui.Signal[string]{},
+		ExtFieldReveal:         map[string]*mui.Signal[bool]{},
+		ExtWebLoginBusy:        mui.NewSignal(false),
+		ExtWebLoginRev:         mui.NewSignal(0),
 		HomeUseAPI:             mui.NewSignal(true),
 		HomeUseComfy:           mui.NewSignal(false),
 		HomeWorkflowID:         mui.NewSignal(""),

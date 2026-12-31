@@ -1,8 +1,10 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	s "github.com/egoist/mygo/style"
@@ -11,11 +13,22 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
 )
 
-const extensionSkillPromptTemplate = `请帮我开发一个「痕迹AI - PS版」的 .hjps 扩展包（ZIP 归档，后缀 .hjps）。
+const extensionSkillPromptTemplate = `请帮我开发一个「痕迹AI - PS版」的 .hjps 扩展包（标准 ZIP 归档，后缀 .hjps）。
 包内必须包含：
-1. manifest.json（含 schemaVersion: 1, id, name, version, author, description, entry: "connector.js", auth, permissions, contributes）
-2. connector.js（ESM 导出，实现 provider/models/tools/commands 处理函数）
-打包完成后直接将 .hjps 文件拖入「痕迹AI - PS版」管理器即可安装。`
+1. manifest.json（schemaVersion: 1, id, name, version, author, description, entry: "connector.js",
+   auth: { type: "apiKey" | "webLogin" | "none", loginUrl?, cookieDomains? },
+   settings: [{ id, label, type: "text" | "url" | "password", placeholder?, default?, secret? }],
+   permissions: { network?: ["api.example.com"], photoshop?: ["read", "batchPlay"], webLogin?: false },
+   contributes: {
+     provider?: { id, name },
+     models?: [{ id, name, capabilities: ["generate", "edit"], supportedRatios?: ["1:1", "16:9", "9:16"] }],
+     tools?: [{ id, name, description, parameters: [{ id, type: "textfield"|"number"|"checkbox"|"select", label, default }] }]
+   }）
+2. connector.js（支持 ESM 或 CommonJS 导出）：
+   - generateImage(ctx, req) -> 返回 string | string[]（图片 URL 或 data:image/png;base64,...）
+   - runTool(ctx, toolId, params) -> 返回 { success: boolean, message?: string }
+   - ctx 提供：ctx.config（设置值）、ctx.secrets.get(key)（加密密钥）、ctx.http.fetch/fetchJson(url, { method, headers, body, useSessionCookies })、ctx.storage、ctx.ps（已声明 photoshop 权限时可用 getActiveDocument / batchPlay）、ctx.toast(msg, kind)。
+打包成 .hjps 后直接双击或拖入「痕迹AI - PS版」管理器即可安装，PS 悬浮窗会自动热加载生效。`
 
 // RefreshServices reloads live cloud provider enabled/API-key state, model visibility,
 // and installed .hjps extensions from the shared companion config directory.
@@ -704,6 +717,16 @@ func (a *App) renderExtensionDetailBody(c *mui.Context, extID string) {
 		mui.Text(m.Description).Style(StMuted)
 	}
 
+	// On-demand WebLogin row (only for webLogin extensions)
+	if strings.EqualFold(m.Auth.Type, "webLogin") || m.Permissions.WebLogin {
+		a.renderExtensionWebLoginRow(c, m)
+	}
+
+	// Declarative Extension Settings (non-secret -> prefs.json, secret -> OS Credential Manager)
+	if len(m.Settings) > 0 {
+		a.renderExtensionSettingsForm(c, m)
+	}
+
 	// Capabilities & Permissions inside a single-layer group surface
 	mui.Column().Style(StGroupSurface).Children(func() {
 		row := func(label, val string) {
@@ -749,6 +772,197 @@ func (a *App) renderExtensionDetailBody(c *mui.Context, extID string) {
 		mui.Button("卸载扩展").Style(StBtnCardDangerSecondary).OnClick(func() {
 			a.ExtUninstallTarget.Set(*found)
 			a.ExtUninstallOpen.Set(true)
+		})
+	})
+}
+
+func (a *App) extDraftSignal(extID string, field companionsync.ExtensionSettingField) *mui.Signal[string] {
+	key := extID + ":" + field.ID
+	if sig, ok := a.ExtFieldDrafts[key]; ok {
+		return sig
+	}
+	initial := field.Default
+	if a.SyncStore != nil {
+		if field.Secret || strings.EqualFold(field.Type, "password") {
+			if v := a.SyncStore.GetExtensionSecret(extID, field.ID); v != "" {
+				initial = v
+			}
+		} else {
+			if cfg := a.SyncStore.GetExtensionConfig(extID); cfg != nil {
+				if v, ok := cfg[field.ID]; ok {
+					initial = v
+				}
+			}
+		}
+	}
+	sig := mui.NewSignal(initial)
+	a.ExtFieldDrafts[key] = sig
+	return sig
+}
+
+func (a *App) extRevealSignal(extID, fieldID string) *mui.Signal[bool] {
+	key := extID + ":" + fieldID
+	if sig, ok := a.ExtFieldReveal[key]; ok {
+		return sig
+	}
+	sig := mui.NewSignal(false)
+	a.ExtFieldReveal[key] = sig
+	return sig
+}
+
+func (a *App) saveExtensionSettings(c *mui.Context, m companionsync.ExtensionManifest) {
+	if a.SyncStore == nil {
+		return
+	}
+	cfg := a.SyncStore.GetExtensionConfig(m.ID)
+	for _, field := range m.Settings {
+		val := strings.TrimSpace(a.extDraftSignal(m.ID, field).Peek())
+		if field.Secret || strings.EqualFold(field.Type, "password") {
+			if err := a.SyncStore.SaveExtensionSecret(m.ID, field.ID, val); err != nil {
+				if c != nil {
+					c.Toast("保存密钥失败：" + err.Error())
+				}
+				return
+			}
+		} else {
+			cfg[field.ID] = val
+		}
+	}
+	if err := a.SyncStore.SaveExtensionConfig(m.ID, cfg); err != nil {
+		if c != nil {
+			c.Toast("保存配置失败：" + err.Error())
+		}
+		return
+	}
+	if c != nil {
+		c.Toast("已保存配置，PS 悬浮窗将自动同步")
+	}
+}
+
+func (a *App) renderExtensionSettingsForm(c *mui.Context, m companionsync.ExtensionManifest) {
+	mui.Column().Style(s.Width(s.Fill), s.Gap(12)).Children(func() {
+		for _, f := range m.Settings {
+			field := f
+			draft := a.extDraftSignal(m.ID, field)
+			isSecret := field.Secret || strings.EqualFold(field.Type, "password")
+			mui.Column().Style(s.Width(s.Fill), s.Gap(6)).Children(func() {
+				mui.Text(field.Label).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
+				if isSecret {
+					reveal := a.extRevealSignal(m.ID, field.ID)
+					mui.Row().Style(
+						s.Width(s.Fill), s.Height(36), s.Radius(9),
+						s.Background(s.Hex("#141418")),
+						s.BorderWidth(1), s.BorderColor(ColBorderStrong),
+						s.Align(s.Center), s.Padding(0, 6, 0, 12), s.Gap(6),
+					).Children(func() {
+						placeholder := field.Placeholder
+						if placeholder == "" {
+							placeholder = "输入 " + field.Label
+						}
+						mui.DynamicOn(reveal.Get, func(shown bool) {
+							mui.TextInput(draft).
+								Placeholder(placeholder).
+								Password(!shown).
+								OnSubmit(func() { a.saveExtensionSettings(c, m) }).
+								Style(
+									s.Grow(1), s.Width(0), s.Height(32),
+									s.Background(s.Transparent), s.BorderWidth(0), s.Padding(0),
+									s.FontSize(12), s.TextColor(ColText),
+								)
+						})
+						mui.Dynamic(func() {
+							shown := reveal.Get()
+							ico := svgEye
+							tip := "显示"
+							if shown {
+								ico = svgEyeOff
+								tip = "隐藏"
+							}
+							renderIconButton(ico, tip, StBtnIcon, func() { reveal.Set(!shown) })
+						})
+					})
+				} else {
+					placeholder := field.Placeholder
+					if placeholder == "" {
+						placeholder = "输入 " + field.Label
+					}
+					mui.TextInput(draft).
+						Placeholder(placeholder).
+						OnSubmit(func() { a.saveExtensionSettings(c, m) }).
+						Style(
+							s.Width(s.Fill), s.Height(36), s.Radius(9),
+							s.Background(s.Hex("#141418")),
+							s.BorderWidth(1), s.BorderColor(ColBorderStrong),
+							s.Padding(0, 12), s.FontSize(12), s.TextColor(ColText),
+						)
+				}
+			})
+		}
+		mui.Row().Style(s.Width(s.Fill), s.Justify(s.End)).Children(func() {
+			mui.PrimaryButton("保存配置").Style(StBtnCardPrimary).OnClick(func() {
+				a.saveExtensionSettings(c, m)
+			})
+		})
+	})
+}
+
+func (a *App) renderExtensionWebLoginRow(c *mui.Context, m companionsync.ExtensionManifest) {
+	mui.Row().Style(
+		s.Width(s.Fill), s.Padding(12, 16), s.Radius(11),
+		s.Background(ColGroup), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12),
+	).Children(func() {
+		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			mui.Text("网页登录").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColText))
+			mui.Dynamic(func() {
+				_ = a.ExtWebLoginRev.Get()
+				loggedIn := a.SyncStore != nil && a.SyncStore.HasExtensionWebSession(m.ID)
+				if loggedIn {
+					renderStatusInline(ColSuccess, "已登录")
+				} else {
+					renderStatusInline(ColTextSubtle, "未登录")
+				}
+			})
+		})
+		mui.Dynamic(func() {
+			_ = a.ExtWebLoginRev.Get()
+			busy := a.ExtWebLoginBusy.Get()
+			loggedIn := a.SyncStore != nil && a.SyncStore.HasExtensionWebSession(m.ID)
+			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				if loggedIn {
+					mui.Button("退出登录").Style(StBtnGhost).Disabled(busy).OnClick(func() {
+						if a.SyncStore != nil {
+							_ = a.SyncStore.ClearExtensionWebSession(m.ID)
+							a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
+							c.Toast("已清除登录态")
+						}
+					})
+				}
+				lbl := "打开登录窗"
+				if busy {
+					lbl = "等待登录完成…"
+				}
+				mui.PrimaryButton(lbl).Style(StBtnCardPrimary).Disabled(busy).OnClick(func() {
+					if a.SyncStore == nil || strings.TrimSpace(m.Auth.LoginURL) == "" {
+						c.Toast("该扩展未配置登录地址")
+						return
+					}
+					a.ExtWebLoginBusy.Set(true)
+					go func() {
+						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+						defer cancel()
+						n, err := a.SyncStore.RunEphemeralWebLogin(ctx, m.ID, m.Auth.LoginURL, m.Auth.CookieDomains)
+						postUI(c, func() {
+							a.ExtWebLoginBusy.Set(false)
+							a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
+							if err != nil {
+								c.Toast("网页登录未完成：" + err.Error())
+								return
+							}
+							c.Toast(fmt.Sprintf("登录成功（已安全保存 %d 项会话凭据）", n))
+						})
+					}()
+				})
+			})
 		})
 	})
 }
