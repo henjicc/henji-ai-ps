@@ -19,6 +19,10 @@ import {
 import { runGenerationTask } from "../../../features/task-center/run-generation-task";
 import { t } from "../../../i18n";
 import { sanitizeLogValue } from "../../../infrastructure/ai-sdk/logger";
+import {
+  assertExtensionModelEnabled,
+  isExtensionModelId,
+} from "../../../infrastructure/extensions/runtime";
 import { getMaskMode } from "../../../infrastructure/storage";
 import type { MaskMode } from "../../../photoshop/commands/layer";
 import { app, formats, fs } from "../../../photoshop/host";
@@ -80,7 +84,13 @@ export const createRpcHandlers: RpcHandlers = {
   "create.run": async (args) => {
     const input = args as unknown as CreateRunRpcArgs;
     const model = ModelManager.getModel(input.modelId);
-    if (!model) return null;
+    if (!model) {
+      if (isExtensionModelId(input.modelId)) {
+        assertExtensionModelEnabled(input.modelId, { kind: "image" });
+        throw new Error(`扩展模型「${input.modelId}」不可用或不支持当前工具`);
+      }
+      return null;
+    }
     const effectiveIsEditMode = resolveEffectiveEditMode(
       model,
       Boolean(input.attachCanvas),

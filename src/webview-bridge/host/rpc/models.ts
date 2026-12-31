@@ -31,6 +31,10 @@ import {
   isComfyModelId,
 } from "../../../infrastructure/comfyui";
 import {
+  findExtensionModelById,
+  isExtensionModelId,
+} from "../../../infrastructure/extensions/runtime";
+import {
   getRatioPresets,
   getShowPriceEstimate,
   getUnifiedProviderApiKey,
@@ -45,6 +49,7 @@ import {
 import { useAppStore } from "../../../store/app-store";
 import type { ResolveModelUiArgs, ResolvedModelUiState } from "../../protocol";
 import { scheduleSnapshotBroadcast } from "../snapshot";
+import { notifyOutpaintStateChanged } from "./outpaint";
 import type { RpcHandlers } from "./types";
 
 export function resolveModelSupportsBatchCount(model: Model): boolean {
@@ -65,6 +70,9 @@ function resolveHostModelById(modelId: string): Model | undefined {
     if (rec) {
       return compileWorkflowToModel(rec.pkg, getComfyObjectInfoCache());
     }
+  }
+  if (isExtensionModelId(modelId)) {
+    return findExtensionModelById(modelId)?.model;
   }
   return undefined;
 }
@@ -261,6 +269,7 @@ export const modelsRpcHandlers: RpcHandlers = {
   "models.toggleVisibility": async (args) => {
     const ok = ModelManager.toggleModelVisibility(String(args?.modelId ?? ""));
     scheduleSnapshotBroadcast();
+    void notifyOutpaintStateChanged();
     return { ok };
   },
   "models.setProviderModelsVisibility": async (args) => {
@@ -275,6 +284,7 @@ export const modelsRpcHandlers: RpcHandlers = {
       modelIds,
     );
     scheduleSnapshotBroadcast();
+    void notifyOutpaintStateChanged();
     return { ok };
   },
   "models.setDefault": async (args) => {

@@ -10,6 +10,12 @@ import {
   isComfyModelId,
   toComfyModelId,
 } from "../../infrastructure/comfyui/workflow-to-model";
+import {
+  findExtensionModelById,
+  getExtensionModelsByKind,
+  isExtensionModelId,
+  type ExtensionRegisteredModel,
+} from "../../infrastructure/extensions/runtime";
 import { isProviderEnabled } from "../../infrastructure/storage";
 import falFluxProErase from "./fal-flux-pro-erase";
 import falBriaEraser from "./fal-bria-eraser";
@@ -67,6 +73,31 @@ function compileComfyEraseRecord(rec: ComfyWorkflowRecord): EraseModel {
   };
 }
 
+function compileExtensionEraseModel(
+  entry: ExtensionRegisteredModel,
+): EraseModel {
+  return {
+    id: entry.id,
+    name: entry.name,
+    provider: entry.providerName,
+    providerId: entry.providerId,
+    defaultOutputFormat: "png",
+    createPayload(input) {
+      return {
+        prompt: input.prompt ?? "",
+        _imagesToUpload: [input.image],
+        _extMaskImage: input.mask,
+        _extTask: "erase",
+        _extIsEditMode: true,
+        _extRawOptions: {
+          ...(entry.spec.defaultParams ?? {}),
+          ...(input.options ?? {}),
+        },
+      };
+    },
+  };
+}
+
 export function getEraseModels(): EraseModel[] {
   const cloud = ERASE_MODELS.filter((model) =>
     isProviderEnabled(model.providerId || model.provider),
@@ -74,7 +105,8 @@ export function getEraseModels(): EraseModel[] {
   const comfy = getEnabledComfyWorkflowRecordsByCategory("erase").map(
     compileComfyEraseRecord,
   );
-  return [...cloud, ...comfy];
+  const ext = getExtensionModelsByKind("erase").map(compileExtensionEraseModel);
+  return [...cloud, ...comfy, ...ext];
 }
 
 export function findEraseModelById(id: string): EraseModel | undefined {
@@ -83,6 +115,13 @@ export function findEraseModelById(id: string): EraseModel | undefined {
   if (isComfyModelId(id)) {
     const rec = findComfyWorkflowRecordByModelId(id);
     if (rec) return compileComfyEraseRecord(rec);
+  }
+  if (isExtensionModelId(id)) {
+    const ext = findExtensionModelById(id, {
+      kind: "erase",
+      includeHidden: true,
+    });
+    if (ext) return compileExtensionEraseModel(ext);
   }
   return undefined;
 }

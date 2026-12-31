@@ -33,6 +33,11 @@ import {
   isComfyModelId,
   type ComfyUploadMedia,
 } from "../../../../infrastructure/comfyui";
+import {
+  assertExtensionModelEnabled,
+  executeExtensionImageGeneration,
+  isExtensionModelId,
+} from "../../../../infrastructure/extensions/runtime";
 import { getComfyUiConfig } from "../../../../infrastructure/storage";
 import {
   useTaskStore,
@@ -208,7 +213,32 @@ async function runEraseFanOut(options: {
         run: async () => {
           if (isCancelled()) throw new Error("Cancelled");
           let urls: string[];
-          if (isComfyModelId(model.id)) {
+          if (isExtensionModelId(model.id)) {
+            assertExtensionModelEnabled(model.id, { kind: "erase" });
+            urls = await executeExtensionImageGeneration(
+              model.id,
+              {
+                ...payload,
+                _extTask: "erase",
+                _extIsEditMode: true,
+                ...(captured
+                  ? {
+                      _imagesToUpload: [captured.image],
+                      // `captured.mask` is already a white=erase, black=keep PNG data URL
+                      // on both Imaging API and legacy capture paths; no inversion needed.
+                      _extMaskImage: captured.mask,
+                      _extWidth: captured.imageRaw?.width ?? captured.region.width,
+                      _extHeight:
+                        captured.imageRaw?.height ?? captured.region.height,
+                    }
+                  : {}),
+              },
+              {
+                requestId: `${taskId}#${slotIndex}`,
+                isCancelled,
+              },
+            );
+          } else if (isComfyModelId(model.id)) {
             if (!captured) {
               throw new Error(t("error_invalid_image_data"));
             }
@@ -309,8 +339,14 @@ export async function runSdkErase(input: RunSdkEraseInput): Promise<string[]> {
 }
 
 async function resolveReadyEraseModel(modelId: string): Promise<EraseModel> {
+  if (isExtensionModelId(modelId)) {
+    assertExtensionModelEnabled(modelId, { kind: "erase" });
+  }
   const model = findEraseModelById(modelId);
   if (!model) throw new Error(t("error_no_erase_model"));
+  if (isExtensionModelId(model.id)) {
+    return model;
+  }
   if (
     isComfyModelId(model.id) ||
     (model.providerId || model.provider).toLowerCase() === "comfyui"
@@ -518,7 +554,9 @@ export async function confirmErase(
           options: modelOptions,
         });
 
-        if (isComfyModelId(model.id)) {
+        if (isExtensionModelId(model.id)) {
+          assertExtensionModelEnabled(model.id, { kind: "erase" });
+        } else if (isComfyModelId(model.id)) {
           const cfg = getComfyUiConfig();
           if (!cfg.enabled || !cfg.baseUrl.trim()) {
             throw new Error(t("comfy_error_disabled"));
@@ -702,7 +740,9 @@ export async function eraseFromExistingSelection(
           options: modelOptions,
         });
 
-        if (isComfyModelId(model.id)) {
+        if (isExtensionModelId(model.id)) {
+          assertExtensionModelEnabled(model.id, { kind: "erase" });
+        } else if (isComfyModelId(model.id)) {
           const cfg = getComfyUiConfig();
           if (!cfg.enabled || !cfg.baseUrl.trim()) {
             throw new Error(t("comfy_error_disabled"));

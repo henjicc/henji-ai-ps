@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   key: vi.fn(),
   enabled: vi.fn(),
@@ -9,6 +9,7 @@ vi.mock("../../../../infrastructure/storage", () => ({
   getApiKey: mocks.key,
   isProviderEnabled: mocks.enabled,
   getProviderConfig: (id: string) => ({ id, name: "fal", userVisible: true }),
+  getHiddenModels: () => [],
 }));
 vi.mock("../../../../infrastructure/ai-sdk/generation-client", () => ({
   getDefaultSdkGenerationBridge: () => ({ generate: mocks.generate }),
@@ -20,6 +21,11 @@ vi.mock("../../../../photoshop/commands/upscale-result", () => ({
   placeUpscaleResult: vi.fn(),
 }));
 vi.mock("../../../../i18n", () => ({ t: (key: string) => key }));
+import {
+  clearLoadedExtensions,
+  hydrateExtensions,
+  type ExtensionDesktopBridge,
+} from "../../../../infrastructure/extensions/runtime";
 import { runUpscale } from "./run-upscale";
 const source = { documentId: 12, name: "Source", width: 1000, height: 1000 };
 const options = () => ({
@@ -30,6 +36,10 @@ const options = () => ({
 });
 
 describe("upscale orchestration", () => {
+  afterEach(() => {
+    clearLoadedExtensions();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.enabled.mockReturnValue(true);
@@ -115,5 +125,94 @@ describe("upscale orchestration", () => {
       expect.any(Function),
       targetDocument,
     );
+  });
+
+  it("executes an extension upscale model via runUpscale with task='upscale' and bypasses built-in SDK checks", async () => {
+    mocks.enabled.mockReturnValue(false);
+    mocks.key.mockResolvedValue("");
+    const received: unknown[] = [];
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string, ...args: unknown[]) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-up-1",
+            extensions: [
+              {
+                id: "ext-up",
+                installDir: "/ext/ext-up",
+                hasWebSession: false,
+                config: {},
+                manifest: {
+                  schemaVersion: 1,
+                  id: "ext-up",
+                  name: "扩展放大",
+                  version: "1.0.0",
+                  entry: "connector.js",
+                  contributes: {
+                    provider: { id: "ext-up", name: "扩展放大" },
+                    models: [
+                      {
+                        id: "vendor/super-res:4x",
+                        name: "SuperRes 4x",
+                        kind: "upscale",
+                      },
+                    ],
+                  },
+                },
+                code: `
+                  export async function generateImage(ctx, req) {
+                    await ctx.http.fetch("https://ext.example.com/upscale", {
+                      method: "POST",
+                      body: {
+                        modelId: req.modelId,
+                        task: req.task,
+                        inputImages: req.inputImages,
+                      },
+                    });
+                    return ["https://result.example/ext-upscaled.png"];
+                  }
+                `,
+              },
+            ],
+          } as never;
+        }
+        if (method === "DesktopHost.ExtFetch") {
+          received.push(JSON.parse(String((args[0] as { bodyText: string }).bodyText)));
+          return {
+            status: 200,
+            statusText: "200 OK",
+            headers: {},
+            bodyText: "{}",
+            isBinary: false,
+          } as never;
+        }
+        return null as never;
+      },
+    };
+    await hydrateExtensions(bridge);
+
+    const out = await runUpscale({
+      ...options(),
+      modelId: "ext:ext-up:vendor/super-res:4x",
+    });
+
+    expect(out).toMatchObject({
+      source,
+      url: "https://result.example/ext-upscaled.png",
+    });
+    expect(mocks.key).not.toHaveBeenCalled();
+    expect(mocks.generate).not.toHaveBeenCalled();
+    expect(received).toEqual([
+      {
+        modelId: "vendor/super-res:4x",
+        task: "upscale",
+        inputImages: ["data:image/png;base64,AAAA"],
+      },
+    ]);
+
+    clearLoadedExtensions();
+    await expect(
+      runUpscale({ ...options(), modelId: "ext:ext-up:vendor/super-res:4x" }),
+    ).rejects.toThrow("未启用或未加载");
   });
 });

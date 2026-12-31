@@ -1,12 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { ModelManager } from "../../core/models/model-manager";
 import type { GenPayload, Model, ModelCapabilities } from "../../core/types";
 import type { Tool, ToolResult } from "../../core/types/tool";
 import { photoshop } from "../../globals";
-import { ToolManager } from "../../tools";
-import { emitToast } from "../../webview-bridge/host/connection";
-import { scheduleSnapshotBroadcast } from "../../webview-bridge/host/snapshot";
+import { getHiddenModels } from "../storage";
 import type {
   ExtFetchInit,
   ExtFetchResult,
@@ -17,6 +14,7 @@ import type {
   ExtensionModule,
   ExtensionPhotoshopAPI,
   HjpsModelContrib,
+  HjpsModelKind,
   HjpsToolContrib,
   LoadedExtensionPayload,
 } from "./types";
@@ -27,6 +25,24 @@ export interface ExtensionDesktopBridge {
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
 }
 
+export interface ParsedExtensionModelId {
+  readonly extId: string;
+  readonly modelId: string;
+  readonly providerId: string;
+}
+
+export interface ExtensionRegisteredModel {
+  readonly id: string;
+  readonly specId: string;
+  readonly extId: string;
+  readonly name: string;
+  readonly kind: HjpsModelKind;
+  readonly providerId: string;
+  readonly providerName: string;
+  readonly spec: HjpsModelContrib;
+  readonly model: Model;
+}
+
 interface ActiveExtensionRecord {
   payload: LoadedExtensionPayload;
   providerId: string;
@@ -35,14 +51,129 @@ interface ActiveExtensionRecord {
   context: ExtensionContext;
 }
 
+type ExtensionChangeListener = () => void;
+
 const activeExtensions = new Map<string, ActiveExtensionRecord>();
 const providerNameById = new Map<string, string>();
+const extensionModelsById = new Map<string, ExtensionRegisteredModel>();
+const extensionModelsByKind = new Map<
+  HjpsModelKind,
+  ExtensionRegisteredModel[]
+>();
+const extensionChangeListeners = new Set<ExtensionChangeListener>();
+let loadedModelManager: {
+  setDynamicModels: (providerId: string, models: Model[]) => void;
+  clearDynamicModels: (providerId: string) => void;
+} | null = null;
+let loadedToolManager: {
+  setDynamicTools: (sourceId: string, tools: Tool[]) => void;
+  clearDynamicTools: (sourceId: string) => void;
+} | null = null;
 let activeBridge: ExtensionDesktopBridge | null = null;
 let lastRevision = "";
 let hotReloadTimer: ReturnType<typeof setInterval> | null = null;
 
+async function ensureModelManager() {
+  if (!loadedModelManager) {
+    const mod = await import("../../core/models/model-manager");
+    loadedModelManager = mod.ModelManager;
+  }
+  return loadedModelManager;
+}
+
+async function ensureToolManager() {
+  if (!loadedToolManager) {
+    const mod = await import("../../tools");
+    loadedToolManager = mod.ToolManager;
+  }
+  return loadedToolManager;
+}
+
+function isExtensionModelHidden(id: string): boolean {
+  try {
+    return getHiddenModels([], false).includes(id);
+  } catch {
+    return false;
+  }
+}
+
+function emitExtensionToast(
+  message: string,
+  tone: "info" | "success" | "error",
+): void {
+  void import("../../webview-bridge/host/connection")
+    .then(({ emitToast }) => {
+      emitToast(message, tone, "ai-gen-panel");
+    })
+    .catch(() => {});
+}
+
+async function notifySnapshotBroadcast(): Promise<void> {
+  try {
+    const { scheduleSnapshotBroadcast } = await import(
+      "../../webview-bridge/host/snapshot"
+    );
+    scheduleSnapshotBroadcast();
+  } catch {
+    // Host snapshot bridge may be omitted in isolated unit tests.
+  }
+}
+
+function notifyExtensionsChanged(): void {
+  for (const listener of extensionChangeListeners) {
+    try {
+      listener();
+    } catch {
+      // Listener errors must never block extension lifecycle updates.
+    }
+  }
+}
+
+export function onExtensionsChanged(
+  listener: ExtensionChangeListener,
+): () => void {
+  extensionChangeListeners.add(listener);
+  return () => {
+    extensionChangeListeners.delete(listener);
+  };
+}
+
+export function normalizeExtensionModelKind(raw: unknown): HjpsModelKind {
+  const normalized =
+    typeof raw === "string" ? raw.trim().toLowerCase() : "";
+  if (
+    normalized === "upscale" ||
+    normalized === "outpaint" ||
+    normalized === "erase"
+  ) {
+    return normalized;
+  }
+  return "image";
+}
+
+/**
+ * Parse `ext:<extId>:<modelId>` while allowing `/` and `:` inside `<modelId>`.
+ */
+export function parseExtensionModelId(
+  fullModelId: string | undefined,
+): ParsedExtensionModelId | null {
+  if (typeof fullModelId !== "string") return null;
+  if (!fullModelId.startsWith(EXTENSION_ID_PREFIX)) return null;
+  const rest = fullModelId.slice(EXTENSION_ID_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) return null;
+  const extId = rest.slice(0, sep).trim().toLowerCase();
+  const modelId = rest.slice(sep + 1);
+  if (!extId || !modelId) return null;
+  return {
+    extId,
+    modelId,
+    providerId: `${EXTENSION_ID_PREFIX}${extId}`,
+  };
+}
+
 export function isExtensionModelId(modelId: string | undefined): boolean {
-  return typeof modelId === "string" && modelId.startsWith(EXTENSION_ID_PREFIX);
+  return parseExtensionModelId(modelId) !== null;
 }
 
 export function isExtensionProviderId(providerId: string | undefined): boolean {
@@ -70,6 +201,55 @@ export function getExtensionProviderLabel(
   providerId: string,
 ): string | undefined {
   return providerNameById.get(providerId.toLowerCase());
+}
+
+export function getExtensionModelsByKind(
+  kind: HjpsModelKind,
+  options?: { includeHidden?: boolean },
+): ExtensionRegisteredModel[] {
+  const list = extensionModelsByKind.get(kind);
+  if (!list || list.length === 0) return [];
+  if (options?.includeHidden) return [...list];
+  return list.filter((entry) => !isExtensionModelHidden(entry.id));
+}
+
+export function findExtensionModelById(
+  fullModelId: string,
+  options?: { kind?: HjpsModelKind; includeHidden?: boolean },
+): ExtensionRegisteredModel | undefined {
+  const parsed = parseExtensionModelId(fullModelId);
+  if (!parsed) return undefined;
+  const normalizedId = `${parsed.providerId}:${parsed.modelId}`;
+  const entry =
+    extensionModelsById.get(normalizedId) ??
+    extensionModelsById.get(fullModelId);
+  if (!entry) return undefined;
+  if (options?.kind && entry.kind !== options.kind) return undefined;
+  if (!options?.includeHidden && isExtensionModelHidden(entry.id)) {
+    return undefined;
+  }
+  return entry;
+}
+
+export function assertExtensionModelEnabled(
+  fullModelId: string,
+  options?: { kind?: HjpsModelKind },
+): ExtensionRegisteredModel {
+  const parsed = parseExtensionModelId(fullModelId);
+  if (!parsed) {
+    throw new Error(`无效的扩展模型 ID：${fullModelId}`);
+  }
+  if (!activeExtensions.has(parsed.extId)) {
+    throw new Error(`扩展「${parsed.extId}」未启用或未加载`);
+  }
+  const entry = findExtensionModelById(fullModelId, {
+    kind: options?.kind,
+    includeHidden: true,
+  });
+  if (!entry) {
+    throw new Error(`扩展模型「${fullModelId}」不可用或不支持当前工具`);
+  }
+  return entry;
 }
 
 /**
@@ -121,15 +301,17 @@ export function compileExtensionModule(
 
 function normalizeModelCapabilities(
   raw: HjpsModelContrib["capabilities"],
+  kind: HjpsModelKind = "image",
 ): ModelCapabilities {
   if (!raw) {
     return {
-      generate: true,
+      generate: kind === "image",
       edit: true,
       ref_images: true,
       ref_images_generate: true,
       maxRefImages: 4,
       maxRefImagesGenerate: 4,
+      ...(kind === "outpaint" ? { promptOptional: true } : {}),
     };
   }
   if (Array.isArray(raw)) {
@@ -138,9 +320,12 @@ function normalizeModelCapabilities(
       set.has("generate") ||
       set.has("text-to-image") ||
       set.has("t2i") ||
-      set.size === 0;
+      (kind === "image" && set.size === 0);
     const canEdit =
-      set.has("edit") || set.has("image-to-image") || set.has("i2i");
+      kind === "outpaint" ||
+      set.has("edit") ||
+      set.has("image-to-image") ||
+      set.has("i2i");
     return {
       generate: canGenerate,
       edit: canEdit,
@@ -151,16 +336,19 @@ function normalizeModelCapabilities(
       maxRefImagesGenerate: 4,
       resolution: set.has("resolution"),
       quality_select: set.has("quality"),
-      promptOptional: set.has("prompt_optional"),
+      promptOptional: set.has("prompt_optional") || kind === "outpaint",
     };
   }
   return {
-    generate: raw.generate ?? true,
-    edit: raw.edit ?? true,
+    generate: raw.generate ?? kind === "image",
+    edit: kind === "outpaint" ? true : (raw.edit ?? true),
     ref_images: raw.ref_images ?? true,
     ref_images_generate: raw.ref_images_generate ?? true,
     maxRefImages: raw.maxRefImages ?? 4,
     maxRefImagesGenerate: raw.maxRefImagesGenerate ?? 4,
+    ...(kind === "outpaint" && raw.promptOptional === undefined
+      ? { promptOptional: true }
+      : {}),
     ...raw,
   };
 }
@@ -336,7 +524,7 @@ function buildExtensionContext(
     ...(psApi ? { ps: psApi } : {}),
     toast(message, kind = "info") {
       const tone = kind === "warning" ? "info" : kind;
-      emitToast(String(message ?? ""), tone, "ai-gen-panel");
+      emitExtensionToast(String(message ?? ""), tone);
     },
   };
 }
@@ -344,9 +532,10 @@ function buildExtensionContext(
 function buildDynamicModel(
   record: ActiveExtensionRecord,
   spec: HjpsModelContrib,
+  kind: HjpsModelKind,
 ): Model {
-  const fullId = `${EXTENSION_ID_PREFIX}${record.payload.id}:${spec.id}`;
-  const caps = normalizeModelCapabilities(spec.capabilities);
+  const fullId = `${record.providerId}:${spec.id}`;
+  const caps = normalizeModelCapabilities(spec.capabilities, kind);
   return {
     id: fullId,
     name: spec.name || spec.id,
@@ -378,6 +567,7 @@ function buildDynamicModel(
         _extHeight: options.height,
         _extIsEditMode: Boolean(options.isEditMode),
         _extModelSpecId: spec.id,
+        _extTask: kind,
         _extRawOptions: { ...options },
       };
     },
@@ -440,29 +630,46 @@ function normalizeGenerateOutput(out: ExtensionGenerateImageOutput): string[] {
   return [];
 }
 
-/** Execute an extension-backed image model from `runGeneration`. */
+/** Execute an extension-backed image/tool model (`image` / `upscale` / `outpaint` / `erase`). */
 export async function executeExtensionImageGeneration(
   fullModelId: string,
   payload: GenPayload,
   opts: { requestId?: string; isCancelled?: () => boolean },
 ): Promise<string[]> {
-  const rest = fullModelId.slice(EXTENSION_ID_PREFIX.length);
-  const sep = rest.indexOf(":");
-  if (sep <= 0) {
+  if (opts.isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
+  const parsed = parseExtensionModelId(fullModelId);
+  if (!parsed) {
     throw new Error(`无效的扩展模型 ID：${fullModelId}`);
   }
-  const extId = rest.slice(0, sep);
-  const modelSpecId = rest.slice(sep + 1);
-  const record = activeExtensions.get(extId);
+  const record = activeExtensions.get(parsed.extId);
   if (!record) {
-    throw new Error(`扩展「${extId}」未启用或未加载`);
+    throw new Error(`扩展「${parsed.extId}」未启用或未加载`);
   }
   if (typeof record.module.generateImage !== "function") {
     throw new Error(`扩展「${record.payload.manifest.name}」未实现 generateImage`);
   }
 
+  const registered = findExtensionModelById(fullModelId, {
+    includeHidden: true,
+  });
+  const explicitTask =
+    payload._extTask === "image" ||
+    payload._extTask === "upscale" ||
+    payload._extTask === "outpaint" ||
+    payload._extTask === "erase"
+      ? (payload._extTask as HjpsModelKind)
+      : undefined;
+  const task: HjpsModelKind = explicitTask ?? registered?.kind ?? "image";
+  const maskImage =
+    typeof payload._extMaskImage === "string" && payload._extMaskImage.trim()
+      ? payload._extMaskImage
+      : undefined;
+
   const req: ExtensionGenerateImageRequest = {
-    modelId: modelSpecId,
+    modelId: parsed.modelId,
+    task,
     prompt: String(payload.prompt ?? ""),
     isEditMode: Boolean(payload._extIsEditMode),
     width: typeof payload._extWidth === "number" ? payload._extWidth : undefined,
@@ -474,23 +681,41 @@ export async function executeExtensionImageGeneration(
     inputImages: Array.isArray(payload._imagesToUpload)
       ? payload._imagesToUpload
       : [],
+    ...(maskImage ? { maskImage } : {}),
     params: (payload._extRawOptions ?? {}) as Record<string, unknown>,
     requestId: opts.requestId,
     isCancelled: opts.isCancelled,
   };
 
   const out = await record.module.generateImage(record.context, req);
+  if (opts.isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
   return normalizeGenerateOutput(out);
+}
+
+function resetLoadedExtensions(silent: boolean): void {
+  const hadExtensions =
+    activeExtensions.size > 0 ||
+    providerNameById.size > 0 ||
+    extensionModelsById.size > 0;
+  for (const [extId, rec] of activeExtensions.entries()) {
+    loadedModelManager?.clearDynamicModels(rec.providerId);
+    loadedToolManager?.clearDynamicTools(`${EXTENSION_ID_PREFIX}${extId}`);
+  }
+  activeExtensions.clear();
+  providerNameById.clear();
+  extensionModelsById.clear();
+  extensionModelsByKind.clear();
+  if (!silent && hadExtensions) {
+    notifyExtensionsChanged();
+    void notifySnapshotBroadcast();
+  }
 }
 
 /** Clear every currently mounted extension (primarily used by reload & tests). */
 export function clearLoadedExtensions(): void {
-  for (const [extId, rec] of activeExtensions.entries()) {
-    ModelManager.clearDynamicModels(rec.providerId);
-    ToolManager.clearDynamicTools(`${EXTENSION_ID_PREFIX}${extId}`);
-  }
-  activeExtensions.clear();
-  providerNameById.clear();
+  resetLoadedExtensions(false);
 }
 
 /** Load and mount every enabled `.hjps` extension from the Go desktop host. */
@@ -513,7 +738,7 @@ export async function hydrateExtensions(
   }
 
   lastRevision = resp?.revision ?? "";
-  clearLoadedExtensions();
+  resetLoadedExtensions(true);
 
   const loadedList = Array.isArray(resp?.extensions) ? resp.extensions : [];
   let loadedCount = 0;
@@ -544,10 +769,37 @@ export async function hydrateExtensions(
       const models = item.manifest?.contributes?.models ?? [];
       if (models.length > 0) {
         providerNameById.set(providerId, providerName);
-        ModelManager.setDynamicModels(
-          providerId,
-          models.map((m) => buildDynamicModel(rec, m)),
-        );
+        const imageModels: Model[] = [];
+        for (const m of models) {
+          if (!m || typeof m.id !== "string" || !m.id.trim()) continue;
+          const kind = normalizeExtensionModelKind(m.kind);
+          const built = buildDynamicModel(rec, m, kind);
+          const registered: ExtensionRegisteredModel = {
+            id: built.id,
+            specId: m.id,
+            extId,
+            name: built.name,
+            kind,
+            providerId,
+            providerName,
+            spec: m,
+            model: built,
+          };
+          extensionModelsById.set(registered.id, registered);
+          const bucket = extensionModelsByKind.get(kind);
+          if (bucket) {
+            bucket.push(registered);
+          } else {
+            extensionModelsByKind.set(kind, [registered]);
+          }
+          if (kind === "image") {
+            imageModels.push(built);
+          }
+        }
+        if (imageModels.length > 0) {
+          const modelManager = await ensureModelManager();
+          modelManager.setDynamicModels(providerId, imageModels);
+        }
       }
 
       const tools: Tool[] = [];
@@ -558,7 +810,8 @@ export async function hydrateExtensions(
         tools.push(buildDynamicTool(rec, cmdSpec, true));
       }
       if (tools.length > 0) {
-        ToolManager.setDynamicTools(`${EXTENSION_ID_PREFIX}${extId}`, tools);
+        const toolManager = await ensureToolManager();
+        toolManager.setDynamicTools(`${EXTENSION_ID_PREFIX}${extId}`, tools);
       }
       loadedCount += 1;
     } catch (err) {
@@ -569,7 +822,8 @@ export async function hydrateExtensions(
     }
   }
 
-  scheduleSnapshotBroadcast();
+  notifyExtensionsChanged();
+  await notifySnapshotBroadcast();
   return loadedCount;
 }
 

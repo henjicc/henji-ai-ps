@@ -12,6 +12,11 @@ import {
   executeComfyToolWorkflow,
   isComfyModelId,
 } from "../../../../infrastructure/comfyui";
+import {
+  assertExtensionModelEnabled,
+  executeExtensionImageGeneration,
+  isExtensionModelId,
+} from "../../../../infrastructure/extensions/runtime";
 import { getComfyUiConfig } from "../../../../infrastructure/storage";
 import { captureUpscaleSource } from "../../../../photoshop/queries/upscale-source";
 import type { DocumentTargetSnapshot } from "../../../../photoshop/queries/document-identity";
@@ -30,10 +35,16 @@ export async function runUpscale(options: {
   isCancelled: () => boolean;
   onStage: (stage: "capture" | "generate") => void;
 }): Promise<UpscaleResult> {
+  const isExtension = isExtensionModelId(options.modelId);
+  const extEntry = isExtension
+    ? assertExtensionModelEnabled(options.modelId, { kind: "upscale" })
+    : undefined;
   const model = getUpscaleModel(options.modelId);
   const params = normalizeUpscaleParams(model.id, options.params);
   const isComfy = isComfyModelId(model.id);
-  if (isComfy) {
+  if (isExtension) {
+    // Already validated via assertExtensionModelEnabled above; skip built-in SDK checks.
+  } else if (isComfy) {
     if (!getComfyUiConfig().enabled) {
       throw new Error(t("comfy_error_disabled"));
     }
@@ -53,7 +64,9 @@ export async function runUpscale(options: {
   );
   options.onCaptured?.(source);
   check();
-  if (!isComfy) {
+  if (isExtension) {
+    assertExtensionModelEnabled(model.id, { kind: "upscale" });
+  } else if (!isComfy) {
     assertProviderEnabledForSubmission(model.providerId);
   }
   options.onStage("generate");
@@ -70,26 +83,46 @@ export async function runUpscale(options: {
       comfyParams[k] = v;
     }
   }
-  const urls = isComfy
-    ? (
-        await executeComfyToolWorkflow({
-          modelId: model.id,
+  const urls = isExtension
+    ? await executeExtensionImageGeneration(
+        model.id,
+        {
+          prompt: "",
+          _imagesToUpload: [image],
+          _extTask: "upscale",
+          _extIsEditMode: true,
+          _extWidth: source.bounds?.width ?? source.width,
+          _extHeight: source.bounds?.height ?? source.height,
+          _extRawOptions: {
+            ...(extEntry?.spec.defaultParams ?? {}),
+            ...params,
+          },
+        },
+        {
           requestId,
-          sourceMedia: encodedMediaFromDataUrl(image),
-          width: source.bounds?.width ?? source.width,
-          height: source.bounds?.height ?? source.height,
-          comfyParams,
           isCancelled: options.isCancelled,
+        },
+      )
+    : isComfy
+      ? (
+          await executeComfyToolWorkflow({
+            modelId: model.id,
+            requestId,
+            sourceMedia: encodedMediaFromDataUrl(image),
+            width: source.bounds?.width ?? source.width,
+            height: source.bounds?.height ?? source.height,
+            comfyParams,
+            isCancelled: options.isCancelled,
+            onPending: options.onPending,
+          })
+        ).resultUrls
+      : await getDefaultSdkGenerationBridge().generate({
+          legacyModelId: model.id,
+          requestId,
           onPending: options.onPending,
-        })
-      ).resultUrls
-    : await getDefaultSdkGenerationBridge().generate({
-        legacyModelId: model.id,
-        requestId,
-        onPending: options.onPending,
-        payload: { upscaleParams: params, _imagesToUpload: [image] },
-        isCancelled: options.isCancelled,
-      });
+          payload: { upscaleParams: params, _imagesToUpload: [image] },
+          isCancelled: options.isCancelled,
+        });
   check();
   if (!urls[0]) throw new Error(t("upscale_empty_result"));
   return { url: urls[0], source, name: `${model.name} - ${t("tool_upscale")}` };

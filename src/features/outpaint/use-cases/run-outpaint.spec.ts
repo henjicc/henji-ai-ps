@@ -110,6 +110,11 @@ vi.mock("../../../infrastructure/comfyui", async () => {
   };
 });
 
+import {
+  clearLoadedExtensions,
+  hydrateExtensions,
+  type ExtensionDesktopBridge,
+} from "../../../infrastructure/extensions/runtime";
 import { decodePngToRgba } from "../../../core/media/png-decoder";
 import { inspectImageBytes } from "../../../core/media/image-inspection";
 import {
@@ -2008,5 +2013,210 @@ describe("runOutpaintGeneration", () => {
         bounds: expect.objectContaining({ left: 0, top: 0, width: 800, height: 1000 }),
       }),
     );
+  });
+
+  it("executes kind='outpaint' and edit-capable kind='image' extension models via runOutpaintGeneration without SDK bindings", async () => {
+    const received: Array<{
+      modelId: string;
+      task: string;
+      isEditMode: boolean;
+      hasImage: boolean;
+      promptLen: number;
+    }> = [];
+    const tinyPng = uint8ArrayToDataUrl(
+      encodeCompressedPng(new Uint8Array(16 * 16 * 3).fill(110), 16, 16, 3, 1),
+      "image/png",
+    );
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string, ...args: unknown[]) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-out-1",
+            extensions: [
+              {
+                id: "ext-out",
+                installDir: "/ext/ext-out",
+                hasWebSession: false,
+                config: { resultUrl: tinyPng },
+                manifest: {
+                  schemaVersion: 1,
+                  id: "ext-out",
+                  name: "扩展扩图",
+                  version: "1.0.0",
+                  entry: "connector.js",
+                  contributes: {
+                    provider: { id: "ext-out", name: "扩展扩图" },
+                    models: [
+                      {
+                        id: "vendor/outpainter:v1",
+                        name: "Ext Outpainter",
+                        kind: "outpaint",
+                      },
+                      {
+                        id: "vendor/editor:v1",
+                        name: "Ext Editor",
+                        kind: "image",
+                        capabilities: ["generate", "edit"],
+                      },
+                    ],
+                  },
+                },
+                code: `
+                  export async function generateImage(ctx, req) {
+                    await ctx.http.fetch("https://ext.example.com/outpaint", {
+                      method: "POST",
+                      body: {
+                        modelId: req.modelId,
+                        task: req.task,
+                        isEditMode: req.isEditMode,
+                        hasImage: Array.isArray(req.inputImages) && req.inputImages[0]?.startsWith("data:image/png;base64,"),
+                        promptLen: String(req.prompt || "").length,
+                      },
+                    });
+                    return [ctx.config.resultUrl];
+                  }
+                `,
+              },
+            ],
+          } as never;
+        }
+        if (method === "DesktopHost.ExtFetch") {
+          received.push(
+            JSON.parse(String((args[0] as { bodyText: string }).bodyText)),
+          );
+          return {
+            status: 200,
+            statusText: "200 OK",
+            headers: {},
+            bodyText: "{}",
+            isBinary: false,
+          } as never;
+        }
+        return null as never;
+      },
+    };
+
+    try {
+      await hydrateExtensions(bridge);
+      const expansion = { top: 0, right: 200, bottom: 0, left: 0 };
+      hoisted.queryOutpaintCanvasContext.mockResolvedValue({
+        documentId: 101,
+        documentName: "Canvas.psd",
+        width: 800,
+        height: 600,
+        resolution: 72,
+        isArtboard: false,
+        activeArtboardId: null,
+        activeArtboardRect: null,
+        workingWidth: 800,
+        workingHeight: 600,
+      });
+      hoisted.expandCanvasForOutpaint.mockResolvedValue({
+        documentId: 101,
+        isArtboard: false,
+        expandedBounds: {
+          left: 0,
+          top: 0,
+          right: 1000,
+          bottom: 600,
+          width: 1000,
+          height: 600,
+        },
+        originalRectInExpanded: {
+          left: 0,
+          top: 0,
+          right: 800,
+          bottom: 600,
+          width: 800,
+          height: 600,
+        },
+        expansion,
+        expanded: true,
+      });
+      hoisted.readCompositePixelsResilient.mockImplementation(
+        async (
+          _docId: number,
+          bounds: {
+            left: number;
+            top: number;
+            right: number;
+            bottom: number;
+            width: number;
+            height: number;
+          },
+          targetSize?: { width: number; height: number } | null,
+        ) => ({
+          width: targetSize?.width ?? bounds.width,
+          height: targetSize?.height ?? bounds.height,
+          components: 3,
+          data: new Uint8Array(
+            (targetSize?.width ?? bounds.width) *
+              (targetSize?.height ?? bounds.height) *
+              3,
+          ).fill(120),
+          sourceBounds: { ...bounds },
+          level: 0,
+          strategy: "direct",
+        }),
+      );
+      hoisted.placeImageToSelection.mockImplementation(
+        async (
+          _url: string,
+          _bounds: unknown,
+          _name: string,
+          _feather: number,
+          _docId: number,
+          _maskMode: string,
+          _reveal: unknown,
+          _defer: boolean,
+          finalize?: (id: number) => Promise<void>,
+        ) => {
+          await finalize?.(888);
+          return 888;
+        },
+      );
+
+      const sdkBridge = createMockSdkBridge(async () => {
+        throw new Error("SDK bridge must not be called for extension models");
+      });
+
+      const outpaintRes = await runOutpaintGeneration({
+        modelId: "ext:ext-out:vendor/outpainter:v1",
+        mode: "whole",
+        expansion,
+        sdkGenerationBridge: sdkBridge,
+      });
+      expect(outpaintRes.status).toBe("completed");
+      expect(outpaintRes.placedLayerIds).toEqual([888]);
+      expect(outpaintRes.resultUrls).toEqual([tinyPng]);
+
+      const editRes = await runOutpaintGeneration({
+        modelId: "ext:ext-out:vendor/editor:v1",
+        mode: "whole",
+        expansion,
+        sdkGenerationBridge: sdkBridge,
+      });
+      expect(editRes.status).toBe("completed");
+
+      expect(received).toEqual([
+        {
+          modelId: "vendor/outpainter:v1",
+          task: "outpaint",
+          isEditMode: true,
+          hasImage: true,
+          promptLen: expect.any(Number),
+        },
+        {
+          modelId: "vendor/editor:v1",
+          task: "image",
+          isEditMode: true,
+          hasImage: true,
+          promptLen: expect.any(Number),
+        },
+      ]);
+      expect(received[0].promptLen).toBeGreaterThan(0);
+    } finally {
+      clearLoadedExtensions();
+    }
   });
 });

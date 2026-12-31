@@ -16,6 +16,12 @@ import {
   isComfyModelId,
   toComfyModelId,
 } from "../comfyui/workflow-to-model";
+import {
+  findExtensionModelById,
+  getExtensionModelsByKind,
+  isExtensionModelId,
+  type ExtensionRegisteredModel,
+} from "../extensions/runtime";
 import { isProviderEnabled } from "../storage";
 import type { SdkGenerationParams } from "./generation-bindings/shared";
 
@@ -132,6 +138,17 @@ function compileComfyUpscaleRecord(
   };
 }
 
+function compileExtensionUpscaleModel(
+  entry: ExtensionRegisteredModel,
+): UpscaleModelDescriptor {
+  return {
+    id: entry.id,
+    name: entry.name,
+    providerId: entry.providerId,
+    params: [],
+  };
+}
+
 export function getUpscaleModels(): UpscaleModelDescriptor[] {
   const cloud = UPSCALE_MODELS.filter((item) =>
     isProviderEnabled(item.providerId),
@@ -139,7 +156,10 @@ export function getUpscaleModels(): UpscaleModelDescriptor[] {
   const comfy = getEnabledComfyWorkflowRecordsByCategory("upscale").map(
     compileComfyUpscaleRecord,
   );
-  return [...cloud, ...comfy];
+  const ext = getExtensionModelsByKind("upscale").map(
+    compileExtensionUpscaleModel,
+  );
+  return [...cloud, ...comfy, ...ext];
 }
 
 export function getEnabledUpscaleModel(id: string) {
@@ -152,6 +172,13 @@ export function getUpscaleModel(id: string): UpscaleModelDescriptor {
   if (isComfyModelId(id)) {
     const rec = findComfyWorkflowRecordByModelId(id);
     if (rec) return compileComfyUpscaleRecord(rec);
+  }
+  if (isExtensionModelId(id)) {
+    const ext = findExtensionModelById(id, {
+      kind: "upscale",
+      includeHidden: true,
+    });
+    if (ext) return compileExtensionUpscaleModel(ext);
   }
   throw new Error("Unknown upscale model");
 }

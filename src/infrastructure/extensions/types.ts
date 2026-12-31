@@ -19,9 +19,12 @@ export interface HjpsAuthSpec {
   cookieDomains?: string[];
 }
 
+export type HjpsModelKind = "image" | "upscale" | "outpaint" | "erase";
+
 export interface HjpsModelContrib {
   id: string;
   name: string;
+  kind?: HjpsModelKind;
   capabilities?: string[] | ModelCapabilities;
   supportedRatios?: string[];
   resolutionOptions?: string[];
@@ -142,6 +145,7 @@ export interface ExtensionContext {
 
 export interface ExtensionGenerateImageRequest {
   modelId: string;
+  task?: HjpsModelKind;
   prompt: string;
   isEditMode: boolean;
   width?: number;
@@ -150,6 +154,7 @@ export interface ExtensionGenerateImageRequest {
   resolution?: string;
   quality?: string;
   inputImages: string[];
+  maskImage?: string;
   params: Record<string, unknown>;
   requestId?: string;
   isCancelled?: () => boolean;

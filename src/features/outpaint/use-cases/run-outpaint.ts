@@ -104,6 +104,11 @@ import {
   encodeCompressedPng,
   uint8ArrayToDataUrl,
 } from "../../../infrastructure/comfyui/png-encoder";
+import {
+  assertExtensionModelEnabled,
+  executeExtensionImageGeneration,
+  isExtensionModelId,
+} from "../../../infrastructure/extensions/runtime";
 import { recordDiagnostic } from "../../../infrastructure/diagnostics/ring-buffer";
 import {
   getAutoAlignmentEnabled,
@@ -249,6 +254,8 @@ interface ResolvedOutpaintTargetModel {
   kind: "native-outpaint" | "edit-model" | "comfyui-workflow";
   isNativeOutpaint: boolean;
   isComfyUi: boolean;
+  isExtension: boolean;
+  extTask?: "image" | "outpaint";
   nativeModel?: OutpaintNativeModel;
   editModel?: Model;
 }
@@ -479,7 +486,32 @@ function resolveTargetModel(modelId: string): ResolvedOutpaintTargetModel {
       kind: "native-outpaint",
       isNativeOutpaint: true,
       isComfyUi: false,
+      isExtension: false,
       nativeModel,
+    };
+  }
+
+  if (isExtensionModelId(modelId)) {
+    const ext = assertExtensionModelEnabled(modelId);
+    const eligible =
+      ext.kind === "outpaint" ||
+      (ext.kind === "image" && isOutpaintEligibleEditModel(ext.model));
+    if (!eligible) {
+      throw new Error(
+        `Outpaint model is unavailable or unsupported: ${modelId}`,
+      );
+    }
+    return {
+      id: ext.id,
+      name: ext.name,
+      provider: ext.providerName,
+      providerId: ext.providerId,
+      kind: "edit-model",
+      isNativeOutpaint: false,
+      isComfyUi: false,
+      isExtension: true,
+      extTask: ext.kind === "outpaint" ? "outpaint" : "image",
+      editModel: ext.model,
     };
   }
 
@@ -505,6 +537,7 @@ function resolveTargetModel(modelId: string): ResolvedOutpaintTargetModel {
     kind: isComfyUi ? "comfyui-workflow" : "edit-model",
     isNativeOutpaint: false,
     isComfyUi,
+    isExtension: false,
     editModel,
   };
 }
@@ -1821,7 +1854,9 @@ export async function runOutpaintGeneration(
   const targetModel = resolveTargetModel(input.modelId);
   const providerKey = targetModel.providerId;
 
-  if (!isProviderEnabled(providerKey)) {
+  if (targetModel.isExtension) {
+    assertExtensionModelEnabled(targetModel.id);
+  } else if (!isProviderEnabled(providerKey)) {
     throw new Error(t("error_provider_disabled") + ` (${targetModel.provider})`);
   }
 
@@ -1847,7 +1882,7 @@ export async function runOutpaintGeneration(
       );
     }
     await sdkBridge.assertCanSubmit?.(FAL_OUTPAINT_MODEL_ID);
-  } else if (!targetModel.isComfyUi) {
+  } else if (!targetModel.isComfyUi && !targetModel.isExtension) {
     if (
       !getSdkGenerationBinding(targetModel.id) ||
       !sdkBridge.supports(targetModel.id)
@@ -2096,6 +2131,7 @@ export async function runOutpaintGeneration(
     const forceEnglish =
       !targetModel.isNativeOutpaint &&
       !targetModel.isComfyUi &&
+      !targetModel.isExtension &&
       getManifestEntryById(targetModel.id)?.sdkModel.meta?.promptLanguage ===
         "en";
     const promptLanguage: "zh" | "en" | undefined = forceEnglish
@@ -2635,12 +2671,28 @@ export async function runOutpaintGeneration(
                   ...opaqueOptions,
                   ...(resolvedAspectRatio ? { resolvedAspectRatio } : {}),
                 });
-                const urls = await sdkBridge.generate({
-                  legacyModelId: editModel.id,
-                  payload,
-                  requestId: jobRequestId,
-                  isCancelled: stripIsCancelled,
-                });
+                let urls: string[];
+                if (targetModel.isExtension) {
+                  assertExtensionModelEnabled(editModel.id);
+                  urls = await executeExtensionImageGeneration(
+                    editModel.id,
+                    {
+                      ...payload,
+                      _extTask: targetModel.extTask ?? "outpaint",
+                    },
+                    {
+                      requestId: jobRequestId,
+                      isCancelled: stripIsCancelled,
+                    },
+                  );
+                } else {
+                  urls = await sdkBridge.generate({
+                    legacyModelId: editModel.id,
+                    payload,
+                    requestId: jobRequestId,
+                    isCancelled: stripIsCancelled,
+                  });
+                }
                 if (!urls || urls.length === 0) {
                   throw new Error(t("error_no_images"));
                 }

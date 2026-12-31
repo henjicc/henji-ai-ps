@@ -34,7 +34,10 @@ import {
 } from "../../infrastructure/storage";
 import { SITE_BASE_URL, SITE_DOWNLOAD_URL } from "../../infrastructure/updater";
 import { getEraseModels } from "../../models/erase";
-import { getEnabledExtensionProviders } from "../../infrastructure/extensions/runtime";
+import {
+  getEnabledExtensionProviders,
+  onExtensionsChanged,
+} from "../../infrastructure/extensions/runtime";
 import { useAppStore } from "../../store/app-store";
 import { useEraseStore } from "../../store/erase-store";
 import { useHistoryHealth } from "../../store/history-health";
@@ -133,6 +136,47 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       ? savedDefaultModel
       : (visibleModels[0]?.id ?? null);
 
+  const upscaleModels = getUpscaleModels()
+    .filter((m) => enabledProviderIds.has(m.providerId.toLowerCase()))
+    .map((m) => {
+      const providerId = m.providerId.toLowerCase();
+      return {
+        id: m.id,
+        name: m.name,
+        provider: providerLabelById.get(providerId) || m.providerId,
+        providerId,
+      };
+    });
+
+  const eraseModels = getEraseModels()
+    .filter((m) =>
+      enabledProviderIds.has((m.providerId || m.provider).toLowerCase()),
+    )
+    .map((m) => {
+      const providerId = (m.providerId || m.provider).toLowerCase();
+      return {
+        id: m.id,
+        name: m.name,
+        provider: providerLabelById.get(providerId) || m.provider,
+        providerId,
+        options: (m.options ?? []).map((opt) => ({
+          id: opt.id,
+          labelKey: opt.labelKey,
+          default: opt.default,
+          choices: opt.choices.map((c) => ({
+            value: c.value,
+            labelKey: c.labelKey,
+          })),
+        })),
+      };
+    });
+
+  const savedEraseModelId = getEraseModelId();
+  const eraseModelId: string | null =
+    savedEraseModelId && eraseModels.some((m) => m.id === savedEraseModelId)
+      ? savedEraseModelId
+      : (eraseModels[0]?.id ?? null);
+
   const sortedTasks = getTasksSorted(taskState.tasks);
   const serializedTasks = await Promise.all(sortedTasks.map(serializeTask));
 
@@ -206,7 +250,7 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       ratioPresets: getRatioPresets(),
       maskMode,
       defaultModelId,
-      eraseModelId: getEraseModelId(),
+      eraseModelId,
       comfyConfig: {
         enabled: comfyCfg.enabled,
         baseUrl: comfyCfg.baseUrl,
@@ -254,39 +298,8 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
       : null,
     layerDecompHasRetry: hostSession.layerDecompHasRetry,
     tools,
-    upscaleModels: getUpscaleModels()
-      .filter((m) => enabledProviderIds.has(m.providerId.toLowerCase()))
-      .map((m) => {
-        const providerId = m.providerId.toLowerCase();
-        return {
-          id: m.id,
-          name: m.name,
-          provider: providerLabelById.get(providerId) || m.providerId,
-          providerId,
-        };
-      }),
-    eraseModels: getEraseModels()
-      .filter((m) =>
-        enabledProviderIds.has((m.providerId || m.provider).toLowerCase()),
-      )
-      .map((m) => {
-        const providerId = (m.providerId || m.provider).toLowerCase();
-        return {
-          id: m.id,
-          name: m.name,
-          provider: providerLabelById.get(providerId) || m.provider,
-          providerId,
-          options: (m.options ?? []).map((opt) => ({
-            id: opt.id,
-            labelKey: opt.labelKey,
-            default: opt.default,
-            choices: opt.choices.map((c) => ({
-              value: c.value,
-              labelKey: c.labelKey,
-            })),
-          })),
-        };
-      }),
+    upscaleModels,
+    eraseModels,
     layerModels: (() => {
       const modelOrderById = new Map(allModels.map((m, idx) => [m.id, idx]));
       const providerOrderById = new Map(providers.map((p, idx) => [p.id, idx]));
@@ -385,6 +398,7 @@ export function ensureStoreSubscriptions(): void {
   useUpscaleStore.subscribe(() => scheduleSnapshotBroadcast());
   useHistoryHealth.subscribe(() => scheduleSnapshotBroadcast());
   ModelManager.addListener(() => scheduleSnapshotBroadcast());
+  onExtensionsChanged(() => scheduleSnapshotBroadcast());
 
   try {
     (document as any).theme?.onUpdated?.addListener?.(() => {

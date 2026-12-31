@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   enabled: vi.fn(),
@@ -49,6 +49,7 @@ vi.mock("../../../../infrastructure/storage", () => ({
   isProviderEnabled: mocks.enabled,
   getApiKey: mocks.key,
   getProviderConfig: (id: string) => ({ id, name: "fal", userVisible: true }),
+  getHiddenModels: () => [],
 }));
 
 vi.mock("../../../../infrastructure/ai-sdk/generation-client", () => ({
@@ -116,6 +117,11 @@ vi.mock("../../../task-center/place-result", () => ({
 }));
 
 import {
+  clearLoadedExtensions,
+  hydrateExtensions,
+  type ExtensionDesktopBridge,
+} from "../../../../infrastructure/extensions/runtime";
+import {
   confirmErase,
   confirmSelectionAdjustment,
   enterEraseDrawing,
@@ -124,6 +130,10 @@ import {
 } from "./run-image-erase";
 
 describe("erase provider & credential precheck (1.3)", () => {
+  afterEach(() => {
+    clearLoadedExtensions();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.tasks = {};
@@ -378,5 +388,92 @@ describe("erase provider & credential precheck (1.3)", () => {
     expect(mocks.autoPlaceIfActive).not.toHaveBeenCalled();
     expect(mocks.deleteLayerIfExists).toHaveBeenCalledWith(9, 10);
     expect(mocks.deleteLayerIfExists).toHaveBeenCalledTimes(1);
+  });
+
+  it("executes an extension erase model via eraseFromExistingSelection with task='erase' and white-erase maskImage", async () => {
+    mocks.enabled.mockReturnValue(false);
+    mocks.key.mockResolvedValue("");
+    const received: unknown[] = [];
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string, ...args: unknown[]) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-erase-1",
+            extensions: [
+              {
+                id: "ext-erase",
+                installDir: "/ext/ext-erase",
+                hasWebSession: false,
+                config: {},
+                manifest: {
+                  schemaVersion: 1,
+                  id: "ext-erase",
+                  name: "扩展擦除",
+                  version: "1.0.0",
+                  entry: "connector.js",
+                  contributes: {
+                    provider: { id: "ext-erase", name: "扩展擦除" },
+                    models: [
+                      {
+                        id: "vendor/cleaner:v1",
+                        name: "Cleaner v1",
+                        kind: "erase",
+                      },
+                    ],
+                  },
+                },
+                code: `
+                  export async function generateImage(ctx, req) {
+                    await ctx.http.fetch("https://ext.example.com/erase", {
+                      method: "POST",
+                      body: {
+                        modelId: req.modelId,
+                        task: req.task,
+                        inputImages: req.inputImages,
+                        maskImage: req.maskImage,
+                      },
+                    });
+                    return ["https://result.example/ext-erased.png"];
+                  }
+                `,
+              },
+            ],
+          } as never;
+        }
+        if (method === "DesktopHost.ExtFetch") {
+          received.push(
+            JSON.parse(String((args[0] as { bodyText: string }).bodyText)),
+          );
+          return {
+            status: 200,
+            statusText: "200 OK",
+            headers: {},
+            bodyText: "{}",
+            isBinary: false,
+          } as never;
+        }
+        return null as never;
+      },
+    };
+    await hydrateExtensions(bridge);
+
+    await eraseFromExistingSelection("ext:ext-erase:vendor/cleaner:v1");
+
+    expect(mocks.key).not.toHaveBeenCalled();
+    expect(mocks.generate).not.toHaveBeenCalled();
+    expect(mocks.completeTask).toHaveBeenCalledWith(
+      "erase-task-1",
+      ["https://result.example/ext-erased.png"],
+      { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 },
+      null,
+    );
+    expect(received).toEqual([
+      {
+        modelId: "vendor/cleaner:v1",
+        task: "erase",
+        inputImages: ["data:image/png;base64,AAAA"],
+        maskImage: "data:image/png;base64,BBBB",
+      },
+    ]);
   });
 });

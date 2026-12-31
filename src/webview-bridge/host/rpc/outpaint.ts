@@ -22,6 +22,12 @@ import { type LangCode, t } from "../../../i18n";
 import { sanitizeLogValue } from "../../../infrastructure/ai-sdk/logger";
 import { estimateOutpaintPrice } from "../../../infrastructure/ai-sdk/price-estimate";
 import {
+  findExtensionModelById,
+  getEnabledExtensionProviders,
+  isExtensionModelId,
+  onExtensionsChanged,
+} from "../../../infrastructure/extensions/runtime";
+import {
   getComfyUiConfig,
   getProviders,
   getShowPriceEstimate,
@@ -55,7 +61,7 @@ import type {
   SerializedOutpaintModelSummary,
   SerializedOutpaintStoreState,
 } from "../../protocol";
-import { broadcast, emitToast } from "../connection";
+import { broadcast, connectedWebViews, emitToast } from "../connection";
 import {
   notifyCanvasStateChanged,
   scheduleSnapshotBroadcast,
@@ -107,6 +113,10 @@ async function listSerializedOutpaintModels(): Promise<
     enabledProviderIds.add("comfyui");
     providerLabelById.set("comfyui", "ComfyUI");
   }
+  for (const extProv of getEnabledExtensionProviders()) {
+    enabledProviderIds.add(extProv.id);
+    providerLabelById.set(extProv.id, extProv.name);
+  }
 
   return getOutpaintSelectableModels({ enabledProviderIds }).map((item) => {
     const spec = resolveOutpaintModelSpec(item);
@@ -155,6 +165,28 @@ async function buildOutpaintStateResult(
     state: serializeOutpaintStoreState(),
   };
 }
+
+let outpaintNotifySeq = 0;
+let lastOutpaintBroadcastSeq = 0;
+
+/** Push latest outpaint model list & reconciled selection to live UI clients. */
+export async function notifyOutpaintStateChanged(): Promise<void> {
+  if (connectedWebViews.size === 0) return;
+  const seq = ++outpaintNotifySeq;
+  const payload = await buildOutpaintStateResult().catch(() => null);
+  if (
+    payload &&
+    seq > lastOutpaintBroadcastSeq &&
+    connectedWebViews.size > 0
+  ) {
+    lastOutpaintBroadcastSeq = seq;
+    broadcast({ kind: "outpaint-state-changed", payload });
+  }
+}
+
+onExtensionsChanged(() => {
+  void notifyOutpaintStateChanged();
+});
 
 function formatOutpaintCropError(
   reason: CropExpansionErrorReason,
@@ -550,7 +582,11 @@ export const outpaintRpcHandlers: RpcHandlers = {
   },
   "outpaint.run": async (args) => {
     const input = args as unknown as OutpaintRunRpcArgs;
-    if (input?.modelId) {
+    if (
+      input?.modelId &&
+      (!isExtensionModelId(input.modelId) ||
+        Boolean(findExtensionModelById(input.modelId)))
+    ) {
       saveToolParams("outpaint", {
         ...getToolParams("outpaint"),
         modelId: input.modelId,

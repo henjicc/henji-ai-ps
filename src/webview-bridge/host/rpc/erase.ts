@@ -10,6 +10,7 @@ import {
 import { t } from "../../../i18n";
 import { sanitizeLogValue } from "../../../infrastructure/ai-sdk/logger";
 import { setEraseModelId } from "../../../infrastructure/storage";
+import { getEraseModels } from "../../../models/erase";
 import { applySelectionAdjustment } from "../../../photoshop/commands/erase-mask";
 import { useEraseStore } from "../../../store/erase-store";
 import { useTaskStore } from "../../../store/task-store";
@@ -27,7 +28,12 @@ import type { RpcHandlers } from "./types";
 
 export const eraseRpcHandlers: RpcHandlers = {
   "erase.setModelId": async (args) => {
-    setEraseModelId(String(args?.modelId ?? ""));
+    const requestedId = String(args?.modelId ?? "");
+    const available = getEraseModels();
+    if (!requestedId || !available.some((m) => m.id === requestedId)) {
+      return null;
+    }
+    setEraseModelId(requestedId);
     scheduleSnapshotBroadcast();
     return null;
   },

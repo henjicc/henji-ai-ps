@@ -5,11 +5,24 @@ import { runUpscale } from "../../../features/tools/upscale/use-cases/run-upscal
 import { t } from "../../../i18n";
 import { sanitizeLogValue } from "../../../infrastructure/ai-sdk/logger";
 import {
+  getEnabledUpscaleModel,
   getUpscaleModels,
   upscaleDefaults,
   visibleUpscaleParams,
 } from "../../../infrastructure/ai-sdk/upscale-models";
-import { getToolParams, saveToolParams } from "../../../infrastructure/storage";
+import {
+  assertExtensionModelEnabled,
+  getEnabledExtensionProviders,
+  isExtensionModelId,
+} from "../../../infrastructure/extensions/runtime";
+import {
+  getComfyUiConfig,
+  getProviders,
+  getToolParams,
+  getUnifiedProviderApiKey,
+  isProviderEnabled,
+  saveToolParams,
+} from "../../../infrastructure/storage";
 import type { UpscaleDestination } from "../../../photoshop/commands/upscale-result";
 import { isTaskCancellationRequested } from "../../../store/task-store";
 import { useUpscaleStore } from "../../../store/upscale-store";
@@ -99,9 +112,35 @@ function buildUpscaleVisibleParams(
   return result;
 }
 
+async function listAvailableUpscaleModels() {
+  const rawProviders = getProviders();
+  const keyFlags = await Promise.all(
+    rawProviders.map(async (p) => {
+      const key = await getUnifiedProviderApiKey(p.id);
+      return [p.id, Boolean(key.trim())] as const;
+    }),
+  );
+  const enabledProviderIds = new Set<string>();
+  for (let i = 0; i < rawProviders.length; i += 1) {
+    const p = rawProviders[i];
+    if (keyFlags[i][1] && isProviderEnabled(p.id)) {
+      enabledProviderIds.add(p.id);
+    }
+  }
+  if (getComfyUiConfig().enabled) {
+    enabledProviderIds.add("comfyui");
+  }
+  for (const extProv of getEnabledExtensionProviders()) {
+    enabledProviderIds.add(extProv.id);
+  }
+  return getUpscaleModels().filter((m) =>
+    enabledProviderIds.has(m.providerId.toLowerCase()),
+  );
+}
+
 export const upscaleRpcHandlers: RpcHandlers = {
   "upscale.getInit": async () => {
-    const models = getUpscaleModels();
+    const models = await listAvailableUpscaleModels();
     const saved = getToolParams("image-upscale");
     const savedModel =
       typeof saved.modelId === "string" &&
@@ -127,25 +166,38 @@ export const upscaleRpcHandlers: RpcHandlers = {
   },
   "upscale.resolveParams": async (args) => {
     const modelId = String(args?.modelId ?? "");
+    if (!modelId || !getEnabledUpscaleModel(modelId)) {
+      return [];
+    }
     const params = (args?.params ?? {}) as Record<
       string,
       string | number | boolean
     >;
-    return modelId ? buildUpscaleVisibleParams(modelId, params) : [];
+    return buildUpscaleVisibleParams(modelId, params);
   },
   "upscale.selectModel": async (args) => {
-    const modelId = String(args?.modelId ?? "");
+    const requestedId = String(args?.modelId ?? "");
+    const available = await listAvailableUpscaleModels();
+    const isValid =
+      Boolean(requestedId) &&
+      (available.some((m) => m.id === requestedId) ||
+        Boolean(getEnabledUpscaleModel(requestedId)));
+    if (!isValid) {
+      return {
+        modelId: "",
+        params: {},
+        visibleParams: [],
+      };
+    }
     saveToolParams("image-upscale", {
       ...getToolParams("image-upscale"),
-      modelId,
+      modelId: requestedId,
     });
-    const params = modelId
-      ? toPlainUpscaleParams(upscaleDefaults(modelId))
-      : {};
+    const params = toPlainUpscaleParams(upscaleDefaults(requestedId));
     return {
-      modelId,
+      modelId: requestedId,
       params,
-      visibleParams: modelId ? buildUpscaleVisibleParams(modelId, params) : [],
+      visibleParams: buildUpscaleVisibleParams(requestedId, params),
     };
   },
   "upscale.setDestination": async (args) => {
@@ -196,6 +248,10 @@ export const upscaleRpcHandlers: RpcHandlers = {
 
     const model = getUpscaleModels().find((m) => m.id === input.modelId);
     if (!model) {
+      if (isExtensionModelId(input.modelId)) {
+        assertExtensionModelEnabled(input.modelId, { kind: "upscale" });
+        throw new Error(`扩展模型「${input.modelId}」不可用或不支持当前工具`);
+      }
       const empty: UpscaleRunRpcResult = { taskId: null, message: "" };
       return empty;
     }
