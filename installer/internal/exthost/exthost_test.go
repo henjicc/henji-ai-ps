@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -871,5 +872,176 @@ export async function probe(ctx) {
 		if strings.Contains(entry.msg, forbidden) {
 			t.Fatalf("warn log leaked %q: %q", forbidden, entry.msg)
 		}
+	}
+}
+
+func TestModelContribControlsSanitizeMergeAndCache(t *testing.T) {
+	longVal := strings.Repeat("v", 256)
+	longLabel := strings.Repeat("L", 100)
+	expectedDynControls := []map[string]any{
+		{
+			"id":      "__proto__",
+			"type":    "textfield",
+			"default": "kept-verbatim-for-ts",
+			"extra":   map[string]any{"nested": true},
+		},
+		{
+			"id":      "style",
+			"label":   longLabel,
+			"type":    "segments",
+			"default": longVal,
+			"options": []any{
+				"photo",
+				map[string]any{"value": longVal, "label": "动漫"},
+			},
+		},
+		{
+			"id":          "strength",
+			"label":       "强度",
+			"type":        "slider",
+			"placement":   "advanced",
+			"min":         float64(0),
+			"max":         float64(10),
+			"step":        0.5,
+			"default":     7.5,
+			"visibleWhen": map[string]any{"style": []any{longVal, "photo"}},
+		},
+	}
+
+	rawControls := append([]any{"not-an-object", 123, nil}, expectedDynControls[0], expectedDynControls[1], expectedDynControls[2])
+	raw, err := json.Marshal([]map[string]any{
+		{
+			"id":       "m-dyn",
+			"name":     "Dynamic Model",
+			"kind":     "image",
+			"controls": rawControls,
+		},
+		{
+			"id":       "m-bad-ctrl",
+			"name":     "Bad Controls Field",
+			"controls": "not-an-array",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var parsed []ModelContrib
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		t.Fatalf("Unmarshal with controls must not fail: %v", err)
+	}
+	cleaned := SanitizeModels(parsed)
+	if len(cleaned) != 2 {
+		t.Fatalf("expected 2 sanitized models, got %d", len(cleaned))
+	}
+	if !reflect.DeepEqual(cleaned[0].Controls, expectedDynControls) {
+		t.Fatalf("Go altered controls instead of keeping verbatim:\ngot:  %#v\nwant: %#v", cleaned[0].Controls, expectedDynControls)
+	}
+	if len(cleaned[1].Controls) != 0 {
+		t.Fatalf("expected malformed controls to be ignored, got %+v", cleaned[1].Controls)
+	}
+
+	staticControls := []map[string]any{
+		{"id": "enhance", "type": "toggle", "default": true},
+	}
+	merged := MergeModels(
+		[]ModelContrib{
+			{
+				ID:       "m-static",
+				Name:     "Static Model",
+				Controls: staticControls,
+			},
+			{
+				ID:   "m-dyn",
+				Name: "Static Shadowed",
+				Controls: []map[string]any{
+					{"id": "old", "type": "toggle", "default": false},
+				},
+			},
+		},
+		cleaned,
+	)
+
+	extDir := t.TempDir()
+	if err := WriteModelCache(extDir, "demo.ctrl", ModelCache{
+		ExtVersion: "1.0.0",
+		FetchedAt:  "2026-01-01T00:00:00Z",
+		Models:     merged,
+	}); err != nil {
+		t.Fatalf("WriteModelCache: %v", err)
+	}
+	diskCache, err := ReadModelCache(extDir, "demo.ctrl")
+	if err != nil || diskCache == nil {
+		t.Fatalf("ReadModelCache: cache=%+v err=%v", diskCache, err)
+	}
+	roundtrip := toExthostModelsFromCompanion(fromExthostModels(diskCache.Models))
+	byID := map[string]ModelContrib{}
+	for _, m := range roundtrip {
+		byID[m.ID] = m
+	}
+
+	if !reflect.DeepEqual(byID["m-dyn"].Controls, expectedDynControls) {
+		t.Fatalf("controls changed on cache/companion roundtrip:\ngot:  %#v\nwant: %#v", byID["m-dyn"].Controls, expectedDynControls)
+	}
+	if !reflect.DeepEqual(byID["m-static"].Controls, staticControls) {
+		t.Fatalf("static controls changed on merge/cache roundtrip:\ngot:  %#v\nwant: %#v", byID["m-static"].Controls, staticControls)
+	}
+
+	// Exactly 24 valid objects + non-object entries keeps all 24 objects.
+	exact24 := make([]any, 0, 26)
+	exact24 = append(exact24, "skip-str", nil)
+	for i := 0; i < 24; i++ {
+		exact24 = append(exact24, map[string]any{"id": fmt.Sprintf("c%d", i), "type": "toggle"})
+	}
+	// 25 objects exceeds count limit -> entire controls dropped (not truncated to 24).
+	overCount := make([]any, 0, 25)
+	for i := 0; i < 25; i++ {
+		overCount = append(overCount, map[string]any{"id": fmt.Sprintf("c%d", i), "type": "toggle"})
+	}
+	// Total size > 128 KiB -> entire controls dropped (even the first small item is not kept).
+	overBytes := []any{
+		map[string]any{"id": "first", "type": "toggle", "default": true},
+		map[string]any{"id": "huge", "type": "textfield", "default": strings.Repeat("a", 129<<10)},
+	}
+	limitRaw, err := json.Marshal([]map[string]any{
+		{"id": "exact24", "name": "Exact 24", "controls": exact24},
+		{"id": "over-count", "name": "Over Count", "controls": overCount},
+		{"id": "over-bytes", "name": "Over Bytes", "controls": overBytes},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var limitParsed []ModelContrib
+	if err := json.Unmarshal(limitRaw, &limitParsed); err != nil {
+		t.Fatalf("Unmarshal limit cases: %v", err)
+	}
+	limitCleaned := SanitizeModels(limitParsed)
+	if len(limitCleaned) != 3 {
+		t.Fatalf("expected 3 models, got %d", len(limitCleaned))
+	}
+	if len(limitCleaned[0].Controls) != 24 {
+		t.Fatalf("expected 24 controls kept when non-objects are dropped, got %d", len(limitCleaned[0].Controls))
+	}
+	if limitCleaned[1].Controls != nil {
+		t.Fatalf("expected over-count controls to be dropped entirely, got %d items", len(limitCleaned[1].Controls))
+	}
+	if limitCleaned[2].Controls != nil {
+		t.Fatalf("expected over-size controls to be dropped entirely, got %d items", len(limitCleaned[2].Controls))
+	}
+
+	// Direct in-memory SanitizeModels also drops entire controls on count/size overflow.
+	inMemOverBytes := []ModelContrib{
+		{
+			ID:   "mem-over-bytes",
+			Name: "Mem Over Bytes",
+			Controls: []map[string]any{
+				{"id": "a", "type": "toggle"},
+				{"id": "b", "type": "textfield", "default": strings.Repeat("b", 129<<10)},
+			},
+		},
+	}
+	inMemCleaned := SanitizeModels(inMemOverBytes)
+	if len(inMemCleaned) != 1 || inMemCleaned[0].Controls != nil {
+		t.Fatalf("expected in-memory over-size controls dropped entirely, got %+v", inMemCleaned)
 	}
 }

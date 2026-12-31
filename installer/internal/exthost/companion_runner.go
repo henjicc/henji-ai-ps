@@ -53,6 +53,7 @@ func fromExthostModels(src []ModelContrib) []companion.ExtModelContrib {
 			ResolutionOptions: m.ResolutionOptions,
 			QualityOptions:    m.QualityOptions,
 			DefaultParams:     m.DefaultParams,
+			Controls:          m.Controls,
 		})
 	}
 	return out
@@ -74,6 +75,7 @@ func toExthostModelsFromCompanion(src []companion.ExtModelContrib) []ModelContri
 			ResolutionOptions: m.ResolutionOptions,
 			QualityOptions:    m.QualityOptions,
 			DefaultParams:     m.DefaultParams,
+			Controls:          m.Controls,
 		})
 	}
 	return out

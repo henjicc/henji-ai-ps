@@ -25,8 +25,10 @@ import (
 )
 
 const (
-	maxExtEntryScriptBytes  = 2 << 20  // 2 MB max JS entry script
-	maxExtFetchRespBytes    = 32 << 20 // 32 MB max image/JSON response
+	maxExtEntryScriptBytes  = 2 << 20   // 2 MB max JS entry script
+	maxExtFetchRespBytes    = 32 << 20  // 32 MB max image/JSON response
+	MaxModelControlsCount   = 24        // max controls per extension model
+	MaxModelControlsBytes   = 128 << 10 // 128 KiB max serialized controls payload per model
 	bgModelRefreshTimeout   = 30 * time.Second
 	preCancelTTL            = 60 * time.Second
 	oauthRefreshLockTimeout = 25 * time.Second
@@ -81,23 +83,76 @@ type extManifestMeta struct {
 
 // ExtModelContrib matches manifest.contributes.models[] and dynamic listModels output.
 type ExtModelContrib struct {
-	ID                string         `json:"id"`
-	Name              string         `json:"name"`
-	Kind              string         `json:"kind,omitempty"`
-	DefaultHidden     bool           `json:"defaultHidden,omitempty"`
-	Capabilities      any            `json:"capabilities,omitempty"`
-	SupportedRatios   []string       `json:"supportedRatios,omitempty"`
-	ResolutionOptions []string       `json:"resolutionOptions,omitempty"`
-	QualityOptions    []string       `json:"qualityOptions,omitempty"`
-	DefaultParams     map[string]any `json:"defaultParams,omitempty"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	Kind              string           `json:"kind,omitempty"`
+	DefaultHidden     bool             `json:"defaultHidden,omitempty"`
+	Capabilities      any              `json:"capabilities,omitempty"`
+	SupportedRatios   []string         `json:"supportedRatios,omitempty"`
+	ResolutionOptions []string         `json:"resolutionOptions,omitempty"`
+	QualityOptions    []string         `json:"qualityOptions,omitempty"`
+	DefaultParams     map[string]any   `json:"defaultParams,omitempty"`
+	Controls          []map[string]any `json:"controls,omitempty"`
 }
 
-// UnmarshalJSON ignores non-boolean defaultHidden values instead of failing decoding.
+// SanitizeModelControls keeps only non-empty control objects and enforces count
+// and total serialized size caps. Field-level validation lives in TS; when either
+// cap is exceeded the entire controls list is dropped so visibleWhen never sees a
+// partial set.
+func SanitizeModelControls(raw []map[string]any) []map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]map[string]any, 0, min(len(raw), MaxModelControlsCount))
+	for _, item := range raw {
+		if len(item) == 0 {
+			continue
+		}
+		if len(out) >= MaxModelControlsCount {
+			return nil
+		}
+		out = append(out, item)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	if b, err := json.Marshal(out); err != nil || len(b) > MaxModelControlsBytes {
+		return nil
+	}
+	return out
+}
+
+// ParseModelControlsJSON decodes a model's controls array, dropping non-object
+// items and applying count/size caps without altering fields.
+func ParseModelControlsJSON(raw json.RawMessage) []map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var items []any
+	if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
+		return nil
+	}
+	objs := make([]map[string]any, 0, min(len(items), MaxModelControlsCount))
+	for _, item := range items {
+		m, ok := item.(map[string]any)
+		if !ok || len(m) == 0 {
+			continue
+		}
+		if len(objs) >= MaxModelControlsCount {
+			return nil
+		}
+		objs = append(objs, m)
+	}
+	return SanitizeModelControls(objs)
+}
+
+// UnmarshalJSON ignores non-boolean defaultHidden and malformed controls instead of failing decoding.
 func (m *ExtModelContrib) UnmarshalJSON(data []byte) error {
 	type alias ExtModelContrib
 	var aux struct {
 		alias
 		DefaultHidden json.RawMessage `json:"defaultHidden"`
+		Controls      json.RawMessage `json:"controls"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -109,6 +164,7 @@ func (m *ExtModelContrib) UnmarshalJSON(data []byte) error {
 	} else {
 		m.DefaultHidden = false
 	}
+	m.Controls = ParseModelControlsJSON(aux.Controls)
 	return nil
 }
 

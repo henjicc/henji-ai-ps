@@ -127,6 +127,25 @@
 - **`contributes.models` 与 `listModels`**：
   - `kind` 决定模型入口：`"image"`（默认）进「创作」；`"upscale"` 只进「放大」工具；`"outpaint"` 只进「扩图」工具；`"erase"` 只进「擦除」工具。非法 `kind` 会被丢弃。
   - 可选布尔字段 `defaultHidden`（非布尔值忽略）：设为 `true` 时模型默认隐藏并收进管理器「其他模型」折叠组，用户手动打开后会记住，所有 `kind` 均适用。
+  - 可选 `controls` 数组：为模型在界面添加专属选项（静态 `contributes.models[]` 与动态 `listModels(ctx)` 返回项均支持，且会随模型缓存保留）：
+    - 字段：`id`（必填，参数键名）、`label`（可选，显示名，缺省取 `id`）、`type`（必填，支持 `"picker"` 下拉 / `"segments"` 分段单选 / `"slider"` 滑块 / `"toggle"` 开关 / `"textfield"` 文本 / `"number"` 数字）、`placement`（`"primary"` 默认一级显示 / `"advanced"` 收进高级折叠区）、`default`（默认值）、`options`（`picker`/`segments` 必填，支持字符串或 `{ "value": "...", "label": "..." }`）、`min` / `max` / `step`（`slider`/`number` 数值范围与正步长）、`visibleWhen`（按条件显隐，与工具参数 `visibleWhen` 规则完全一致：键为同模型内其他控件 `id`，值为 `string` / `number` / `boolean` 或其数组，多键「且」、数组「或」、严格类型比较、缺省取目标默认值；引用自身、不存在或被丢弃控件时自动回退为显示，不支持表达式）。
+    - 取值与传参：用户所选值通过 `generateImage(ctx, req)` 的 `req.params[controlId]` 传入；被 `visibleWhen` 隐藏的控件仍会传入其当前值（与工具参数一致）。
+    - 限制：每模型最多 **24** 个控件、整组上限 **128 KiB**（超限会丢弃该模型的全部 `controls`）；单控件最多 **200** 个选项；选项 `value` 最长 **256** 字符（超长或含控制字符会直接丢弃该项，不会截断），`id` / `label` 最长 **64** 字符，`textfield` 默认值最长 **500** 字符。`id` 不可重复，也不要与内置参数（如 `prompt`、`width`、`height`、`resolution`、`quality`、`referenceImages`、`isEditMode` 等）重名；`slider` 需 `min < max`、`number` 需 `min <= max`，不合规的默认值会自动回退或夹紧。
+    - 四种 `kind` 支持情况：
+      - `"image"`（创作页）与 `"outpaint"`（扩图页）：完整支持全部 6 种类型、`placement`（`primary` / `advanced`）与 `visibleWhen`。
+      - `"upscale"`（放大页）：支持 6 种类型与 `visibleWhen`（含隐藏传值），但不区分 `primary` / `advanced`（平铺展示）；`segments` 渲染为下拉框，`number` 渲染为滑块（建议明确填写 `min` / `max`），`toggle` 渲染为复选框。
+      - `"erase"`（擦除页）：**暂不支持 `controls`**，配置后不会在擦除界面显示，也不会写入控件默认值。
+    - 示例：
+      ```json
+      "controls": [
+        { "id": "style", "label": "风格", "type": "segments", "default": "photo", "options": [{ "value": "photo", "label": "写实" }, { "value": "anime", "label": "动漫" }] },
+        { "id": "cfgScale", "label": "引导强度", "type": "slider", "placement": "advanced", "min": 1, "max": 20, "step": 0.5, "default": 7.5 },
+        { "id": "animeDetail", "label": "线条细节", "type": "picker", "default": "medium", "options": ["low", "medium", "high"], "visibleWhen": { "style": "anime" } },
+        { "id": "enhanceFace", "label": "人脸增强", "type": "toggle", "placement": "advanced", "default": false },
+        { "id": "seed", "label": "随机种子", "type": "number", "placement": "advanced", "min": 0, "max": 999999, "default": 0 },
+        { "id": "styleHint", "label": "附加风格词", "type": "textfield", "placement": "advanced", "default": "" }
+      ]
+      ```
   - `provider.dynamicModels: true` 时，宿主会调用导出的 `listModels(ctx)` 获取动态模型数组（结构与 `contributes.models` 元素相同），与静态 `models` 按 `id` 合并且动态优先。每扩展最多 200 个模型，`id` ≤ 160 字符（允许含 `/` 和 `:`），`name` ≤ 120 字符。
   - `listModels` 失败或返回空数组时，宿主保留上次缓存；退出登录或卸载时删除缓存。
 - **`contributes.providerActions`**：
@@ -178,7 +197,7 @@
   - `width`、`height`、`aspectRatio`、`resolution`、`quality`
   - `inputImages`：`string[]`，参考图/待编辑图（`data:image/...;base64,...`）
   - `maskImage`：`string | undefined`，`task === "erase"` 时的蒙版（data URL，**白色为要处理的区域**）
-  - `params`：原始参数对象；`requestId`：本次请求标识
+  - `params`：原始参数对象，包含模型 `controls` 中各控件的当前值（键为控件 `id`，被 `visibleWhen` 隐藏的控件仍传其当前值）；`requestId`：本次请求标识
   - `isCancelled()`：返回当前调用是否已被用户取消
 - 返回值：`string`、`string[]`，或 `{ images?: string[], urls?: string[], url?: string }`。
 - **不重复提交**：绝不在网络超时或状态不明时自动重试会扣费的任务创建请求；轮询查询状态可容忍短暂失败，但不要重发创建请求。

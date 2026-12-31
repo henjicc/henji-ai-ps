@@ -11,6 +11,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 	"github.com/henjicc/henji-ai-ps/installer/internal/extruntime"
 )
 
@@ -31,15 +32,16 @@ const (
 
 // ModelContrib matches manifest.contributes.models[] and listModels(ctx) output.
 type ModelContrib struct {
-	ID                string         `json:"id"`
-	Name              string         `json:"name"`
-	Kind              string         `json:"kind,omitempty"`
-	DefaultHidden     bool           `json:"defaultHidden,omitempty"`
-	Capabilities      any            `json:"capabilities,omitempty"`
-	SupportedRatios   []string       `json:"supportedRatios,omitempty"`
-	ResolutionOptions []string       `json:"resolutionOptions,omitempty"`
-	QualityOptions    []string       `json:"qualityOptions,omitempty"`
-	DefaultParams     map[string]any `json:"defaultParams,omitempty"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	Kind              string           `json:"kind,omitempty"`
+	DefaultHidden     bool             `json:"defaultHidden,omitempty"`
+	Capabilities      any              `json:"capabilities,omitempty"`
+	SupportedRatios   []string         `json:"supportedRatios,omitempty"`
+	ResolutionOptions []string         `json:"resolutionOptions,omitempty"`
+	QualityOptions    []string         `json:"qualityOptions,omitempty"`
+	DefaultParams     map[string]any   `json:"defaultParams,omitempty"`
+	Controls          []map[string]any `json:"controls,omitempty"`
 }
 
 func parseStrictBoolJSON(raw json.RawMessage) bool {
@@ -50,18 +52,20 @@ func parseStrictBoolJSON(raw json.RawMessage) bool {
 	return false
 }
 
-// UnmarshalJSON ignores non-boolean defaultHidden values instead of failing decoding.
+// UnmarshalJSON ignores non-boolean defaultHidden and malformed controls instead of failing decoding.
 func (m *ModelContrib) UnmarshalJSON(data []byte) error {
 	type alias ModelContrib
 	var aux struct {
 		alias
 		DefaultHidden json.RawMessage `json:"defaultHidden"`
+		Controls      json.RawMessage `json:"controls"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
 	}
 	*m = ModelContrib(aux.alias)
 	m.DefaultHidden = parseStrictBoolJSON(aux.DefaultHidden)
+	m.Controls = companion.ParseModelControlsJSON(aux.Controls)
 	return nil
 }
 
@@ -254,6 +258,7 @@ func SanitizeModels(raw []ModelContrib) []ModelContrib {
 			ResolutionOptions: sanitizeStringSlice(item.ResolutionOptions, maxModelOptionsCount, maxModelOptionRunes),
 			QualityOptions:    sanitizeStringSlice(item.QualityOptions, maxModelOptionsCount, maxModelOptionRunes),
 			DefaultParams:     sanitizeDefaultParams(item.DefaultParams),
+			Controls:          companion.SanitizeModelControls(item.Controls),
 		})
 		if len(out) >= MaxModelsPerExtension {
 			break

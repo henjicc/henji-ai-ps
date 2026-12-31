@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 )
 
 const (
@@ -116,23 +118,25 @@ type ExtensionProviderAction struct {
 
 // ExtensionModelContrib describes one model exposed by a provider extension.
 type ExtensionModelContrib struct {
-	ID                string         `json:"id"`
-	Name              string         `json:"name"`
-	Kind              string         `json:"kind,omitempty"` // "image" | "upscale" | "outpaint" | "erase"
-	DefaultHidden     bool           `json:"defaultHidden,omitempty"`
-	Capabilities      any            `json:"capabilities,omitempty"` // []string or map[string]any
-	SupportedRatios   []string       `json:"supportedRatios,omitempty"`
-	ResolutionOptions []string       `json:"resolutionOptions,omitempty"`
-	QualityOptions    []string       `json:"qualityOptions,omitempty"`
-	DefaultParams     map[string]any `json:"defaultParams,omitempty"`
+	ID                string           `json:"id"`
+	Name              string           `json:"name"`
+	Kind              string           `json:"kind,omitempty"` // "image" | "upscale" | "outpaint" | "erase"
+	DefaultHidden     bool             `json:"defaultHidden,omitempty"`
+	Capabilities      any              `json:"capabilities,omitempty"` // []string or map[string]any
+	SupportedRatios   []string         `json:"supportedRatios,omitempty"`
+	ResolutionOptions []string         `json:"resolutionOptions,omitempty"`
+	QualityOptions    []string         `json:"qualityOptions,omitempty"`
+	DefaultParams     map[string]any   `json:"defaultParams,omitempty"`
+	Controls          []map[string]any `json:"controls,omitempty"`
 }
 
-// UnmarshalJSON ignores non-boolean defaultHidden values instead of failing manifest decoding.
+// UnmarshalJSON ignores non-boolean defaultHidden and malformed controls instead of failing manifest decoding.
 func (m *ExtensionModelContrib) UnmarshalJSON(data []byte) error {
 	type alias ExtensionModelContrib
 	var aux struct {
 		alias
 		DefaultHidden json.RawMessage `json:"defaultHidden"`
+		Controls      json.RawMessage `json:"controls"`
 	}
 	if err := json.Unmarshal(data, &aux); err != nil {
 		return err
@@ -144,6 +148,7 @@ func (m *ExtensionModelContrib) UnmarshalJSON(data []byte) error {
 	} else {
 		m.DefaultHidden = false
 	}
+	m.Controls = companion.ParseModelControlsJSON(aux.Controls)
 	return nil
 }
 

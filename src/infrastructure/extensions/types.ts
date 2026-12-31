@@ -1,5 +1,5 @@
 import type { ModelCapabilities } from "../../core/types";
-import type { ToolParamDef } from "../../core/types/tool";
+import type { ToolParamDef, ToolParamVisibleWhen } from "../../core/types/tool";
 
 export interface HjpsSettingOption {
   value: string;
@@ -27,6 +27,34 @@ export interface HjpsAuthSpec {
 
 export type HjpsModelKind = "image" | "upscale" | "outpaint" | "erase";
 
+export type HjpsModelControlType =
+  | "picker"
+  | "segments"
+  | "slider"
+  | "toggle"
+  | "textfield"
+  | "number";
+
+export type HjpsModelControlPlacement = "primary" | "advanced";
+
+export interface HjpsModelControlOption {
+  value: string;
+  label?: string;
+}
+
+export interface HjpsModelControlDef {
+  id: string;
+  label?: string;
+  type: HjpsModelControlType;
+  placement?: HjpsModelControlPlacement;
+  default?: string | number | boolean;
+  options?: (string | HjpsModelControlOption)[];
+  min?: number;
+  max?: number;
+  step?: number;
+  visibleWhen?: ToolParamVisibleWhen;
+}
+
 export interface HjpsModelContrib {
   id: string;
   name: string;
@@ -37,6 +65,7 @@ export interface HjpsModelContrib {
   resolutionOptions?: string[];
   qualityOptions?: string[];
   defaultParams?: Record<string, unknown>;
+  controls?: HjpsModelControlDef[];
 }
 
 export interface HjpsToolContrib {

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1036,5 +1037,118 @@ func TestOAuthRefreshCompletesOnCancelAndWaitLockRemainsCancellable(t *testing.T
 	}
 	if got := refreshCount.Load(); got != 1 {
 		t.Fatalf("expected server refresh count == 1, got %d", got)
+	}
+}
+
+func TestExtListLoadedPreservesModelControls(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "companion")
+	extDir := filepath.Join(tmp, "extensions")
+	extPkgDir := filepath.Join(extDir, "ctrl-ext")
+	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(extPkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	manifestJSON := `{
+		"schemaVersion": 1,
+		"id": "ctrl-ext",
+		"name": "Ctrl Ext",
+		"version": "1.0.0",
+		"entry": "connector.js",
+		"contributes": {
+			"provider": { "id": "ctrl-ext", "name": "Ctrl Ext" },
+			"models": [
+				{
+					"id": "m1",
+					"name": "Model 1",
+					"controls": [
+						{
+							"id": "style",
+							"label": "风格",
+							"type": "picker",
+							"default": "photo",
+							"options": ["photo", { "value": "anime", "label": "动漫" }]
+						},
+						{
+							"id": "detail",
+							"label": "细节",
+							"type": "slider",
+							"placement": "advanced",
+							"min": 1,
+							"max": 10,
+							"default": 5,
+							"visibleWhen": { "style": "anime" }
+						}
+					]
+				}
+			]
+		}
+	}`
+	if err := os.WriteFile(filepath.Join(extPkgDir, "manifest.json"), []byte(manifestJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(extPkgDir, "connector.js"), []byte(`module.exports = {};`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	regJSON := `{"extensions":[{"manifest":` + manifestJSON + `,"enabled":true,"installDir":"` + filepath.ToSlash(extPkgDir) + `"}]}`
+	if err := os.WriteFile(filepath.Join(extDir, "extensions.json"), []byte(regJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	svc, err := NewHostService(Options{
+		ConfigDir: cfgDir,
+		Secrets:   &memSecrets{data: map[string][]byte{}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := svc.ExtListLoaded()
+	if err != nil {
+		t.Fatalf("ExtListLoaded: %v", err)
+	}
+	if len(resp.Extensions) != 1 || len(resp.Extensions[0].Models) != 1 {
+		t.Fatalf("unexpected loaded extensions: %+v", resp.Extensions)
+	}
+	wantCtrls := []map[string]any{
+		{
+			"id":      "style",
+			"label":   "风格",
+			"type":    "picker",
+			"default": "photo",
+			"options": []any{"photo", map[string]any{"value": "anime", "label": "动漫"}},
+		},
+		{
+			"id":          "detail",
+			"label":       "细节",
+			"type":        "slider",
+			"placement":   "advanced",
+			"min":         float64(1),
+			"max":         float64(10),
+			"default":     float64(5),
+			"visibleWhen": map[string]any{"style": "anime"},
+		},
+	}
+	ctrls := resp.Extensions[0].Models[0].Controls
+	if !reflect.DeepEqual(ctrls, wantCtrls) {
+		t.Fatalf("ExtListLoaded altered model controls:\ngot:  %#v\nwant: %#v", ctrls, wantCtrls)
+	}
+
+	// Shared ParseModelControlsJSON drops entire list when count or total size cap is exceeded.
+	overCount := make([]any, MaxModelControlsCount+1)
+	for i := range overCount {
+		overCount[i] = map[string]any{"id": fmt.Sprintf("k%d", i), "type": "toggle"}
+	}
+	if raw, err := json.Marshal(overCount); err != nil || ParseModelControlsJSON(raw) != nil {
+		t.Fatalf("expected over-count controls to be dropped entirely (err=%v)", err)
+	}
+	overBytes := []any{
+		map[string]any{"id": "small", "type": "toggle"},
+		map[string]any{"id": "big", "type": "textfield", "default": strings.Repeat("x", MaxModelControlsBytes+1)},
+	}
+	if raw, err := json.Marshal(overBytes); err != nil || ParseModelControlsJSON(raw) != nil {
+		t.Fatalf("expected over-size controls to be dropped entirely (err=%v)", err)
 	}
 }

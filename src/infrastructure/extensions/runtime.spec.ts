@@ -42,7 +42,15 @@ vi.mock("../../webview-bridge/host/connection", () => ({
 }));
 
 import { ModelManager } from "../../core/models/model-manager";
-import { getUpscaleModels } from "../ai-sdk/upscale-models";
+import {
+  collectModelOptions,
+  getVisibleModelUiControls,
+} from "../../core/models/model-ui-controls";
+import {
+  getUpscaleModels,
+  normalizeUpscaleParams,
+  visibleUpscaleParams,
+} from "../ai-sdk/upscale-models";
 import { getEraseModels } from "../../models/erase";
 import { getOutpaintSelectableModels } from "../../models/outpaint";
 import { setDefaultModel, setEraseModelId, saveToolParams } from "../storage";
@@ -597,5 +605,469 @@ describe("hjps extension runtime (isolated host bridge)", () => {
     });
     expect(byId.get("badExpr")?.visibleWhen).toBeUndefined();
     expect(byId.get("badRef")?.visibleWhen).toBeUndefined();
+  });
+
+  it("sanitizes model controls, rejects built-in/prototype/duplicate/invalid keys, and applies tool visibleWhen semantics", async () => {
+    const manyValid = Array.from({ length: 26 }, (_, i) => ({
+      id: `extra_${i}`,
+      type: "toggle",
+      default: i === 0,
+    }));
+
+    const rawControls = [
+      // Reserved GenerateOptions built-ins must be dropped.
+      { id: "prompt", type: "textfield", default: "bad" },
+      { id: "width", type: "number", default: 100 },
+      { id: "height", type: "number", default: 100 },
+      { id: "resolution", type: "picker", options: ["1K"] },
+      { id: "quality", type: "picker", options: ["hd"] },
+      { id: "referenceImages", type: "textfield" },
+      { id: "selectionImage", type: "textfield" },
+      { id: "isEditMode", type: "toggle", default: true },
+      { id: "resolvedAspectRatio", type: "textfield" },
+      // Prototype-pollution keys must be dropped.
+      JSON.parse('{"id":"__proto__","type":"textfield","default":"x"}'),
+      { id: "prototype", type: "textfield", default: "x" },
+      { id: "constructor", type: "textfield", default: "x" },
+      { id: "toString", type: "textfield", default: "x" },
+      // Invalid items must be dropped.
+      null,
+      { id: "", type: "toggle" },
+      { id: "bad\nid", type: "toggle" },
+      { id: "a".repeat(65), type: "toggle" },
+      { id: "badType", type: "layer", default: "" },
+      { id: "emptyPicker", type: "picker", options: [] },
+      { id: "badRange", type: "number", min: 10, max: 5, default: 7 },
+      { id: "flatSlider", type: "slider", min: 5, max: 5, default: 5 },
+      // Valid controls exercising defaults, clamping, option shapes, placement, and visibleWhen.
+      {
+        id: "style",
+        label: "风格",
+        type: "segments",
+        default: "nonexistent",
+        options: [
+          "photo",
+          { value: "anime", label: "动漫" },
+          { value: "photo", label: "重复项应去重" },
+        ],
+      },
+      // Duplicate id must be ignored (first wins).
+      {
+        id: "style",
+        label: "重复风格",
+        type: "textfield",
+        default: "override",
+      },
+      {
+        id: "strength",
+        label: "强度",
+        type: "slider",
+        placement: "advanced",
+        min: 0,
+        max: 10,
+        step: 0.5,
+        default: 99,
+        visibleWhen: { style: "anime" },
+      },
+      {
+        id: "seed",
+        type: "number",
+        placement: "advanced",
+        min: 1,
+        max: 100,
+        step: -2,
+        default: -5,
+        visibleWhen: { style: ["anime", "photo"], enhance: true },
+      },
+      {
+        id: "enhance",
+        label: "增强",
+        type: "toggle",
+        default: "true" as unknown as boolean,
+      },
+      {
+        id: "note",
+        label: "备注",
+        type: "textfield",
+        default: "ok\n" + "z".repeat(600),
+        // Self-reference and reference to dropped reserved key must fail open (strip visibleWhen).
+        visibleWhen: { prompt: "x" },
+      },
+      {
+        id: "selfRef",
+        type: "picker",
+        options: ["a", "b"],
+        default: "b",
+        visibleWhen: { selfRef: "a" },
+      },
+    ];
+
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-ctrl-sanitize",
+            extensions: [
+              {
+                id: "ctrl-ext",
+                manifest: {
+                  schemaVersion: 1,
+                  id: "ctrl-ext",
+                  name: "Ctrl Ext",
+                  version: "1.0.0",
+                  contributes: {
+                    provider: { id: "ctrl-ext", name: "Ctrl Ext" },
+                    models: [],
+                  },
+                },
+                models: [
+                  {
+                    id: "main",
+                    name: "Main",
+                    kind: "image",
+                    controls: rawControls,
+                  },
+                  {
+                    id: "capped",
+                    name: "Capped",
+                    kind: "image",
+                    controls: manyValid,
+                  },
+                ],
+              },
+            ],
+          } as never;
+        }
+        return null as never;
+      },
+    };
+
+    await hydrateExtensions(bridge);
+
+    const model = ModelManager.getModel("ext:ctrl-ext:main")!;
+    const controls = model.uiControls ?? [];
+    expect(controls.map((c) => c.id)).toEqual([
+      "style",
+      "strength",
+      "seed",
+      "enhance",
+      "note",
+      "selfRef",
+    ]);
+
+    const byId = new Map(controls.map((c) => [c.id, c]));
+    expect(byId.get("style")).toMatchObject({
+      label: "风格",
+      type: "segments",
+      placement: "primary",
+      defaultValue: "photo",
+      options: [
+        { value: "photo", label: "photo" },
+        { value: "anime", label: "动漫" },
+      ],
+    });
+    expect(byId.get("strength")).toMatchObject({
+      placement: "advanced",
+      min: 0,
+      max: 10,
+      step: 0.5,
+      defaultValue: 10,
+    });
+    expect(byId.get("seed")).toMatchObject({
+      label: "seed",
+      placement: "advanced",
+      min: 1,
+      max: 100,
+      defaultValue: 1,
+    });
+    expect(byId.get("seed")?.step).toBeUndefined();
+    expect(byId.get("enhance")?.defaultValue).toBe(false);
+    expect(String(byId.get("note")?.defaultValue)).toHaveLength(500);
+    expect(String(byId.get("note")?.defaultValue)).not.toContain("\n");
+    expect(byId.get("note")?.visibleWhen).toBeUndefined();
+    expect(byId.get("selfRef")?.visibleWhen).toBeUndefined();
+
+    // visibleWhen evaluation follows tool.ts rules (AND across keys, OR across arrays, default fallback).
+    const ctx = { isEditMode: false, hasImageInputs: false };
+    expect(
+      getVisibleModelUiControls(
+        model,
+        "advanced",
+        { style: "photo", enhance: false, strength: 8, seed: 42 },
+        ctx,
+      ).map((c) => c.id),
+    ).toEqual([]);
+    expect(
+      getVisibleModelUiControls(
+        model,
+        "advanced",
+        { style: "anime", enhance: true, strength: 8, seed: 42 },
+        ctx,
+      ).map((c) => c.id),
+    ).toEqual(["strength", "seed"]);
+
+    // Max 24 controls per model enforced.
+    const capped = ModelManager.getModel("ext:ctrl-ext:capped")!;
+    expect(capped.uiControls).toHaveLength(24);
+  });
+
+  it("never truncates or rewrites option values, drops overlong/control-char values, and allows up to 200 options", async () => {
+    const val256 = "v".repeat(256);
+    const val257 = "x".repeat(257);
+    const str200 = "s".repeat(200);
+    const longLabel = "L".repeat(100);
+    const manyOptions = Array.from({ length: 205 }, (_, i) => `opt_${i}`);
+
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-ctrl-opt-values",
+            extensions: [
+              {
+                id: "opt-ext",
+                manifest: {
+                  schemaVersion: 1,
+                  id: "opt-ext",
+                  name: "Opt Ext",
+                  version: "1.0.0",
+                  contributes: {
+                    provider: { id: "opt-ext", name: "Opt Ext" },
+                    models: [],
+                  },
+                },
+                models: [
+                  {
+                    id: "opt-model",
+                    name: "Opt Model",
+                    kind: "image",
+                    controls: [
+                      {
+                        id: "preset",
+                        type: "picker",
+                        default: val256,
+                        options: [
+                          val257,
+                          { value: val257, label: "too long obj" },
+                          "bad\nval",
+                          { value: "bad\tval", label: "bad tab" },
+                          str200,
+                          { value: val256, label: longLabel },
+                          { value: " raw ", label: "With Spaces" },
+                        ],
+                      },
+                      {
+                        id: "strictDefault",
+                        type: "picker",
+                        // Must NOT trim default to match "raw" or truncate to match val256.
+                        default: " raw",
+                        options: [
+                          { value: "first", label: "First" },
+                          { value: " raw ", label: "Exact Spaces" },
+                        ],
+                      },
+                      {
+                        id: "droppedDefault",
+                        type: "picker",
+                        default: val257,
+                        options: [
+                          val257,
+                          { value: "fallback", label: "Fallback" },
+                        ],
+                      },
+                      {
+                        id: "bigList",
+                        type: "picker",
+                        default: "opt_199",
+                        options: manyOptions,
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          } as never;
+        }
+        return null as never;
+      },
+    };
+
+    await hydrateExtensions(bridge);
+
+    const model = ModelManager.getModel("ext:opt-ext:opt-model")!;
+    const byId = new Map((model.uiControls ?? []).map((c) => [c.id, c]));
+
+    const preset = byId.get("preset")!;
+    expect(preset.options).toEqual([
+      { value: str200, label: str200.slice(0, 64) },
+      { value: val256, label: longLabel.slice(0, 64) },
+      { value: " raw ", label: "With Spaces" },
+    ]);
+    expect(preset.defaultValue).toBe(val256);
+
+    expect(byId.get("strictDefault")?.defaultValue).toBe("first");
+    expect(byId.get("droppedDefault")?.defaultValue).toBe("fallback");
+
+    const bigList = byId.get("bigList")!;
+    expect(bigList.options).toHaveLength(200);
+    expect(bigList.defaultValue).toBe("opt_199");
+  });
+
+  it("forwards control values (including hidden controls) to generateImage params across supported kinds and omits erase", async () => {
+    const invokeCalls: ExtInvokeRequest[] = [];
+    const sharedControls = [
+      {
+        id: "mode",
+        label: "模式",
+        type: "picker",
+        default: "fast",
+        options: [
+          { value: "fast", label: "快速" },
+          { value: "pro", label: "精细" },
+        ],
+      },
+      {
+        id: "detail",
+        label: "细节度",
+        type: "slider",
+        placement: "advanced",
+        min: 1,
+        max: 10,
+        step: 1,
+        default: 4,
+        visibleWhen: { mode: "pro" },
+      },
+    ];
+
+    const bridge: ExtensionDesktopBridge = {
+      async call(method: string, ...args: unknown[]) {
+        if (method === "DesktopHost.ExtListLoaded") {
+          return {
+            revision: "rev-ctrl-kinds",
+            extensions: [
+              {
+                id: "k-ext",
+                manifest: {
+                  schemaVersion: 1,
+                  id: "k-ext",
+                  name: "Kinds Ext",
+                  version: "1.0.0",
+                  contributes: {
+                    provider: { id: "k-ext", name: "Kinds Ext" },
+                    models: [],
+                  },
+                },
+                models: [
+                  {
+                    id: "img-m",
+                    name: "Img",
+                    kind: "image",
+                    controls: sharedControls,
+                  },
+                  {
+                    id: "out-m",
+                    name: "Out",
+                    kind: "outpaint",
+                    controls: sharedControls,
+                  },
+                  {
+                    id: "up-m",
+                    name: "Up",
+                    kind: "upscale",
+                    controls: sharedControls,
+                  },
+                  {
+                    id: "er-m",
+                    name: "Er",
+                    kind: "erase",
+                    controls: sharedControls,
+                  },
+                ],
+              },
+            ],
+          } as never;
+        }
+        if (method === "DesktopHost.ExtInvoke") {
+          invokeCalls.push(args[0] as ExtInvokeRequest);
+          return ["https://cdn.example.com/ok.png"] as never;
+        }
+        return null as never;
+      },
+    };
+
+    await hydrateExtensions(bridge);
+
+    // 1. image: hidden control (`detail`, hidden when mode === "fast") still passes its current value.
+    const imgModel = ModelManager.getModel("ext:k-ext:img-m")!;
+    const collectedImg = collectModelOptions(
+      imgModel,
+      { modelParams: { mode: "fast", detail: 9 } },
+      false,
+      false,
+    );
+    const imgPayload = imgModel.createPayload({
+      prompt: "draw",
+      width: 1024,
+      height: 1024,
+      isEditMode: false,
+      ...collectedImg,
+    });
+    await executeExtensionImageGeneration(imgModel.id, imgPayload, {
+      requestId: "req-img",
+    });
+    const imgReq = invokeCalls.at(-1)?.argsJson?.[0] as {
+      params: Record<string, unknown>;
+    };
+    expect(imgReq.params.mode).toBe("fast");
+    expect(imgReq.params.detail).toBe(9);
+
+    // 2. outpaint: uses the same editModel.uiControls & collectModelOptions pipeline.
+    const outEntry = getOutpaintSelectableModels().find(
+      (m) => m.id === "ext:k-ext:out-m",
+    );
+    expect(outEntry?.editModel?.uiControls).toHaveLength(2);
+    const outCollected = collectModelOptions(
+      outEntry!.editModel!,
+      { modelParams: { mode: "fast", detail: 7 } },
+      true,
+      true,
+    );
+    const outPayload = outEntry!.editModel!.createPayload({
+      prompt: "expand",
+      width: 1024,
+      height: 1024,
+      isEditMode: true,
+      ...outCollected,
+    });
+    await executeExtensionImageGeneration(outEntry!.id, outPayload, {
+      requestId: "req-out",
+    });
+    const outReq = invokeCalls.at(-1)?.argsJson?.[0] as {
+      params: Record<string, unknown>;
+    };
+    expect(outReq.params.mode).toBe("fast");
+    expect(outReq.params.detail).toBe(7);
+
+    // 3. upscale: maps controls to UpscaleParamDescriptor with visibleWhen & preserves hidden value on normalize.
+    const upModel = getUpscaleModels().find((m) => m.id === "ext:k-ext:up-m");
+    expect(upModel?.params.map((p) => p.id)).toEqual(["mode", "detail"]);
+    expect(
+      visibleUpscaleParams(upModel!.id, { mode: "fast", detail: 8 }).map(
+        (p) => p.id,
+      ),
+    ).toEqual(["mode"]);
+    expect(
+      visibleUpscaleParams(upModel!.id, { mode: "pro", detail: 8 }).map(
+        (p) => p.id,
+      ),
+    ).toEqual(["mode", "detail"]);
+    expect(
+      normalizeUpscaleParams(upModel!.id, { mode: "fast", detail: 8 }),
+    ).toEqual({ mode: "fast", detail: 8 });
+
+    // 4. erase: unsupported kind does not expose controls.
+    const erModel = getEraseModels().find((m) => m.id === "ext:k-ext:er-m");
+    expect(erModel).toBeDefined();
+    expect(erModel?.options).toBeUndefined();
   });
 });

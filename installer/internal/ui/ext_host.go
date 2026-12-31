@@ -357,6 +357,7 @@ func toExthostModels(src []companionsync.ExtensionModelContrib) []exthost.ModelC
 			ResolutionOptions: m.ResolutionOptions,
 			QualityOptions:    m.QualityOptions,
 			DefaultParams:     m.DefaultParams,
+			Controls:          m.Controls,
 		})
 	}
 	return out

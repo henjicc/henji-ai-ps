@@ -1,8 +1,18 @@
-import type { GenPayload, Model, ModelCapabilities } from "../../core/types";
+import { normalizeModelUiControlValues } from "../../core/models/model-ui-controls";
+import type {
+  GenPayload,
+  Model,
+  ModelCapabilities,
+  ModelUiControl,
+  ModelUiControlOption,
+  ModelUiControlValue,
+} from "../../core/types";
 import {
+  isToolParamVisible,
   sanitizeToolParamVisibleWhen,
   type Tool,
   type ToolParamDef,
+  type ToolParamType,
   type ToolResult,
 } from "../../core/types/tool";
 import { getHiddenModels, getShownExtensionModels } from "../storage";
@@ -13,6 +23,8 @@ import type {
   ExtensionGenerateImageOutput,
   ExtensionGenerateImageRequest,
   HjpsModelContrib,
+  HjpsModelControlPlacement,
+  HjpsModelControlType,
   HjpsModelKind,
   HjpsToolContrib,
   LoadedExtensionPayload,
@@ -20,6 +32,52 @@ import type {
 
 export const EXTENSION_ID_PREFIX = "ext:";
 const CANCEL_POLL_INTERVAL_MS = 50;
+
+const MAX_MODEL_CONTROLS = 24;
+const MAX_MODEL_CONTROL_ID_LEN = 64;
+const MAX_MODEL_CONTROL_LABEL_LEN = 64;
+const MAX_MODEL_CONTROL_OPTIONS = 200;
+const MAX_MODEL_CONTROL_OPTION_VALUE_LEN = 256;
+const MAX_MODEL_CONTROL_OPTION_LABEL_LEN = 64;
+const MAX_MODEL_CONTROL_TEXT_DEFAULT_LEN = 500;
+
+const ALLOWED_MODEL_CONTROL_TYPES: ReadonlySet<HjpsModelControlType> = new Set([
+  "picker",
+  "segments",
+  "slider",
+  "toggle",
+  "textfield",
+  "number",
+]);
+
+// Built-in `GenerateOptions` keys (src/core/types/index.ts) that extension
+// controls must never shadow.
+const RESERVED_MODEL_CONTROL_IDS: ReadonlySet<string> = new Set([
+  "prompt",
+  "width",
+  "height",
+  "isEditMode",
+  "selectionImage",
+  "referenceImages",
+  "watermark",
+  "optimizePrompt",
+  "quantity",
+  "quantityPrefix",
+  "negativePrompt",
+  "steps",
+  "maxSize",
+  "resolution",
+  "quality",
+  "googleSearch",
+  "channel",
+  "resolvedAspectRatio",
+]);
+
+const DANGEROUS_CONTROL_KEYS: ReadonlySet<string> = new Set([
+  "__proto__",
+  "prototype",
+  "constructor",
+]);
 
 export interface ExtensionDesktopBridge {
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
@@ -428,6 +486,245 @@ async function invokeIsolatedExtension<T>(
   });
 }
 
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_GLOBAL_RE = /[\u0000-\u001f\u007f]/g;
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const proto = Object.getPrototypeOf(v);
+  return proto === Object.prototype || proto === null;
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.prototype.hasOwnProperty.call(obj, key) ? obj[key] : undefined;
+}
+
+function truncateRunes(value: string, maxRunes: number): string {
+  const chars = Array.from(value);
+  if (chars.length <= maxRunes) return value;
+  return chars.slice(0, maxRunes).join("");
+}
+
+function cleanDisplayString(raw: unknown, maxRunes: number): string {
+  if (typeof raw !== "string") return "";
+  const cleaned = raw.replace(CONTROL_CHAR_GLOBAL_RE, "").trim();
+  if (!cleaned) return "";
+  return truncateRunes(cleaned, maxRunes);
+}
+
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === "number" && Number.isFinite(v);
+}
+
+function isValidModelControlId(id: string): boolean {
+  if (!id || Array.from(id).length > MAX_MODEL_CONTROL_ID_LEN) return false;
+  if (CONTROL_CHAR_RE.test(id)) return false;
+  if (RESERVED_MODEL_CONTROL_IDS.has(id)) return false;
+  if (
+    DANGEROUS_CONTROL_KEYS.has(id) ||
+    Object.prototype.hasOwnProperty.call(Object.prototype, id)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function isValidControlOptionValue(raw: unknown): raw is string {
+  if (typeof raw !== "string") return false;
+  if (raw.length === 0 || raw.trim().length === 0) return false;
+  if (CONTROL_CHAR_RE.test(raw)) return false;
+  if (Array.from(raw).length > MAX_MODEL_CONTROL_OPTION_VALUE_LEN) return false;
+  return true;
+}
+
+function sanitizeControlOptions(rawOptions: unknown): ModelUiControlOption[] {
+  if (!Array.isArray(rawOptions) || rawOptions.length === 0) return [];
+  const out: ModelUiControlOption[] = [];
+  const seenValues = new Set<string>();
+  for (const item of rawOptions) {
+    let value = "";
+    let label = "";
+    if (typeof item === "string") {
+      if (!isValidControlOptionValue(item)) continue;
+      value = item;
+      label = cleanDisplayString(item, MAX_MODEL_CONTROL_OPTION_LABEL_LEN);
+    } else if (isPlainRecord(item)) {
+      const rawVal = ownProp(item, "value");
+      if (!isValidControlOptionValue(rawVal)) continue;
+      value = rawVal;
+      label =
+        cleanDisplayString(
+          ownProp(item, "label"),
+          MAX_MODEL_CONTROL_OPTION_LABEL_LEN,
+        ) || cleanDisplayString(rawVal, MAX_MODEL_CONTROL_OPTION_LABEL_LEN);
+    } else {
+      continue;
+    }
+    if (seenValues.has(value)) continue;
+    seenValues.add(value);
+    out.push({ value, label });
+    if (out.length >= MAX_MODEL_CONTROL_OPTIONS) break;
+  }
+  return out;
+}
+
+function mapControlTypeToToolParamType(
+  type: HjpsModelControlType,
+): ToolParamType {
+  switch (type) {
+    case "picker":
+    case "segments":
+      return "select";
+    case "slider":
+      return "slider";
+    case "toggle":
+      return "checkbox";
+    case "textfield":
+      return "textfield";
+    case "number":
+      return "number";
+  }
+}
+
+interface SanitizedControlCandidate {
+  control: ModelUiControl;
+  rawVisibleWhen: unknown;
+}
+
+function sanitizeExtensionModelControls(
+  rawControls: unknown,
+): readonly ModelUiControl[] {
+  if (!Array.isArray(rawControls) || rawControls.length === 0) return [];
+
+  const candidates: SanitizedControlCandidate[] = [];
+  const seenIds = new Set<string>();
+
+  for (const raw of rawControls) {
+    if (!isPlainRecord(raw)) continue;
+
+    const rawId = ownProp(raw, "id");
+    if (typeof rawId !== "string") continue;
+    const id = rawId.trim();
+    if (!isValidModelControlId(id) || seenIds.has(id)) continue;
+
+    const rawType = ownProp(raw, "type");
+    if (
+      typeof rawType !== "string" ||
+      !ALLOWED_MODEL_CONTROL_TYPES.has(rawType as HjpsModelControlType)
+    ) {
+      continue;
+    }
+    const type = rawType as HjpsModelControlType;
+
+    const label =
+      cleanDisplayString(ownProp(raw, "label"), MAX_MODEL_CONTROL_LABEL_LEN) ||
+      id;
+    const rawPlacement = ownProp(raw, "placement");
+    const placement: HjpsModelControlPlacement =
+      rawPlacement === "advanced" ? "advanced" : "primary";
+    const rawDefault = ownProp(raw, "default");
+
+    let defaultValue: ModelUiControlValue;
+    let options: ModelUiControlOption[] | undefined;
+    let min: number | undefined;
+    let max: number | undefined;
+    let step: number | undefined;
+
+    if (type === "picker" || type === "segments") {
+      options = sanitizeControlOptions(ownProp(raw, "options"));
+      if (options.length === 0) continue;
+      defaultValue =
+        typeof rawDefault === "string" &&
+        options.some((o) => o.value === rawDefault)
+          ? rawDefault
+          : options[0].value;
+    } else if (type === "slider" || type === "number") {
+      const rawMin = ownProp(raw, "min");
+      const rawMax = ownProp(raw, "max");
+      const rawStep = ownProp(raw, "step");
+      min = isFiniteNumber(rawMin) ? rawMin : undefined;
+      max = isFiniteNumber(rawMax) ? rawMax : undefined;
+      step = isFiniteNumber(rawStep) && rawStep > 0 ? rawStep : undefined;
+
+      if (min !== undefined && max !== undefined && min > max) continue;
+      if (type === "slider") {
+        min = min ?? 0;
+        max = max ?? 100;
+        if (min >= max) continue;
+      }
+
+      let def = isFiniteNumber(rawDefault)
+        ? rawDefault
+        : min !== undefined
+          ? min
+          : 0;
+      if (min !== undefined && def < min) def = min;
+      if (max !== undefined && def > max) def = max;
+      defaultValue = def;
+    } else if (type === "toggle") {
+      defaultValue = rawDefault === true;
+    } else {
+      defaultValue =
+        typeof rawDefault === "string"
+          ? truncateRunes(
+              rawDefault.replace(CONTROL_CHAR_GLOBAL_RE, ""),
+              MAX_MODEL_CONTROL_TEXT_DEFAULT_LEN,
+            )
+          : "";
+    }
+
+    seenIds.add(id);
+    candidates.push({
+      control: {
+        id,
+        labelKey: "",
+        label,
+        type,
+        placement,
+        defaultValue,
+        ...(options ? { options } : {}),
+        ...(min !== undefined ? { min } : {}),
+        ...(max !== undefined ? { max } : {}),
+        ...(step !== undefined ? { step } : {}),
+      },
+      rawVisibleWhen: ownProp(raw, "visibleWhen"),
+    });
+
+    if (candidates.length >= MAX_MODEL_CONTROLS) break;
+  }
+
+  if (candidates.length === 0) return [];
+
+  const allValidIds = new Set(candidates.map((c) => c.control.id));
+  const toolParamViews: ToolParamDef[] = candidates.map((c) => {
+    const peerIds = new Set(allValidIds);
+    peerIds.delete(c.control.id);
+    const visibleWhen = sanitizeToolParamVisibleWhen(
+      c.rawVisibleWhen,
+      peerIds,
+    );
+    return {
+      id: c.control.id,
+      type: mapControlTypeToToolParamType(
+        c.control.type as HjpsModelControlType,
+      ),
+      default: c.control.defaultValue,
+      ...(visibleWhen ? { visibleWhen } : {}),
+    };
+  });
+
+  return candidates.map((c, index) => {
+    const view = toolParamViews[index];
+    if (!view.visibleWhen) return c.control;
+    return {
+      ...c.control,
+      visibleWhen: (values) => isToolParamVisible(view, toolParamViews, values),
+    };
+  });
+}
+
 function buildDynamicModel(
   record: ActiveExtensionRecord,
   spec: HjpsModelContrib,
@@ -436,7 +733,11 @@ function buildDynamicModel(
 ): Model {
   const fullId = `${record.providerId}:${spec.id}`;
   const caps = normalizeModelCapabilities(spec.capabilities, kind);
-  return {
+  // Erase panel does not support generic ModelUiControl rendering or visibleWhen.
+  const uiControls =
+    kind === "erase" ? [] : sanitizeExtensionModelControls(spec.controls);
+
+  const model: Model = {
     id: fullId,
     name: spec.name || spec.id,
     provider: record.providerName,
@@ -448,6 +749,7 @@ function buildDynamicModel(
     resolutionOptions: spec.resolutionOptions,
     qualityOptions: spec.qualityOptions,
     defaultParams: spec.defaultParams,
+    ...(uiControls.length > 0 ? { uiControls } : {}),
     createPayload(options): GenPayload {
       const inputImages: string[] = [];
       if (options.isEditMode && options.selectionImage) {
@@ -457,6 +759,29 @@ function buildDynamicModel(
         for (const img of options.referenceImages) {
           if (typeof img === "string" && img.trim()) inputImages.push(img);
         }
+      }
+      const rawOptions: Record<string, unknown> = { ...options };
+      if (uiControls.length > 0) {
+        const controlInput: Record<string, ModelUiControlValue> = {};
+        for (const ctrl of uiControls) {
+          const v = options[ctrl.id];
+          if (
+            typeof v === "string" ||
+            typeof v === "number" ||
+            typeof v === "boolean"
+          ) {
+            controlInput[ctrl.id] = v;
+          }
+        }
+        const normalizedControls = normalizeModelUiControlValues(
+          model,
+          controlInput,
+          {
+            isEditMode: Boolean(options.isEditMode),
+            hasImageInputs: inputImages.length > 0,
+          },
+        );
+        Object.assign(rawOptions, normalizedControls);
       }
       return {
         prompt: options.prompt,
@@ -469,10 +794,11 @@ function buildDynamicModel(
         _extIsEditMode: Boolean(options.isEditMode),
         _extModelSpecId: spec.id,
         _extTask: kind,
-        _extRawOptions: { ...options },
+        _extRawOptions: rawOptions,
       };
     },
   };
+  return model;
 }
 
 function sanitizeExtensionToolParameters(rawParams: unknown): ToolParamDef[] {
