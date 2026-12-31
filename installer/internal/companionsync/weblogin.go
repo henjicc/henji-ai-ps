@@ -208,6 +208,21 @@ func (s *Store) finalizeCapturedCookies(extID string, cookies []CapturedCookie) 
 	return len(cookies), nil
 }
 
+// SaveCapturedWebCookies filters cookies collected from an in-app ephemeral WebView session
+// against the extension's target domains and stores them encrypted in OS Credential Manager.
+func (s *Store) SaveCapturedWebCookies(extID, loginURL string, cookieDomains []string, all []CapturedCookie) (int, error) {
+	if s == nil {
+		return 0, errors.New("配置存储不可用")
+	}
+	host := ""
+	if parsed, err := url.Parse(strings.TrimSpace(loginURL)); err == nil {
+		host = parsed.Hostname()
+	}
+	domains := normalizeCookieDomains(host, cookieDomains)
+	filtered := filterCookiesByDomains(all, domains)
+	return s.finalizeCapturedCookies(extID, filtered)
+}
+
 func findChromiumBrowser() string {
 	var candidates []string
 	switch runtime.GOOS {

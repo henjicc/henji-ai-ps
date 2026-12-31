@@ -135,7 +135,7 @@ jobs:
           '
 
           go run ./cmd/gen-winres -arch amd64 -version "${version}" -out rsrc_windows_amd64.syso
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags "mygo_nowebview,embed_companion,embed_bridge" -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" .
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -tags "embed_companion,embed_bridge" -ldflags="$ldflags" -o "../release-assets/HenjiAI-PS_${version}_windows-x64-installer.exe" .
           rm -f rsrc_windows_amd64.syso payload/henji-companion.exe payload/henji-companion.exe.gz "payload/${bridge_file}"
 
           ls -lh ../release-assets
@@ -220,7 +220,7 @@ jobs:
             console.log(`Compressed henji-companion: ${(raw.length / 1048576).toFixed(2)} MB -> ${(gz.length / 1048576).toFixed(2)} MB`);
           '
 
-          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags "mygo_nowebview,embed_companion,embed_bridge" -ldflags="$ldflags" -o build/HenjiAI-PS .
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -tags "embed_companion,embed_bridge" -ldflags="$ldflags" -o build/HenjiAI-PS .
           rm -f payload/henji-companion payload/henji-companion.gz "payload/${bridge_file}"
 
           # 纯代码 dmgbuild 生成 .DS_Store + Retina 背景图 + Applications 拖拽布局，无需 Finder AppleScript。

@@ -947,25 +947,7 @@ func (a *App) renderExtensionWebLoginRow(c *mui.Context, m companionsync.Extensi
 					lbl = "等待登录完成…"
 				}
 				mui.PrimaryButton(lbl).Style(StBtnCardPrimary).Disabled(busy).OnClick(func() {
-					if a.SyncStore == nil || strings.TrimSpace(m.Auth.LoginURL) == "" {
-						c.Toast("该扩展未配置登录地址")
-						return
-					}
-					a.ExtWebLoginBusy.Set(true)
-					go func() {
-						ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-						defer cancel()
-						n, err := a.SyncStore.RunEphemeralWebLogin(ctx, m.ID, m.Auth.LoginURL, m.Auth.CookieDomains)
-						postUI(c, func() {
-							a.ExtWebLoginBusy.Set(false)
-							a.ExtWebLoginRev.Set(a.ExtWebLoginRev.Peek() + 1)
-							if err != nil {
-								c.Toast("网页登录未完成：" + err.Error())
-								return
-							}
-							c.Toast(fmt.Sprintf("登录成功（已安全保存 %d 项会话凭据）", n))
-						})
-					}()
+					a.launchExtensionWebLogin(c, m)
 				})
 			})
 		})

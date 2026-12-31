@@ -267,13 +267,13 @@ function buildManager(cfg) {
       ? `-s -w -H=windowsgui -X github.com/henjicc/henji-ai-ps/installer/internal/ui.AppVersion=${cfg.version}`
       : `-s -w -X github.com/henjicc/henji-ai-ps/installer/internal/ui.AppVersion=${cfg.version}`;
 
-    console.log(`[manager] building ${outName} v${cfg.version} (embedded bridge + companion)...`);
+    console.log(`[manager] building ${outName} v${cfg.version} (embedded bridge + companion + on-demand login webview)...`);
     run(
       "go",
       [
         "build",
         "-tags",
-        "mygo_nowebview,embed_companion,embed_bridge",
+        "embed_companion,embed_bridge",
         `-ldflags=${ldflags}`,
         "-o",
         outPath,
