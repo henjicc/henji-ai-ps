@@ -555,6 +555,7 @@ var (
 var (
 	svgBrandMark    *mui.SVG
 	svgBrandTile    *mui.SVG
+	svgHJPSFile     *mui.SVG
 	svgPSTile       *mui.SVG
 	svgPS           *mui.SVG
 	svgComfy        *mui.SVG
@@ -565,6 +566,7 @@ var (
 	svgCopy         *mui.SVG
 	svgCheckMark    *mui.SVG
 	svgArrowRight   *mui.SVG
+	svgChevronLeft  *mui.SVG
 	svgChevronRight *mui.SVG
 	svgChevronDown  *mui.SVG
 	svgPlus         *mui.SVG
@@ -598,6 +600,9 @@ func init() {
 	if raw, err := installerAssets.FS.ReadFile("brand-tile.svg"); err == nil {
 		svgBrandTile = mui.MustParseSVG(raw)
 	}
+	if raw, err := installerAssets.FS.ReadFile("hjps-file.svg"); err == nil {
+		svgHJPSFile = mui.MustParseSVG(raw)
+	}
 	if raw, err := installerAssets.FS.ReadFile("ps-tile.svg"); err == nil {
 		svgPSTile = mui.MustParseSVG(raw)
 	}
@@ -614,6 +619,7 @@ func init() {
 	svgInfo = strokeIcon(`<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>`)
 	svgCopy = strokeIcon(`<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
 	svgArrowRight = strokeIcon(`<path d="M5 12h14M13 6l6 6-6 6"/>`)
+	svgChevronLeft = strokeIcon(`<polyline points="15 18 9 12 15 6"/>`)
 	svgChevronRight = strokeIcon(`<polyline points="9 18 15 12 9 6"/>`)
 	svgChevronDown = strokeIcon(`<polyline points="6 9 12 15 18 9"/>`)
 	svgClose = strokeIcon(`<path d="M6 6l12 12M18 6L6 18"/>`)

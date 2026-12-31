@@ -174,6 +174,9 @@ type App struct {
 	NodeUpdate         *mui.Signal[*updater.CheckResult]
 	UpdateDialogOpen   *mui.Signal[bool]
 	WhatsNewOpen       *mui.Signal[bool]
+	WhatsNewSlide      *mui.Signal[int]
+	WhatsNewPhase      *mui.Signal[int]
+	whatsNewAnimStop   func()
 	UpdateToastOpen    *mui.Signal[bool]
 	DismissedPluginVer string
 	DismissedNodeVer   string
@@ -338,6 +341,8 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		NodeUpdate:             mui.NewSignal[*updater.CheckResult](nil),
 		UpdateDialogOpen:       mui.NewSignal(false),
 		WhatsNewOpen:           mui.NewSignal(false),
+		WhatsNewSlide:          mui.NewSignal(0),
+		WhatsNewPhase:          mui.NewSignal(0),
 		UpdateToastOpen:        mui.NewSignal(false),
 		UpdateChecking:         mui.NewSignal(false),
 		UpdateDownloading:      mui.NewSignal(false),
@@ -367,7 +372,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 			app.ActiveTab.Set("ps")
 		}
 		if app.ShouldShowWhatsNewOnStartup() {
-			app.WhatsNewOpen.Set(true)
+			app.OpenWhatsNew()
 		}
 	} else {
 		app.RefreshWorkflowMatches()
@@ -419,7 +424,7 @@ func BuildRestartNotice(psUpdated, psRunning, comfyUpdated, comfyRunning bool) s
 func (a *App) SetPostUpdateState(fromVersion string) {
 	a.AfterUpdate = true
 	a.UpdatedFrom = strings.TrimSpace(fromVersion)
-	a.WhatsNewOpen.Set(true)
+	a.OpenWhatsNew()
 }
 
 func cleanPSDir(dir string) string {
@@ -1126,7 +1131,7 @@ func (a *App) View() {
 	if a.AfterUpdate {
 		a.postUpdateToastOnce.Do(func() {
 			c.Post(func() {
-				a.WhatsNewOpen.Set(true)
+				a.OpenWhatsNew()
 			})
 		})
 	}

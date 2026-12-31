@@ -39,7 +39,8 @@ func (m *testMemSecrets) Delete(key string) error {
 func TestNewVectorIconsAndProviderBrandSVGsSupported(t *testing.T) {
 	for i, svg := range []*mui.SVG{
 		svgEye, svgEyeOff, svgExternalLink, svgLink, svgPuzzle,
-		svgBook, svgUpload, svgChevronRight, svgChevronDown, svgQQGroupQR,
+		svgBook, svgUpload, svgChevronLeft, svgChevronRight, svgChevronDown,
+		svgQQGroupQR, svgHJPSFile,
 	} {
 		if svg == nil || len(svg.Unsupported()) > 0 {
 			t.Fatalf("new svg[%d] invalid or has unsupported features", i)
@@ -181,14 +182,41 @@ func TestWhatsNewDialogRendersQQGroupAndDismissesCleanly(t *testing.T) {
 	if !tester.HasText("加入 QQ 交流群") || !tester.HasText("v0.3.1 → v"+AppVersion) {
 		t.Fatal("expected WhatsNew dialog to show version transition and QQ group panel")
 	}
-	mustClick(t, tester, "点击直接加群")
+	if !tester.HasText("全新 .hjps 扩展体系") {
+		t.Fatal("expected slide 1 title on initial open")
+	}
+	mustClick(t, tester, "直接加群")
 	if openedURL != QQGroupURL {
 		t.Fatalf("openedURL = %q, want %q", openedURL, QQGroupURL)
 	}
+
+	// Step across all 3 animated showcase slides and verify each renders cleanly with phases.
+	mustClick(t, tester, "下一页")
+	app.WhatsNewPhase.Set(2)
+	tester.Advance(200 * time.Millisecond)
+	if !tester.HasText("更干净的三页签管理器") {
+		t.Fatal("expected slide 2 after clicking 下一页")
+	}
+	mustClick(t, tester, "下一页")
+	app.WhatsNewPhase.Set(3)
+	tester.Advance(200 * time.Millisecond)
+	if !tester.HasText("密钥与模型配置直通 PS 悬浮窗") {
+		t.Fatal("expected slide 3 after clicking 下一页")
+	}
+
 	mustClick(t, tester, "开始使用")
 	tester.Advance(200 * time.Millisecond)
 	if app.WhatsNewOpen.Peek() {
 		t.Fatal("expected WhatsNew dialog closed after clicking 开始使用")
+	}
+
+	// Direct-jump CTA from slide 1 switches straight to Services & Extensions.
+	app.OpenWhatsNew()
+	tester.Advance(200 * time.Millisecond)
+	mustClick(t, tester, "去看看扩展")
+	tester.Advance(200 * time.Millisecond)
+	if app.WhatsNewOpen.Peek() || app.ActiveTab.Peek() != "services" {
+		t.Fatalf("expected direct-jump to close modal and open services, open=%v tab=%q", app.WhatsNewOpen.Peek(), app.ActiveTab.Peek())
 	}
 	assertNoUntracked(t, tester)
 }
