@@ -12,6 +12,8 @@ const POLL_MAX_DURATION_MS = 10 * 60 * 1000;
 const POLL_MAX_CONSECUTIVE_ERRORS = 6;
 const DOWNLOAD_MAX_RETRIES = 1;
 const CANCEL_TIMEOUT_MS = 3500;
+const CANCEL_STILL_CHARGING_MSG = "已取消，但 TapNow 已开始生成，仍会扣费";
+const CANCEL_MAY_CHARGE_MSG = "已取消，但 TapNow 可能仍会扣费";
 
 const HOSTED_FILE_HOSTS = new Set(["files.tapnow.media", "files.tapnow.plus"]);
 const AUTO_VALUES = new Set(["", "auto", "自动", "default", "默认"]);
@@ -505,6 +507,8 @@ async function callTool(ctx, serviceUrl, toolName, args, opts = {}) {
   let sessionId = await ensureSession(ctx, serviceUrl);
 
   const invokeOnce = async (sid) => {
+    if (opts.isCancelled?.()) throw new CancelledError("已取消生成");
+    opts.onBeforeSend?.();
     const res = await postRpc(
       ctx,
       serviceUrl,
@@ -528,6 +532,7 @@ async function callTool(ctx, serviceUrl, toolName, args, opts = {}) {
     rpcResult = await invokeOnce(sessionId);
   } catch (err) {
     if (!(err instanceof SessionExpiredError)) throw err;
+    opts.onSessionExpired?.();
     sessionId = await ensureSession(ctx, serviceUrl, sessionId);
     rpcResult = await invokeOnce(sessionId);
   }
@@ -1008,14 +1013,29 @@ export async function generateImage(ctx, req) {
   const serviceUrl = getServiceUrl(ctx);
   let taskId = "";
   let taskTerminal = false;
+  let taskSucceeded = false;
   let cancelSent = false;
+  let submitAttempted = false;
+  let cancelWarningShown = false;
+
+  const warnOnce = (message) => {
+    if (cancelWarningShown) return;
+    cancelWarningShown = true;
+    try {
+      if (typeof ctx?.toast === "function") {
+        ctx.toast(message, "warning");
+      }
+    } catch {
+      // 提示失败不得影响取消结果
+    }
+  };
 
   // 宿主取消后提供 5 秒收尾时间；cancel_task 直接单次短超时发送，失败不影响取消结果
-  const cancelTaskOnce = async () => {
+  const cancelTaskOnce = async ({ notifyUser = false } = {}) => {
     if (!taskId || taskTerminal || cancelSent) return;
     cancelSent = true;
     try {
-      await postRpc(
+      const rpcRes = await postRpc(
         ctx,
         serviceUrl,
         getSessionEntry(serviceUrl).sessionId,
@@ -1027,8 +1047,43 @@ export async function generateImage(ctx, req) {
         },
         CANCEL_TIMEOUT_MS,
       );
-    } catch {
-      // Best-effort cancellation
+      if (rpcRes.sessionId) {
+        getSessionEntry(serviceUrl).sessionId = rpcRes.sessionId;
+      }
+      const rpcResult = rpcRes.result;
+      if (!rpcResult || typeof rpcResult !== "object") {
+        if (notifyUser) warnOnce(CANCEL_MAY_CHARGE_MSG);
+        return;
+      }
+      const payload = extractToolPayload(rpcResult);
+      if (rpcResult.isError) {
+        if (notifyUser) {
+          const errText = pickErrorText(payload);
+          warnOnce(
+            errText && isTimeoutError({ message: errText })
+              ? CANCEL_MAY_CHARGE_MSG
+              : CANCEL_STILL_CHARGING_MSG,
+          );
+        }
+        return;
+      }
+      const task = unwrapTaskObject(payload);
+      const status = String(task?.status || "").trim().toLowerCase();
+      if (status === "canceled" || status === "cancelled") {
+        return;
+      }
+      if (notifyUser) {
+        warnOnce(status ? CANCEL_STILL_CHARGING_MSG : CANCEL_MAY_CHARGE_MSG);
+      }
+    } catch (err) {
+      if (notifyUser) {
+        const msg =
+          err instanceof TapNowToolError &&
+          /already started|cannot be stopped|cannot be cancel|cannot cancel/i.test(err.message)
+            ? CANCEL_STILL_CHARGING_MSG
+            : CANCEL_MAY_CHARGE_MSG;
+        warnOnce(msg);
+      }
     }
   };
 
@@ -1085,7 +1140,16 @@ export async function generateImage(ctx, req) {
           serviceUrl,
           "submit_task",
           { capability: modelId, input, idempotency_key: idempotencyKey },
-          { timeoutMs: 45000 },
+          {
+            timeoutMs: 45000,
+            isCancelled,
+            onBeforeSend: () => {
+              submitAttempted = true;
+            },
+            onSessionExpired: () => {
+              submitAttempted = false;
+            },
+          },
         );
         task = unwrapTaskObject(submitted);
         break;
@@ -1113,6 +1177,7 @@ export async function generateImage(ctx, req) {
 
       if (status === "succeeded" || status === "completed") {
         taskTerminal = true;
+        taskSucceeded = true;
         break;
       }
 
@@ -1131,18 +1196,19 @@ export async function generateImage(ctx, req) {
       }
 
       if (status === "input_required") {
-        await cancelTaskOnce();
+        await cancelTaskOnce({ notifyUser: false });
         taskTerminal = true;
         throw formatSpendConfirmationError(task);
       }
 
       if (isCancelled()) {
-        await cancelTaskOnce();
+        await cancelTaskOnce({ notifyUser: true });
         throw new CancelledError("已取消生成");
       }
 
       if (Date.now() >= deadline) {
-        await cancelTaskOnce();
+        await cancelTaskOnce({ notifyUser: false });
+        taskTerminal = true;
         throw new TapNowToolError("TapNow 生成超时，请稍后重试");
       }
 
@@ -1159,7 +1225,7 @@ export async function generateImage(ctx, req) {
         task = unwrapTaskObject(polled);
       } catch (err) {
         if (isCancelled() || isCancelError(err)) {
-          await cancelTaskOnce();
+          await cancelTaskOnce({ notifyUser: true });
           throw new CancelledError("已取消生成");
         }
         if (err instanceof AuthExpiredError || err instanceof TapNowToolError) throw err;
@@ -1172,7 +1238,7 @@ export async function generateImage(ctx, req) {
       }
 
       if (isCancelled()) {
-        await cancelTaskOnce();
+        await cancelTaskOnce({ notifyUser: true });
         throw new CancelledError("已取消生成");
       }
 
@@ -1195,7 +1261,15 @@ export async function generateImage(ctx, req) {
     return dataUrls;
   } catch (err) {
     if (isCancelled() || isCancelError(err)) {
-      await cancelTaskOnce();
+      if (taskId) {
+        if (!taskTerminal) {
+          await cancelTaskOnce({ notifyUser: true });
+        } else if (taskSucceeded && isCancelled()) {
+          warnOnce(CANCEL_STILL_CHARGING_MSG);
+        }
+      } else if (submitAttempted) {
+        warnOnce(CANCEL_MAY_CHARGE_MSG);
+      }
       throw new CancelledError("已取消生成");
     }
     throw toUserFacingError(err, "TapNow 生图失败，请稍后重试");
