@@ -31,10 +31,20 @@ type CapturedCookie struct {
 	HTTPOnly bool   `json:"httpOnly,omitempty"`
 }
 
+type cdpTarget struct {
+	ID                   string `json:"id"`
+	Type                 string `json:"type"`
+	Title                string `json:"title"`
+	URL                  string `json:"url"`
+	WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+}
+
 // RunEphemeralWebLogin opens a clean, isolated, zero-bloat Chromium/Edge `--app` popup window
-// for a `webLogin` extension, polls cookies over localhost CDP while the user signs in, and saves
-// matching cookies into OS Credential Manager once the user closes the window. The temporary browser
-// profile directory is wiped immediately on exit.
+// for a `webLogin` extension, tracks its real lifetime via localhost CDP targets (handling
+// Windows Edge/Chrome launcher parent processes that exit immediately after handing off to a
+// child process), captures matching domain cookies continuously, closes the isolated browser
+// cleanly once the user closes the login window, encrypts the cookies into OS Credential Manager,
+// and removes the temporary browser profile directory.
 func (s *Store) RunEphemeralWebLogin(ctx context.Context, extID, loginURL string, cookieDomains []string) (int, error) {
 	if s == nil {
 		return 0, errors.New("配置存储不可用")
@@ -58,65 +68,144 @@ func (s *Store) RunEphemeralWebLogin(ctx context.Context, extID, loginURL string
 	if err != nil {
 		return 0, fmt.Errorf("创建临时登录目录失败：%w", err)
 	}
-	defer os.RemoveAll(profileDir)
+	defer func() {
+		// Give the isolated browser a moment to flush file locks before cleaning up.
+		for i := 0; i < 6; i++ {
+			if os.RemoveAll(profileDir) == nil {
+				return
+			}
+			time.Sleep(200 * time.Millisecond)
+		}
+	}()
 
 	args := []string{
 		fmt.Sprintf("--app=%s", parsed.String()),
-		"--window-size=480,680",
+		"--window-size=480,700",
 		fmt.Sprintf("--user-data-dir=%s", profileDir),
 		fmt.Sprintf("--remote-debugging-port=%d", port),
+		"--remote-allow-origins=*",
 		"--no-first-run",
 		"--no-default-browser-check",
+		"--disable-sync",
 		"--disable-extensions",
+		"--disable-features=msEdgeFRE,msImplicitSignIn",
 	}
 
-	cmd := exec.CommandContext(ctx, browserBin, args...)
+	cmd := exec.Command(browserBin, args...)
 	if err := cmd.Start(); err != nil {
 		return 0, fmt.Errorf("启动临时登录窗口失败：%w", err)
 	}
-
-	doneCh := make(chan error, 1)
-	go func() { doneCh <- cmd.Wait() }()
+	// Reap launcher process without tying login session lifetime to it (Edge launcher exits early).
+	go func() { _ = cmd.Wait() }()
 
 	domains := normalizeCookieDomains(parsed.Hostname(), cookieDomains)
-	var latestCookies []CapturedCookie
 
-	// Poll CDP Storage.getCookies until the user finishes signing in and closes the window.
-	pollTicker := time.NewTicker(900 * time.Millisecond)
+	// 1. Wait up to 15s for the isolated browser's CDP server to come online.
+	var browserWS string
+	bootDeadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(bootDeadline) {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		default:
+		}
+		if ws := fetchCDPBrowserWSURL(port); ws != "" {
+			browserWS = ws
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if browserWS == "" {
+		return 0, errors.New("临时登录窗口启动超时，请重试或使用手动 Cookie")
+	}
+
+	defer func() {
+		// Ask the isolated browser instance to exit cleanly so no background Edge process lingers.
+		if browserWS != "" {
+			_ = sendCDPBrowserClose(browserWS)
+		}
+	}()
+
+	// 2. Poll cookies and watch open web page targets until the user closes the login window.
+	var (
+		latestCookies    []CapturedCookie
+		sawWebPage       bool
+		missCount        int
+		emptyPageCount   int
+		pollTicker       = time.NewTicker(700 * time.Millisecond)
+	)
 	defer pollTicker.Stop()
 
-	wsURL := ""
 	for {
 		select {
 		case <-ctx.Done():
-			_ = cmd.Process.Kill()
 			return 0, ctx.Err()
-		case <-doneCh:
-			if len(latestCookies) == 0 {
-				return 0, errors.New("未捕获到登录凭据，请在登录完成后再关闭弹窗")
-			}
-			raw, err := json.Marshal(latestCookies)
-			if err != nil {
-				return 0, err
-			}
-			if err := s.SaveExtensionSecret(extID, "web_cookies", string(raw)); err != nil {
-				return 0, fmt.Errorf("保存登录凭据失败：%w", err)
-			}
-			return len(latestCookies), nil
 		case <-pollTicker.C:
-			if wsURL == "" {
-				wsURL = fetchCDPBrowserWSURL(port)
-			}
-			if wsURL == "" {
+			targets, err := fetchCDPTargets(port)
+			if err != nil {
+				missCount++
+				if missCount >= 2 {
+					return s.finalizeCapturedCookies(extID, latestCookies)
+				}
 				continue
 			}
-			if all, err := fetchCDPCookies(wsURL); err == nil {
+			missCount = 0
+
+			// Find active http/https page target (ignoring edge://, chrome-extension://, service workers).
+			var activePageWS string
+			for _, t := range targets {
+				if t.Type == "page" && (strings.HasPrefix(t.URL, "http://") || strings.HasPrefix(t.URL, "https://")) {
+					sawWebPage = true
+					if activePageWS == "" && t.WebSocketDebuggerURL != "" {
+						activePageWS = t.WebSocketDebuggerURL
+					}
+				}
+			}
+
+			// Grab cookies from Storage.getCookies (browser target) with fallback to page Network.getAllCookies.
+			if all, cErr := fetchCDPCookies(browserWS, "Storage.getCookies"); cErr == nil && len(all) > 0 {
 				if filtered := filterCookiesByDomains(all, domains); len(filtered) > 0 {
 					latestCookies = filtered
 				}
+			} else if activePageWS != "" {
+				if all, cErr := fetchCDPCookies(activePageWS, "Network.getAllCookies"); cErr == nil && len(all) > 0 {
+					if filtered := filterCookiesByDomains(all, domains); len(filtered) > 0 {
+						latestCookies = filtered
+					}
+				}
+			}
+
+			// Once the user closes the login web window, no http/https page target remains.
+			if sawWebPage && activePageWS == "" {
+				emptyPageCount++
+				if emptyPageCount >= 2 {
+					// Final cookie snapshot before shutting down the isolated browser.
+					if all, cErr := fetchCDPCookies(browserWS, "Storage.getCookies"); cErr == nil && len(all) > 0 {
+						if filtered := filterCookiesByDomains(all, domains); len(filtered) > 0 {
+							latestCookies = filtered
+						}
+					}
+					return s.finalizeCapturedCookies(extID, latestCookies)
+				}
+			} else {
+				emptyPageCount = 0
 			}
 		}
 	}
+}
+
+func (s *Store) finalizeCapturedCookies(extID string, cookies []CapturedCookie) (int, error) {
+	if len(cookies) == 0 {
+		return 0, errors.New("未捕获到登录凭据，请在网页中完成登录后再关闭窗口")
+	}
+	raw, err := json.Marshal(cookies)
+	if err != nil {
+		return 0, err
+	}
+	if err := s.SaveExtensionSecret(extID, "web_cookies", string(raw)); err != nil {
+		return 0, fmt.Errorf("保存登录凭据失败：%w", err)
+	}
+	return len(cookies), nil
 }
 
 func findChromiumBrowser() string {
@@ -222,9 +311,54 @@ func fetchCDPBrowserWSURL(port int) string {
 	return strings.TrimSpace(info.WebSocketDebuggerURL)
 }
 
-// fetchCDPCookies sends a single `Storage.getCookies` command over a minimal pure-Go RFC 6455
+func fetchCDPTargets(port int) ([]cdpTarget, error) {
+	client := &http.Client{Timeout: 800 * time.Millisecond}
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var list []cdpTarget
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func sendCDPBrowserClose(wsURL string) error {
+	_, err := cdpCall(wsURL, `{"id":99,"method":"Browser.close"}`, 99)
+	return err
+}
+
+// fetchCDPCookies sends a single cookie-query command over a minimal pure-Go RFC 6455
 // localhost WebSocket connection (zero external WebSocket dependency).
-func fetchCDPCookies(wsURL string) ([]CapturedCookie, error) {
+func fetchCDPCookies(wsURL, method string) ([]CapturedCookie, error) {
+	if method == "" {
+		method = "Storage.getCookies"
+	}
+	msg, err := cdpCall(wsURL, fmt.Sprintf(`{"id":1,"method":%q}`, method), 1)
+	if err != nil {
+		return nil, err
+	}
+	var env struct {
+		ID     int `json:"id"`
+		Result struct {
+			Cookies []CapturedCookie `json:"cookies"`
+		} `json:"result"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(msg, &env); err != nil {
+		return nil, err
+	}
+	if env.Error != nil {
+		return nil, errors.New(env.Error.Message)
+	}
+	return env.Result.Cookies, nil
+}
+
+func cdpCall(wsURL, payloadJSON string, expectID int) ([]byte, error) {
 	u, err := url.Parse(wsURL)
 	if err != nil {
 		return nil, err
@@ -253,7 +387,7 @@ func fetchCDPCookies(wsURL string) ([]CapturedCookie, error) {
 	br := bufio.NewReader(conn)
 	statusLine, err := br.ReadString('\n')
 	if err != nil || !strings.Contains(statusLine, "101") {
-		return nil, errors.New("cdp websocket upgrade failed")
+		return nil, fmt.Errorf("cdp websocket upgrade failed: %s", strings.TrimSpace(statusLine))
 	}
 	for {
 		line, err := br.ReadString('\n')
@@ -265,27 +399,23 @@ func fetchCDPCookies(wsURL string) ([]CapturedCookie, error) {
 		}
 	}
 
-	payload := []byte(`{"id":1,"method":"Storage.getCookies"}`)
-	if err := writeWSClientTextFrame(conn, payload); err != nil {
+	if err := writeWSClientTextFrame(conn, []byte(payloadJSON)); err != nil {
 		return nil, err
 	}
 
-	for i := 0; i < 8; i++ {
+	for i := 0; i < 12; i++ {
 		msg, err := readWSServerTextFrame(br)
 		if err != nil {
 			return nil, err
 		}
-		var env struct {
-			ID     int `json:"id"`
-			Result struct {
-				Cookies []CapturedCookie `json:"cookies"`
-			} `json:"result"`
+		var hdr struct {
+			ID int `json:"id"`
 		}
-		if json.Unmarshal(msg, &env) == nil && env.ID == 1 {
-			return env.Result.Cookies, nil
+		if json.Unmarshal(msg, &hdr) == nil && hdr.ID == expectID {
+			return msg, nil
 		}
 	}
-	return nil, errors.New("no cdp cookie response")
+	return nil, errors.New("no cdp response")
 }
 
 func writeWSClientTextFrame(w io.Writer, payload []byte) error {

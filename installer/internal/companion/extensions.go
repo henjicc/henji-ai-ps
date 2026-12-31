@@ -112,10 +112,12 @@ func (s *HostService) ExtRevision() string {
 		regPath = filepath.Join(dir, "extensions.json")
 	}
 	prefsPath := ""
+	secretKeysPath := ""
 	if s.configDir != "" {
 		prefsPath = filepath.Join(s.configDir, "prefs.json")
+		secretKeysPath = filepath.Join(s.configDir, "secret-keys.json")
 	}
-	return stamp(regPath) + "|" + stamp(prefsPath)
+	return stamp(regPath) + "|" + stamp(prefsPath) + "|" + stamp(secretKeysPath)
 }
 
 func (s *HostService) readDiskPrefs() map[string]string {
