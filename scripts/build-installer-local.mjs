@@ -49,6 +49,16 @@ function run(cmd, cmdArgs, opts = {}) {
   }
 }
 
+function runPnpm(pnpmArgs, opts = {}) {
+  if (process.platform === "win32") {
+    // Node >= 18.20.2 / 20.12.2 / 22.x rejects spawning .cmd with shell: false (EINVAL);
+    // invoking via cmd.exe avoids both EINVAL and Node's DEP0190 shell: true warning.
+    run(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "pnpm", ...pnpmArgs], opts);
+    return;
+  }
+  run("pnpm", pnpmArgs, opts);
+}
+
 function readManifest() {
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8"));
   const manifestPath = path.join(installerDir, "internal", "psbridge", "bridge_manifest.json");
@@ -141,14 +151,6 @@ async function ensurePinnedBridge(cfg) {
 }
 
 function ensureCompanionInputs(cfg) {
-  const hostBundleGz = path.join(companionPayloadDir, "host-bundle.js.gz");
-  if (!fs.existsSync(hostBundleGz)) {
-    console.log("[companion] host-bundle.js.gz missing, running pnpm companion:build...");
-    run(process.platform === "win32" ? "pnpm.cmd" : "pnpm", ["companion:build"], {
-      cwd: rootDir,
-      env: { ...process.env, MODE: "package" },
-    });
-  }
   const qjsGzName = cfg.isWin ? "henji_qjs.dll.gz" : "libhenji_qjs.dylib.gz";
   const qjsGz = path.join(companionPayloadDir, qjsGzName);
   if (!fs.existsSync(qjsGz)) {
@@ -156,6 +158,15 @@ function ensureCompanionInputs(cfg) {
       `Missing ${path.relative(rootDir, qjsGz)}. Run \`pnpm qjs:build\` first to build the QuickJS-NG native library.`,
     );
   }
+
+  const hostBundleGz = path.join(companionPayloadDir, "host-bundle.js.gz");
+  // Remove any stale bundle before rebuilding so a failed build cannot leave old scripts behind.
+  fs.rmSync(hostBundleGz, { force: true });
+  console.log("[companion] rebuilding host-bundle.js.gz via pnpm companion:build...");
+  runPnpm(["companion:build"], {
+    cwd: rootDir,
+    env: { ...process.env, MODE: "package" },
+  });
 }
 
 function buildCompanion(cfg) {
