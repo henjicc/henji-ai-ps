@@ -1019,6 +1019,14 @@ func (i *Instance) handleExtensionCall(reqOrCallID int32, method, argsJSON strin
 			default:
 			}
 			if err != nil {
+				var denied *companion.ExtDomainDeniedError
+				if errors.As(err, &denied) {
+					extID := denied.ExtID
+					if extID == "" {
+						extID = i.id
+					}
+					i.logMsg("WARN", fmt.Sprintf("扩展「%s」未声明访问域名 %q 的网络权限", extID, denied.Host))
+				}
 				i.emitEvent(callID, "resolveCall", reqID, false, err.Error())
 				return
 			}

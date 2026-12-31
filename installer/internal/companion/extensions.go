@@ -1180,6 +1180,18 @@ func readExtFetchResponse(httpResp *http.Response, responseType string) (*ExtFet
 	return out, nil
 }
 
+// ExtDomainDeniedError reports that an extension HTTP request or redirect targeted a host
+// not declared in its manifest network permissions or URL settings.
+type ExtDomainDeniedError struct {
+	ExtID string
+	Host  string
+	msg   string
+}
+
+func (e *ExtDomainDeniedError) Error() string {
+	return e.msg
+}
+
 // ExecuteExtFetch executes a permission- and credential-scoped HTTP request for an extension.
 // Both the companion HostService and standalone extension runtimes reuse this function so
 // network allowlist, OAuth same-origin, cookieDomains, and redirect stripping rules stay identical.
@@ -1206,7 +1218,12 @@ func ExecuteExtFetch(ctx context.Context, policy ExtFetchPolicy, req ExtFetchReq
 	allowedDomains := policy.Manifest.Network
 	urlSettingHosts := collectURLSettingAllowedHosts(policy.Manifest.URLSettings, policy.Config)
 	if !isHostAllowedForExtFetch(parsed.Hostname(), allowedDomains, urlSettingHosts) {
-		return nil, fmt.Errorf("扩展「%s」未声明访问域名 %q 的网络权限", extID, parsed.Hostname())
+		host := parsed.Hostname()
+		return nil, &ExtDomainDeniedError{
+			ExtID: extID,
+			Host:  host,
+			msg:   fmt.Sprintf("扩展「%s」未声明访问域名 %q 的网络权限", extID, host),
+		}
 	}
 
 	targetOrigin, okTarget := originFromURL(parsed)
@@ -1305,7 +1322,12 @@ func ExecuteExtFetch(ctx context.Context, policy ExtFetchPolicy, req ExtFetchReq
 				return errors.New("重定向次数过多")
 			}
 			if !isHostAllowedForExtFetch(r.URL.Hostname(), allowedDomains, urlSettingHosts) {
-				return fmt.Errorf("拒绝重定向至未授权域名：%q", r.URL.Hostname())
+				host := r.URL.Hostname()
+				return &ExtDomainDeniedError{
+					ExtID: extID,
+					Host:  host,
+					msg:   fmt.Sprintf("拒绝重定向至未授权域名：%q", host),
+				}
 			}
 			nextOrigin, okNext := originFromURL(r.URL)
 			if !okNext || nextOrigin != targetOrigin {

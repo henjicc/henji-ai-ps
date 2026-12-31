@@ -810,3 +810,66 @@ func TestModelContribDefaultHiddenSanitizeMergeAndCache(t *testing.T) {
 		t.Fatalf("roundtrip lost defaultHidden: %+v", rtByID)
 	}
 }
+
+func TestDomainDeniedLogsWarnWithExtIDAndHostOnly(t *testing.T) {
+	lib := loadTestLib(t)
+	extDir := t.TempDir()
+
+	type logEntry struct {
+		extID string
+		level string
+		msg   string
+	}
+	var logMu sync.Mutex
+	var logs []logEntry
+
+	mgr := NewManager(ManagerOptions{
+		ExtDir: extDir,
+		Lib:    lib,
+		LogFunc: func(extID, level, msg string) {
+			logMu.Lock()
+			logs = append(logs, logEntry{extID: extID, level: level, msg: msg})
+			logMu.Unlock()
+		},
+	})
+	defer mgr.Close()
+
+	spec := ExtensionSpec{
+		ID:       "demo.netlog",
+		Version:  "1.0.0",
+		Enabled:  true,
+		Manifest: json.RawMessage(`{"id":"demo.netlog","name":"NetLog","version":"1.0.0","permissions":{"network":["allowed.example"]}}`),
+		Code: `
+export async function probe(ctx) {
+  await ctx.http.fetch("https://blocked.example/upload/v1/secret-path?sig=topsecret123", {
+    method: "POST",
+    headers: { Authorization: "Bearer secret-header-val", "X-Custom": "hdr-leak" },
+  });
+}
+`,
+	}
+
+	if _, err := mgr.Invoke(context.Background(), spec, "probe", nil); err == nil {
+		t.Fatal("expected request to undeclared domain to fail")
+	}
+
+	logMu.Lock()
+	got := append([]logEntry(nil), logs...)
+	logMu.Unlock()
+
+	if len(got) != 1 {
+		t.Fatalf("expected 1 warn log entry, got %d: %+v", len(got), got)
+	}
+	entry := got[0]
+	if entry.extID != "demo.netlog" || !strings.EqualFold(entry.level, "WARN") {
+		t.Fatalf("unexpected log metadata: %+v", entry)
+	}
+	if !strings.Contains(entry.msg, "demo.netlog") || !strings.Contains(entry.msg, "blocked.example") {
+		t.Fatalf("warn log must contain extID and host, got: %q", entry.msg)
+	}
+	for _, forbidden := range []string{"/upload/v1", "secret-path", "sig=", "topsecret123", "Authorization", "secret-header-val", "X-Custom", "hdr-leak"} {
+		if strings.Contains(entry.msg, forbidden) {
+			t.Fatalf("warn log leaked %q: %q", forbidden, entry.msg)
+		}
+	}
+}
