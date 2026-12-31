@@ -99,6 +99,76 @@ describe("ModelManager.sortModels", () => {
       expect(providers[i]).toBe("KIE");
     }
   });
+
+  it("keeps dynamic extension providers contiguous in registration order and stable on re-registration", () => {
+    const makeExtModel = (
+      providerId: string,
+      provider: string,
+      suffix: string,
+      name: string,
+      sortFamily?: string,
+    ): Model => ({
+      id: `${providerId}:${suffix}`,
+      name,
+      provider,
+      providerId,
+      sortFamily,
+      capabilities: { edit: true, generate: true, promptOptional: false },
+      createPayload: () => ({}),
+    });
+
+    const alphaOther = makeExtModel("ext:alpha", "Alpha", "other", "Alpha Canvas");
+    const alphaSeedream = makeExtModel(
+      "ext:alpha",
+      "Alpha",
+      "seedream",
+      "Seedream 5.0",
+      "seedream",
+    );
+    const betaSeedream = makeExtModel(
+      "ext:beta",
+      "Beta",
+      "seedream",
+      "Seedream 5.5",
+      "seedream",
+    );
+    const betaOther = makeExtModel("ext:beta", "Beta", "other", "Beta Studio");
+
+    try {
+      const builtInCount = ModelManager.getAllModels().length;
+      // Intentionally put non-seedream before seedream in Alpha to verify in-provider sorting stays intact
+      ModelManager.setDynamicModels("ext:alpha", [alphaOther, alphaSeedream]);
+      ModelManager.setDynamicModels("ext:beta", [betaSeedream, betaOther]);
+
+      const sorted = ModelManager.getAllModels();
+      expect(sorted.slice(builtInCount).map((m) => m.id)).toEqual([
+        "ext:alpha:seedream",
+        "ext:alpha:other",
+        "ext:beta:seedream",
+        "ext:beta:other",
+      ]);
+
+      // Re-registering an existing extension must preserve its original position before Beta
+      const alphaOtherV2 = makeExtModel(
+        "ext:alpha",
+        "Alpha",
+        "other-v2",
+        "Alpha Canvas 2",
+      );
+      ModelManager.setDynamicModels("ext:alpha", [alphaOtherV2, alphaSeedream]);
+
+      const resorted = ModelManager.getAllModels();
+      expect(resorted.slice(builtInCount).map((m) => m.id)).toEqual([
+        "ext:alpha:seedream",
+        "ext:alpha:other-v2",
+        "ext:beta:seedream",
+        "ext:beta:other",
+      ]);
+    } finally {
+      ModelManager.clearDynamicModels("ext:alpha");
+      ModelManager.clearDynamicModels("ext:beta");
+    }
+  });
 });
 
 describe("ModelManager provider availability", () => {

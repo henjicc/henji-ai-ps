@@ -94,13 +94,24 @@ class ModelManagerClass {
     "apimart-mai-image-2-6",
   ]);
 
+  private getDynamicProviderIndex(providerId: string): number {
+    let idx = 0;
+    for (const key of this.dynamicModels.keys()) {
+      if (key === providerId) return idx;
+      idx += 1;
+    }
+    return -1;
+  }
+
   private providerPriority(model: Model): number {
     const providerId = (model.providerId || model.provider).toLowerCase();
     const p = ModelManagerClass.getProviderPriorityMap().get(providerId);
     if (p !== undefined) return p;
     const providerIdx = this.providerOrder.get(model.provider);
     if (providerIdx !== undefined) return 50 + providerIdx;
-    return 1000;
+    const dynamicIdx = this.getDynamicProviderIndex(providerId);
+    if (dynamicIdx !== -1) return 1000 + dynamicIdx;
+    return 1000 + this.dynamicModels.size;
   }
 
   // Family display order within a provider: GPT Image → Nano Banana → Seedream → others.
