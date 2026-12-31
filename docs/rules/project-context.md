@@ -10,10 +10,10 @@ template_version: 34
 
 ## 目标与边界
 
-- “痕迹AI”是面向 Adobe Photoshop 的 AI 图像生成与修图工具，单主面板内提供创作、工具与任务三个 Tab；自 `0.3.0` 起以 **Windows x64 与 macOS Apple Silicon 外部悬浮窗版** 作为主力发行形态（支持 Photoshop ≥ 22.0 / 2021+，通过独立公开 MPL-2.0 仓库 `henji-ps-bridge` 的轻量 C++ 桥接插件 `HenjiBridge.8li` / `HenjiBridge.plugin` 经本机命名管道 / Unix Socket 通信，不依赖 UXP 与 Creative Cloud 登录）。外部悬浮窗采用 **MyGo 原生 GPU UI（零 WebView2）+ 进程内 QuickJS-NG 无头 TS 运行时**，完整复用现有 TypeScript 核心业务逻辑与 `@henjicc/ai-sdk`；历史 UXP 源码及 React 界面（`src/webview/`）保留在仓库内冻结参考。
+- “痕迹AI”是面向 Adobe Photoshop 的 AI 图像生成与修图工具，单主面板内提供创作、工具与任务三个 Tab；自 `0.3.0` 起以 **Windows x64 与 macOS Apple Silicon 外部悬浮窗版** 作为主力发行形态（支持 Photoshop ≥ 22.0 / 2021+，通过独立公开 MPL-2.0 仓库 `henji-ps-bridge` 的轻量 C++ 桥接插件 `HenjiBridge.8li` / `HenjiBridge.plugin` 经本机命名管道 / Unix Socket 通信，不依赖 UXP 与 Creative Cloud 登录）。外部悬浮窗采用 **MyGo 原生 GPU UI（零 WebView2）+ 进程内 QuickJS-NG 无头 TS 运行时**，完整复用现有 TypeScript 核心业务逻辑与 `@henjicc/ai-sdk`；旧的 PS 内置面板（UXP 插件及其 React 界面 `src/webview/`）**已停止更新**：新功能、界面改动与问题修复只做悬浮窗版，不再同步到旧面板，源码仅留作参考；悬浮窗仍在使用的共享 TS（`src/core`、`src/features`、`src/infrastructure`、`src/store`、`src/webview-bridge` 等）照常维护。
 - 工程已从原生实现迁移到仓库根。迁移基线保持原有 UX 与行为；后续仅按用户需求变更，不自行增加界面说明或兼容承诺。
-- UXP 面板清单与权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 27.0.0（UXP WebView `allowLocalRendering`）、manifestVersion 5、apiVersion 2；外部悬浮窗版入口在 [src/companion](../../src/companion/) 与 [installer/cmd/companion](../../installer/cmd/companion/)，桥版本与 SHA-256 清单固定在 [bridge_manifest.json](../../installer/internal/psbridge/bridge_manifest.json)。
-- 使用 Bolt UXP、Vite、React、TypeScript strict、Zustand、Vitest 与 Go（MyGo）。面板界面运行在 WebView（[src/webview](../../src/webview/)）中，经类型化消息桥（[src/webview-bridge](../../src/webview-bridge/)）与宿主运行时通信。
+- 旧 UXP 面板清单与权限以 [uxp.config.ts](../../uxp.config.ts) 为准：Photoshop ≥ 27.0.0（UXP WebView `allowLocalRendering`）、manifestVersion 5、apiVersion 2；外部悬浮窗版入口在 [src/companion](../../src/companion/) 与 [installer/cmd/companion](../../installer/cmd/companion/)，桥版本与 SHA-256 清单固定在 [bridge_manifest.json](../../installer/internal/psbridge/bridge_manifest.json)。
+- 使用 Bolt UXP、Vite、React、TypeScript strict、Zustand、Vitest 与 Go（MyGo）。旧面板界面运行在 WebView（[src/webview](../../src/webview/)）中，经类型化消息桥（[src/webview-bridge](../../src/webview-bridge/)）与宿主运行时通信。
 - Node 22.x 与 CI 保持一致；使用 [package.json](../../package.json) 锁定的 pnpm，精确依赖见 [pnpm-lock.yaml](../../pnpm-lock.yaml)。未经需求支持不升级 React、Vite、Bolt、TypeScript 或 SDK。
 - 不引入代码混淆、UXP Hybrid C++ 或自建后端；Adobe Photoshop C++ SDK 仅用于独立公开 MPL-2.0 桥仓 `henji-ps-bridge` 本机编译，绝不进入主仓库或公开 CI（遵守 Adobe SDK 许可第 12 条与 GPLv3 隔离边界）。CI 发版时按 `bridge_manifest.json` 从 `henji-ps-bridge` Release 下载并严格校验 SHA-256 后嵌入安装器。
 
