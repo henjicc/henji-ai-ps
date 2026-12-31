@@ -1,56 +1,49 @@
 {
   "schemaVersion": 1,
   "id": "henji.tapnow-mcp",
-  "name": "TapNow MCP",
-  "version": "1.0.0",
+  "name": "TapNow",
+  "version": "2.0.0",
   "author": "痕迹 AI 官方",
-  "description": "通过标准 MCP OAuth 2.1 连接 TapNow MCP 服务（platform.tapnow.plus/mcp），在 Photoshop 中直接调用 TapNow 生图并同步至你的 TapNow 画布。",
-  "homepage": "https://docs.tapnow.plus/zh/docs/mcp/use-tapnow-in-other-agents",
+  "description": "用 TapNow 的模型在 Photoshop 里生图、改图",
+  "homepage": "https://tapnow.plus",
   "entry": "connector.js",
-  "trust": "official",
   "auth": {
     "type": "mcp-oauth",
     "loginUrl": "https://platform.tapnow.plus/mcp",
-    "label": "TapNow 账号授权"
+    "label": "TapNow 账号登录"
   },
   "settings": [
     {
       "id": "mcpUrl",
-      "label": "MCP 服务地址",
+      "label": "服务地址",
       "type": "url",
       "placeholder": "https://platform.tapnow.plus/mcp",
-      "default": "https://platform.tapnow.plus/mcp"
-    },
-    {
-      "id": "modelHint",
-      "label": "指定模型名称（可选）",
-      "type": "text",
-      "placeholder": "留空使用 TapNow 默认生图模型"
+      "default": "https://platform.tapnow.plus/mcp",
+      "advanced": true
     }
   ],
   "permissions": {
-    "network": ["platform.tapnow.plus", "platform.tapnow.ai", "*.tapnow.plus", "*.tapnow.ai", "*"],
-    "mcp": true
+    "network": [
+      "platform.tapnow.plus",
+      "files.tapnow.plus",
+      "files.tapnow.media",
+      "*.tapnow.plus",
+      "*.tapnow.media",
+      "*.tapnow.ai"
+    ],
+    "mcp": true,
+    "storage": true
   },
   "contributes": {
     "provider": {
       "id": "tapnow-mcp",
-      "name": "TapNow MCP"
+      "name": "TapNow",
+      "dynamicModels": true
     },
-    "models": [
+    "providerActions": [
       {
-        "id": "tapnow-image",
-        "name": "TapNow AI 生图",
-        "capabilities": ["generate", "edit", "ref_images"],
-        "supportedRatios": ["1:1", "16:9", "9:16", "4:3", "3:4"]
-      }
-    ],
-    "tools": [
-      {
-        "id": "tapnow-inspect",
-        "name": "TapNow · 查看可用工具与余额",
-        "description": "连接 TapNow MCP 服务器并列出当前账号可用工具与 Tapies 余额。",
-        "parameters": []
+        "id": "balance",
+        "name": "余额"
       }
     ]
   }
