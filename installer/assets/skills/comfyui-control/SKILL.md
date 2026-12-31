@@ -1,6 +1,6 @@
 ---
 name: comfyui-control
-version: "1.5.0"
+version: "1.6.0"
 display_name: "ComfyUI 控制器"
 display_name_en: "ComfyUI Controller"
 description: >-
@@ -19,10 +19,10 @@ description_en: >-
   recommendation, PNG extraction & UI-to-API conversion, fast ModelScope/HF-Mirror model downloads, safe custom-node lookup & domestic-accelerated
   installation with PyTorch/CUDA protection, controlled restarts, and FFmpeg frame QA.
 metadata:
-  version: "1.5.0"
+  version: "1.6.0"
 ---
 
-# ComfyUI 全自动操控指南（v1.5.0）
+# ComfyUI 全自动操控指南（v1.6.0）
 
 通过零依赖 Python CLI（[`scripts/comfy_ctl.py`](./scripts/comfy_ctl.py)）以无头 HTTP API 操控任意本地、局域网或远程 ComfyUI。
 
@@ -58,7 +58,7 @@ metadata:
 2. **本机档案先读后探，跨更新保留**：档案存于 `~/.comfyui-control/machine-profile.json`（技能目录外、条数硬上限防膨胀，严禁写凭据）；先 `profile show` 检查端点与 `corrupted`，首次或失联再 `probe --save-profile`；支持持久化 `--models-dir` / `--comfy-root` / `--python-exe` / `--template-dir` / `--pip-mirror` / `--git-mirror` / `--relaunch-cmd`。
 3. **服务不可达 / 502 / 离线降级闭环**：当 `probe` 显示无运行中 ComfyUI 服务或端点返回 502/超时时：① 先用 `probe --discover-local` 或 `custom-nodes env --offline` 扫描本机已安装的 ComfyUI 根目录与启动方式，若任务必须真正生图/出片且获授权则引导用户启动或按本机配置恢复服务；② 对**无需跑图的任务**（UI 转 API、核对本机模型有/缺、工作流预检与路径修正、查询核心节点、反查自定义节点包、`--dry-run` 预演），**优先直接调用 CLI 内置 `--offline` 降级能力**（`ui-to-api --offline`、`models --offline --models-dir`、`validate --offline --auto-fix-paths --write-fixed`、`node <Class> --offline`、`custom-nodes env --offline`、`custom-nodes lookup`、`custom-nodes install ... --dry-run`、`restart --dry-run`），**切勿弃用 CLI 写临时脚本破坏 `--auto-fix-paths` 仅修模型字段的边界**；报告中须如实标明 `mode: "offline_*"` 与仍待线上 `/object_info` 复核的项。
 4. **小白推荐与工作流灵活获取**：模糊意图先用 `recommend` 聚合盘点本机已装模型、配方、工作流与模板；具体获取可在 `PNG 反扒 / 本地与自建目录 / 官方模板 / 精选目录 curated / 魔搭与社区 JSON / 最小骨架` 中择优复用（不设死顺序，能复用不手写复杂现代图）。
-5. **可选增强桥接 `ComfyUI-Henjicc`（非强制）**：未装时全量功能自动走原生 API 无感降级；检测到服务端已装时自动解锁精准 GPU 遥测、真实目录只读探测与服务端原子取消。
+5. **可选增强桥接 `ComfyUI-Henjicc`（非强制）**：未装时全量功能自动走原生 API 无感降级；检测到服务端已装时自动解锁精准 GPU 遥测、真实目录只读探测与服务端原子取消。用户想在 Photoshop 里直接用某个工作流时，按 [api-and-compatibility.md](./references/api-and-compatibility.md) 的“让工作流出现在 Photoshop”搭建。
 6. **静态预检与 `--auto-fix-paths` 边界**：`validate` 检查 `missing_nodes`、`missing_required`、`invalid_combos`、`invalid_values`、`broken_links`（含槽位越界）与 `type_mismatches`；`--auto-fix-paths`（在线与离线一致）仅做 `exact_path` 与模型 `variant_match`（去量化词后核词元严格相等 + 规模/模式/版本护栏），防跨架构误配且绝不修改非模型字段。
 7. **硬件归属区分与三层定参**：读 `probe` 的 `vram_comfyui_held_gib` / `vram_other_apps_gib` / `vram_effective_available_gib` / `other_gpu_processes` 与 `ram.*`（留意端口转发归属、多卡与 WDDM/统一内存不跨池相加），结合 RAM Offload 与 `VAEDecodeTiled` 评估；按「未指定自主定参 / 已指定尽力达成 / 物理不可达预警给替代」灵活决策。
 8. **自定义节点安全安装与受控重启**：优先纯 `comfy-core` 或本机已有节点替代；确需安装走 `env → lookup → install --dry-run` → 确认后装 → `restart --wait --verify-node`；内置国内镜像、PyTorch/CUDA 核保护、Zip-Slip 防护与 `install.py` 默认跳过，队列忙碌默认拦重启并用 `boot_id` 验活。
@@ -184,5 +184,5 @@ python "<SKILL_DIR>/scripts/comfy_ctl.py" --version
 | 小白推荐、精选 2026 目录、自定义节点国内加速安全安装、魔搭/HF-Mirror 下载与目录映射 | [references/sourcing-workflows-and-models.md](./references/sourcing-workflows-and-models.md) |
 | 全模态路由、2026 主流模型参数与 Latent 通道表、视频帧数公式、长视频尾帧接力与最小骨架 | [references/multimodal-scenarios.md](./references/multimodal-scenarios.md) |
 | 报错排查（提交/运行/连接/502 离线降级/取消/退出码 `2`）、OOM 与 WDDM/UMA 归属判断、8 大静默陷阱 | [references/troubleshooting-and-experience.md](./references/troubleshooting-and-experience.md) |
-| 原生/Manager/`ComfyUI-Henjicc` 端点兼容矩阵、`--offline` 降级契约、V3/Subgraph/无线节点与 `--auto-fix-paths` 边界 | [references/api-and-compatibility.md](./references/api-and-compatibility.md) |
+| 原生/Manager/`ComfyUI-Henjicc` 端点兼容矩阵、把工作流接入 Photoshop（PS 输入/输出/选项节点）、`--offline` 降级契约、V3/Subgraph/无线节点与 `--auto-fix-paths` 边界 | [references/api-and-compatibility.md](./references/api-and-compatibility.md) |
 | 查看各版本功能演进与兼容性变更记录 | [CHANGELOG.md](./CHANGELOG.md) |

@@ -9,7 +9,7 @@ import urllib.error
 from typing import Any
 
 SKILL_NAME = "comfyui-control"
-SKILL_VERSION = "1.5.0"
+SKILL_VERSION = "1.6.0"
 
 DEFAULT_PROBE_PORTS = (8188, 8000, 8189)
 

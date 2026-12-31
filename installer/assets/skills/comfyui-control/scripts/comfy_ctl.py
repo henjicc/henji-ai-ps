@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""面向 AI Agent 的零依赖 ComfyUI 全自动控制 CLI（v1.5.0）。
+"""面向 AI Agent 的零依赖 ComfyUI 全自动控制 CLI（v1.6.0）。
 
 本文件为 CLI 主入口，核心实现按职责拆分为同级 `ctl_*.py` 模块（零第三方依赖、严格两级目录结构）。
 """

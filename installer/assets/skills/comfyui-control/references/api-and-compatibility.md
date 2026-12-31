@@ -51,6 +51,27 @@
 | `POST /henjicc/ps/preflight` | 服务端内联 V1 + V3 Schema 校验 + 基于权重磁盘体积的 **`vramBudget` / `safeMegapixels`** 评估 | 缺失时由客户端 `validate` + `probe` 兜底 |
 | `HEAD` / `POST /henjicc/ps/blob` | 基于 **SHA-256 去重**的输入素材秒传接口 | `HEAD` 命中直接复用跳过重复上传；缺失时回退原生 `/upload/image` |
 
+### 让工作流出现在 Photoshop
+
+仅当用户装有「痕迹AI - PS版」并希望在 Photoshop 里使用某个工作流时适用；只支持输出图片、遮罩或 SVG 的工作流。节点是否可用以 `node <Class>` 实查为准，旧版节点包没有 `HenjiccPSOption`。
+
+| 节点 | 作用 | 要点 |
+|---|---|---|
+| `HenjiccLayerInput` | 接收 Photoshop 的选区、图层与遮罩 | 输出 `image` / `mask` / `has_image`；纯文生图不需要 |
+| `HenjiccOutput` | 声明结果如何放回 Photoshop | 接在最终图片、遮罩或 SVG 之后 |
+| `HenjiccPSOption` | 在创作页增加一个自定义选项 | 输出 `value`，接到要控制的输入上 |
+
+`HenjiccPSOption` 在 API JSON 中的字段：
+
+- `label` 为显示名；`placement` 取 `primary`（常用）或 `advanced`（更多选项）。
+- `control` 取 `dropdown` / `slider` / `toggle` / `text`，当前值写在 `control.value`。
+- 下拉用 `control.choices`，每行一个 `显示名=实际值`，也可只写值；`control.value` 必须填实际值，不是显示名。
+- 滑块用 `control.min` / `control.max` / `control.step`，需要整数时设 `control.integer: true`；最小值必须小于最大值，当前值不能越界。
+
+LoRA 不需要选项节点：ComfyUI 自带的 `LoadLoraModel`、`LoadLoraTextEncoder` 与 `Power Lora Loader (rgthree)` 会自动成为可增删的 LoRA 列表，普通 LoRA 加载节点会显示为常用项。
+
+**同步由 ComfyUI 网页完成**：让用户在 ComfyUI 中打开工作流并保存（或在侧边栏同步），参数改名、排序与范围也在该侧边栏设置。不要自行拼装工作流包提交到 `/henjicc/ps/workflows`，也不要未经同意改动用户已有工作流。
+
 ---
 
 ## 四、核心原生端点与 `comfy_ctl.py` 实操契约

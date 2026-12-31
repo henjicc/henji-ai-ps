@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.6.0
+
+- **新增“让工作流出现在 Photoshop”指引**：说明 `HenjiccLayerInput`、`HenjiccOutput`、`HenjiccPSOption` 的用法、LoRA 列表的识别条件与同步方式。
+- **缺失节点先判断来源**：区分 ComfyUI 自带节点（版本过旧，应更新 ComfyUI）、痕迹节点与第三方节点，避免为自带节点去找第三方仓库。
+
 ## 1.5.0
 
 ### 新增与修复
