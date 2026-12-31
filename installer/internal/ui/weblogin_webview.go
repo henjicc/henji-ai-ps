@@ -36,10 +36,10 @@ func (a *App) launchExtensionWebLogin(c *mui.Context, m companionsync.ExtensionM
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:           title,
 		URL:             parsed.String(),
-		Width:           500,
-		Height:          720,
-		MinWidth:        400,
-		MinHeight:       540,
+		Width:           1024,
+		Height:          700,
+		MinWidth:        640,
+		MinHeight:       500,
 		BackgroundColor: "#0D0D10",
 		Page: mygo.PageOptions{
 			Session: sess,

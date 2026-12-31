@@ -80,7 +80,7 @@ func (s *Store) RunEphemeralWebLogin(ctx context.Context, extID, loginURL string
 
 	args := []string{
 		fmt.Sprintf("--app=%s", parsed.String()),
-		"--window-size=480,700",
+		"--window-size=1024,700",
 		fmt.Sprintf("--user-data-dir=%s", profileDir),
 		fmt.Sprintf("--remote-debugging-port=%d", port),
 		"--remote-allow-origins=*",
