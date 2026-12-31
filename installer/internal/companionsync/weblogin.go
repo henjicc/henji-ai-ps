@@ -295,16 +295,28 @@ func normalizeCookieDomains(host string, extra []string) []string {
 
 func filterCookiesByDomains(cookies []CapturedCookie, domains []string) []CapturedCookie {
 	var out []CapturedCookie
+	indexByKey := make(map[string]int, len(cookies))
 	for _, ck := range cookies {
 		cd := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(ck.Domain), "."))
 		if cd == "" || ck.Name == "" {
 			continue
 		}
+		matched := false
 		for _, d := range domains {
 			if cd == d || strings.HasSuffix(cd, "."+d) {
-				out = append(out, ck)
+				matched = true
 				break
 			}
+		}
+		if !matched {
+			continue
+		}
+		dedupKey := cd + "\x00" + ck.Path + "\x00" + ck.Name
+		if idx, exists := indexByKey[dedupKey]; exists {
+			out[idx] = ck
+		} else {
+			indexByKey[dedupKey] = len(out)
+			out = append(out, ck)
 		}
 	}
 	return out
