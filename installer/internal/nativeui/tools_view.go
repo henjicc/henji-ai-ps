@@ -83,6 +83,7 @@ type ToolsController struct {
 	GenericParams     *ui.Signal[map[string]any]
 	GenericRunning    *ui.Signal[bool]
 	GenericResult     *ui.Signal[*GenericToolResult]
+	GenericConfirm    *ui.Signal[*GenericToolConfirm]
 	QuickSaveArtboard *ui.Signal[bool]
 	lastSelectedTool  string
 	lastGenericTool   string
@@ -101,6 +102,87 @@ type GenericToolResult struct {
 	ToolID  string
 	Tone    string // "success" | "error"
 	Message string
+}
+
+type genericDocState struct {
+	HasDocID   bool
+	DocumentID int
+	CanvasRev  int
+}
+
+// GenericToolConfirm holds a pending second-step confirmation returned by tools.run.
+type GenericToolConfirm struct {
+	ToolID    string
+	Message   string
+	Label     string
+	Params    map[string]any
+	ParamsSig string
+	DocState  genericDocState
+}
+
+func (c *GenericToolConfirm) matches(doc genericDocState, paramsSig string) bool {
+	if c == nil {
+		return false
+	}
+	return c.DocState == doc && c.ParamsSig == paramsSig
+}
+
+func currentGenericDocState(snap *HostSnapshot) genericDocState {
+	if snap == nil {
+		return genericDocState{}
+	}
+	st := genericDocState{CanvasRev: snap.CanvasRevision}
+	if snap.ActiveDocumentID != nil {
+		st.HasDocID = true
+		st.DocumentID = *snap.ActiveDocumentID
+	}
+	return st
+}
+
+func cloneToolParamValue(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		cp := make(map[string]any, len(x))
+		for k, val := range x {
+			cp[k] = cloneToolParamValue(val)
+		}
+		return cp
+	case []any:
+		cp := make([]any, len(x))
+		for i, val := range x {
+			cp[i] = cloneToolParamValue(val)
+		}
+		return cp
+	case []map[string]any:
+		cp := make([]map[string]any, len(x))
+		for i, val := range x {
+			if m, ok := cloneToolParamValue(val).(map[string]any); ok {
+				cp[i] = m
+			}
+		}
+		return cp
+	default:
+		return v
+	}
+}
+
+func cloneToolParams(src map[string]any) map[string]any {
+	cp := make(map[string]any, len(src))
+	for k, v := range src {
+		if k == "_confirmed" {
+			continue
+		}
+		cp[k] = cloneToolParamValue(v)
+	}
+	return cp
+}
+
+func genericParamsSig(params map[string]any) string {
+	raw, err := json.Marshal(cloneToolParams(params))
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }
 
 // NewToolsController creates a ToolsController with Photoshop defaults.
@@ -152,6 +234,7 @@ func NewToolsController() *ToolsController {
 		GenericParams:     ui.NewSignalFunc[map[string]any](map[string]any{}, nil),
 		GenericRunning:    ui.NewSignal(false),
 		GenericResult:     ui.NewSignalFunc[*GenericToolResult](nil, nil),
+		GenericConfirm:    ui.NewSignalFunc[*GenericToolConfirm](nil, nil),
 		QuickSaveArtboard: ui.NewSignal(false),
 		genericTextDrafts: map[string]*ui.Signal[string]{},
 		CancelDialogTitle: ui.NewSignal(""),
@@ -165,6 +248,7 @@ func (tc *ToolsController) onLeaveGenericTool() {
 	tc.lastGenericTool = ""
 	tc.GenericRunning.Set(false)
 	tc.GenericResult.Set(nil)
+	tc.GenericConfirm.Set(nil)
 	tc.GenericParams.Set(map[string]any{})
 	clear(tc.genericTextDrafts)
 }
@@ -2319,6 +2403,7 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 		tc.genericParamsSeq++
 		reqSeq := tc.genericParamsSeq
 		reqToolID := toolDef.ID
+		tc.GenericConfirm.Set(nil)
 		tc.GenericParams.Set(map[string]any{})
 		clear(tc.genericTextDrafts)
 		var saved map[string]any
@@ -2331,12 +2416,29 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 			}
 			next := map[string]any{}
 			if err == nil && saved != nil {
-				next = saved
+				next = cloneToolParams(saved)
 			}
 			tc.GenericParams.Set(next)
 			tc.syncGenericTextDrafts(&toolDef, next)
 		})
 	}
+
+	ui.Effect(func() {
+		confirm := tc.GenericConfirm.Get()
+		if confirm == nil || confirm.ToolID != toolDef.ID {
+			return
+		}
+		snap := a.Snapshot.Get()
+		params := tc.GenericParams.Get()
+		if !confirm.matches(currentGenericDocState(snap), genericParamsSig(params)) {
+			target := confirm
+			a.PostUI(func() {
+				if tc.GenericConfirm.Peek() == target {
+					tc.GenericConfirm.Set(nil)
+				}
+			})
+		}
+	})
 
 	if toolDef.ID == "quick-save" {
 		ui.Effect(func() {
@@ -2360,28 +2462,48 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 	}
 
 	patchParam := func(id string, val any) {
-		next := map[string]any{}
-		for k, v := range tc.GenericParams.Peek() {
-			next[k] = v
+		if id == "_confirmed" {
+			return
 		}
+		next := cloneToolParams(tc.GenericParams.Peek())
 		next[id] = val
+		tc.GenericConfirm.Set(nil)
 		tc.GenericParams.Set(next)
 		a.RPC("tools.saveParams", map[string]any{"toolId": toolDef.ID, "params": next}, nil, nil)
 	}
-	runTool := func(override map[string]any) {
+	runTool := func(override map[string]any, confirmed bool) {
+		if tc.GenericRunning.Peek() {
+			return
+		}
 		tc.genericRunSeq++
 		runSeq := tc.genericRunSeq
 		runToolID := toolDef.ID
+		tc.GenericConfirm.Set(nil)
 		tc.GenericRunning.Set(true)
-		pArg := override
-		if pArg == nil {
-			pArg = tc.GenericParams.Peek()
+
+		docAtStart := currentGenericDocState(a.Snapshot.Peek())
+		paramsSigAtStart := genericParamsSig(tc.GenericParams.Peek())
+
+		var baseParams map[string]any
+		if override != nil {
+			baseParams = cloneToolParams(override)
+		} else {
+			baseParams = cloneToolParams(tc.GenericParams.Peek())
 		}
+		sendParams := cloneToolParams(baseParams)
+		if confirmed {
+			sendParams["_confirmed"] = true
+		}
+
 		var res struct {
 			Success *bool  `json:"success"`
 			Message string `json:"message"`
+			Confirm *struct {
+				Message string `json:"message"`
+				Label   string `json:"label"`
+			} `json:"confirm"`
 		}
-		a.RPC("tools.run", map[string]any{"toolId": runToolID, "params": pArg}, &res, func(err error) {
+		a.RPC("tools.run", map[string]any{"toolId": runToolID, "params": sendParams}, &res, func(err error) {
 			if runSeq != tc.genericRunSeq || tc.lastSelectedTool != runToolID {
 				return
 			}
@@ -2389,6 +2511,21 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 				return
 			}
 			tc.GenericRunning.Set(false)
+			if err == nil && (res.Success == nil || *res.Success) && res.Confirm != nil && strings.TrimSpace(res.Confirm.Message) != "" {
+				tc.GenericResult.Set(nil)
+				confirm := &GenericToolConfirm{
+					ToolID:    runToolID,
+					Message:   strings.TrimSpace(res.Confirm.Message),
+					Label:     strings.TrimSpace(res.Confirm.Label),
+					Params:    baseParams,
+					ParamsSig: paramsSigAtStart,
+					DocState:  docAtStart,
+				}
+				if confirm.matches(currentGenericDocState(a.Snapshot.Peek()), genericParamsSig(tc.GenericParams.Peek())) {
+					tc.GenericConfirm.Set(confirm)
+				}
+				return
+			}
 			tone := "success"
 			msg := res.Message
 			if err != nil {
@@ -2413,9 +2550,22 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 			a.PushToast(tone, msg)
 		})
 	}
+	confirmAndRun := func(confirm *GenericToolConfirm) {
+		if confirm == nil || tc.GenericRunning.Peek() {
+			return
+		}
+		if tc.GenericConfirm.Peek() != confirm {
+			return
+		}
+		if !confirm.matches(currentGenericDocState(a.Snapshot.Peek()), genericParamsSig(tc.GenericParams.Peek())) {
+			tc.GenericConfirm.Set(nil)
+			return
+		}
+		runTool(confirm.Params, true)
+	}
 
 	renderResult := func() {
-		renderGenericToolResult(a, tc, toolDef.ID)
+		renderGenericToolResult(a, tc, toolDef.ID, confirmAndRun)
 	}
 
 	showRunButton := !toolDef.Custom && !toolDef.HideRunButton
@@ -2497,6 +2647,7 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 							Placeholder: d.Placeholder,
 							OnChange: func(v string) {
 								if d.Type == "number" {
+									tc.GenericConfirm.Set(nil)
 									if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
 										patchParam(d.ID, n)
 									}
@@ -2528,12 +2679,9 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 									ui.Text(name).Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(11), s.TextColor(p.Text))
 									ui.Row().Style(s.Gap(3), s.Shrink(0)).Children(func() {
 										PsIconButton(a, IconDownload, a.T("btn_save_to"), 22, false, func() {
-											cp := map[string]any{}
-											for k, v := range tc.GenericParams.Peek() {
-												cp[k] = v
-											}
+											cp := cloneToolParams(tc.GenericParams.Peek())
 											cp["_actionTarget"] = item
-											runTool(cp)
+											runTool(cp, false)
 										})
 										PsIconButton(a, IconTrash, a.T("btn_delete"), 22, false, func() {
 											next := append([]map[string]any(nil), targets...)
@@ -2577,7 +2725,7 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 					PsButton(a, ButtonOptions{
 						Label: lbl, Variant: BtnPrimary, FullWidth: true,
 						Disabled: running, Loading: running,
-						OnClick: func() { runTool(nil) },
+						OnClick: func() { runTool(nil, false) },
 					})
 				})
 			}
@@ -2594,7 +2742,7 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 					PsButton(a, ButtonOptions{
 						Label: lbl, Variant: BtnPrimary, FullWidth: true,
 						Disabled: running, Loading: running,
-						OnClick: func() { runTool(nil) },
+						OnClick: func() { runTool(nil, false) },
 					})
 				})
 			}
@@ -2605,8 +2753,90 @@ func renderGenericTool(a *AppState, tc *ToolsController, active bool, tool *Seri
 	renderToolShell(a, selector, body, miniDock, footer)
 }
 
-func renderGenericToolResult(a *AppState, tc *ToolsController, toolID string) {
+func renderGenericToolResult(a *AppState, tc *ToolsController, toolID string, onConfirm func(*GenericToolConfirm)) {
 	ui.Dynamic(func() {
+		if confirm := tc.GenericConfirm.Get(); confirm != nil && confirm.ToolID == toolID {
+			snap := a.Snapshot.Get()
+			params := tc.GenericParams.Get()
+			if !confirm.matches(currentGenericDocState(snap), genericParamsSig(params)) {
+				target := confirm
+				a.PostUI(func() {
+					if tc.GenericConfirm.Peek() == target {
+						tc.GenericConfirm.Set(nil)
+					}
+				})
+				return
+			}
+			p := a.Palette()
+			running := tc.GenericRunning.Get()
+			confirmLabel := confirm.Label
+			if confirmLabel == "" {
+				confirmLabel = a.T("btn_confirm")
+			}
+			target := confirm
+
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Padding(8, 10),
+				s.Gap(8),
+				s.Radius(6),
+				s.Background(p.Surface),
+				s.BorderWidth(1),
+				s.BorderColor(p.Border),
+			).Children(func() {
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Align(s.Start),
+					s.Gap(6),
+				).Children(func() {
+					if svg := a.Icons.Get(IconAlertTriangle); svg != nil {
+						ui.Box().Style(s.Padding(2, 0, 0, 0), s.Shrink(0)).Children(func() {
+							ui.Icon(svg).Style(s.Width(13), s.Height(13), s.TextColor(p.Warning))
+						})
+					}
+					ui.Text(confirm.Message).Style(
+						s.Grow(1),
+						s.MinWidth(0),
+						s.FontSize(11.5),
+						s.LineHeight(1.45),
+						s.BreakAll(true),
+						s.TextColor(p.Text),
+					)
+				})
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.Justify(s.End),
+					s.Gap(6),
+				).Children(func() {
+					PsButton(a, ButtonOptions{
+						Key:      "generic-confirm-cancel",
+						Label:    a.T("btn_cancel"),
+						Small:    true,
+						Variant:  BtnSecondary,
+						Disabled: running,
+						OnClick: func() {
+							if tc.GenericConfirm.Peek() == target {
+								tc.GenericConfirm.Set(nil)
+							}
+						},
+					})
+					PsButton(a, ButtonOptions{
+						Key:      "generic-confirm-ok",
+						Label:    confirmLabel,
+						Small:    true,
+						Variant:  BtnPrimary,
+						Disabled: running,
+						OnClick: func() {
+							if onConfirm != nil {
+								onConfirm(target)
+							}
+						},
+					})
+				})
+			})
+			return
+		}
+
 		res := tc.GenericResult.Get()
 		if res == nil || res.ToolID != toolID || strings.TrimSpace(res.Message) == "" {
 			return
@@ -2628,10 +2858,7 @@ func renderGenericToolResult(a *AppState, tc *ToolsController, toolID string) {
 			textCol = p.DangerText
 		}
 		msg := res.Message
-		copyTitle := "复制"
-		if snap := a.Snapshot.Peek(); snap != nil && snap.Settings.Language == "en" {
-			copyTitle = "Copy"
-		}
+		copyTitle := a.T("btn_copy")
 
 		activated := false
 		releaseFocus := func() {

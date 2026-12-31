@@ -476,3 +476,310 @@ func TestOutpaintToolStateKeyDetectsReplacedModelsWithoutDuplicateCalls(t *testi
 		t.Fatalf("extension model replacement did not trigger outpaint.getState: calls=%d, want 2", getStateCalls)
 	}
 }
+
+func TestGenericToolConfirmRunsOnceWithConfirmedAndNeverSavesConfirmed(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	var pending []pendingRPC
+	var savedParams []map[string]any
+	a.rpcAsyncOverride = func(method string, args any, out any, onDone func(err error)) {
+		m, _ := args.(map[string]any)
+		if method == "tools.saveParams" {
+			if p, ok := m["params"].(map[string]any); ok {
+				savedParams = append(savedParams, cloneToolParamsRaw(p))
+			}
+			if onDone != nil {
+				onDone(nil)
+			}
+			return
+		}
+		pending = append(pending, pendingRPC{method: method, args: m, out: out, onDone: onDone})
+	}
+	popByMethod := func(method string) pendingRPC {
+		t.Helper()
+		for i, req := range pending {
+			if req.method == method {
+				pending = append(pending[:i], pending[i+1:]...)
+				return req
+			}
+		}
+		t.Fatalf("expected pending RPC %q, queue=%d", method, len(pending))
+		return pendingRPC{}
+	}
+	countByMethod := func(method string) int {
+		n := 0
+		for _, req := range pending {
+			if req.method == method {
+				n++
+			}
+		}
+		return n
+	}
+
+	docID := 10
+	a.Snapshot.Set(&HostSnapshot{
+		ActiveDocumentID: &docID,
+		CanvasRevision:   1,
+		Tools: []SerializedToolDef{
+			{
+				ID: "ext:clean", Name: "Clean",
+				Parameters: []ToolParamDef{
+					{ID: "includeHidden", Type: "checkbox", Label: "Hidden"},
+					{ID: "prefix", Type: "textfield", Label: "Prefix"},
+				},
+			},
+		},
+		Settings: HostSettingsSnapshot{Language: "zh"},
+	})
+	tc := NewToolsController()
+	tc.SelectedToolID.Set("ext:clean")
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.Frame()
+
+	getParams := popByMethod("tools.getParams")
+	getParams.resolve(map[string]any{"includeHidden": true, "prefix": "tmp", "_confirmed": true}, nil)
+	tt.Frame()
+
+	if _, has := tc.GenericParams.Peek()["_confirmed"]; has {
+		t.Fatal("loaded generic params must strip _confirmed")
+	}
+
+	runBtn, ok := tt.AccessByRole(ui.RoleButton, a.T("btn_run_tool"))
+	if !ok {
+		t.Fatal("expected run button")
+	}
+	if err := tt.Click(runBtn.Name); err != nil {
+		t.Fatalf("click run: %v", err)
+	}
+	tt.Frame()
+
+	firstRun := popByMethod("tools.run")
+	firstParams, _ := firstRun.args["params"].(map[string]any)
+	if firstParams["includeHidden"] != true || firstParams["prefix"] != "tmp" {
+		t.Fatalf("unexpected first run params: %+v", firstParams)
+	}
+	if _, has := firstParams["_confirmed"]; has {
+		t.Fatalf("first run must not include _confirmed: %+v", firstParams)
+	}
+
+	// Return confirm payload with an extra message to verify no completion toast is pushed.
+	const confirmAction = "do-confirm-action"
+	firstRun.resolve(map[string]any{
+		"success": true,
+		"message": "ignored-message",
+		"confirm": map[string]any{
+			"message": "confirm-body",
+			"label":   confirmAction,
+		},
+	}, nil)
+	tt.Frame()
+
+	if tc.GenericConfirm.Peek() == nil {
+		t.Fatal("expected pending generic confirm")
+	}
+	if len(a.Toasts.Peek()) != 0 {
+		t.Fatalf("confirm response must not push toast: %+v", a.Toasts.Peek())
+	}
+	if tc.GenericResult.Peek() != nil {
+		t.Fatalf("confirm response must not set inline result: %+v", tc.GenericResult.Peek())
+	}
+
+	// Rapid double click on confirm button must execute only once.
+	if err := tt.Click(confirmAction); err != nil {
+		t.Fatalf("click confirm button: %v", err)
+	}
+	_ = tt.Click(confirmAction)
+	tt.Frame()
+
+	if got := countByMethod("tools.run"); got != 1 {
+		t.Fatalf("expected exactly 1 confirmed tools.run, got %d", got)
+	}
+	secondRun := popByMethod("tools.run")
+	secondParams, _ := secondRun.args["params"].(map[string]any)
+	if secondParams["includeHidden"] != true || secondParams["prefix"] != "tmp" || secondParams["_confirmed"] != true {
+		t.Fatalf("confirmed run params mismatch: %+v", secondParams)
+	}
+	if _, has := tc.GenericParams.Peek()["_confirmed"]; has {
+		t.Fatal("GenericParams must not contain _confirmed after confirm")
+	}
+
+	secondRun.resolve(map[string]any{"success": true, "message": "done"}, nil)
+	tt.Frame()
+
+	// Subsequent parameter edit must persist params without _confirmed.
+	if err := tt.Click("Hidden"); err != nil {
+		t.Fatalf("toggle checkbox: %v", err)
+	}
+	tt.Frame()
+	if len(savedParams) == 0 {
+		t.Fatal("expected tools.saveParams call after editing param")
+	}
+	for i, p := range savedParams {
+		if _, has := p["_confirmed"]; has {
+			t.Fatalf("savedParams[%d] must not contain _confirmed: %+v", i, p)
+		}
+	}
+}
+
+func TestGenericToolConfirmInvalidatesOnDocumentOrParamChangeAndResetActions(t *testing.T) {
+	a := NewAppState(nil, nil, nil)
+	var pending []pendingRPC
+	a.rpcAsyncOverride = func(method string, args any, out any, onDone func(err error)) {
+		m, _ := args.(map[string]any)
+		if method == "tools.getParams" || method == "tools.saveParams" {
+			if method == "tools.getParams" && out != nil {
+				if dst, ok := out.(*map[string]any); ok {
+					*dst = map[string]any{"includeHidden": false}
+				}
+			}
+			if onDone != nil {
+				onDone(nil)
+			}
+			return
+		}
+		pending = append(pending, pendingRPC{method: method, args: m, out: out, onDone: onDone})
+	}
+	popRun := func() pendingRPC {
+		t.Helper()
+		for i, req := range pending {
+			if req.method == "tools.run" {
+				pending = append(pending[:i], pending[i+1:]...)
+				return req
+			}
+		}
+		t.Fatalf("expected pending tools.run, queue=%d", len(pending))
+		return pendingRPC{}
+	}
+
+	makeSnap := func(docID *int, rev int) *HostSnapshot {
+		return &HostSnapshot{
+			ActiveDocumentID: docID,
+			CanvasRevision:   rev,
+			Tools: []SerializedToolDef{
+				{
+					ID: "ext:clean", Name: "Clean",
+					Parameters: []ToolParamDef{{ID: "includeHidden", Type: "checkbox", Label: "Hidden"}},
+				},
+				{ID: "ext:other", Name: "Other"},
+			},
+			Settings: HostSettingsSnapshot{Language: "zh"},
+		}
+	}
+
+	doc1, doc2 := 1, 2
+	a.Snapshot.Set(makeSnap(&doc1, 1))
+	tc := NewToolsController()
+	tc.SelectedToolID.Set("ext:clean")
+
+	tt := ui.NewTester(func() {
+		RenderToolsView(a, tc, true, func() {})
+	}, 360, 680)
+	tt.Frame()
+
+	const confirmAction = "do-delete"
+	triggerConfirm := func() {
+		t.Helper()
+		runBtn, ok := tt.AccessByRole(ui.RoleButton, a.T("btn_run_tool"))
+		if !ok {
+			t.Fatal("expected run button")
+		}
+		if err := tt.Click(runBtn.Name); err != nil {
+			t.Fatalf("click run: %v", err)
+		}
+		tt.Frame()
+		req := popRun()
+		if params, _ := req.args["params"].(map[string]any); params["_confirmed"] == true {
+			t.Fatalf("re-run must not send _confirmed: %+v", params)
+		}
+		req.resolve(map[string]any{
+			"success": true,
+			"confirm": map[string]any{"message": "m", "label": confirmAction},
+		}, nil)
+		tt.Frame()
+		if tc.GenericConfirm.Peek() == nil {
+			t.Fatal("expected confirm to be active")
+		}
+	}
+
+	// 1. Active document change invalidates confirm.
+	triggerConfirm()
+	a.Snapshot.Set(makeSnap(&doc2, 1))
+	tt.Frame()
+	if tc.GenericConfirm.Peek() != nil {
+		t.Fatal("changing active document must invalidate confirm")
+	}
+	if _, ok := tt.AccessByRole(ui.RoleButton, confirmAction); ok {
+		t.Fatal("confirm button must disappear after active document change")
+	}
+
+	// 2. Canvas revision change within the same document invalidates confirm.
+	triggerConfirm()
+	a.Snapshot.Set(makeSnap(&doc2, 2))
+	tt.Frame()
+	if tc.GenericConfirm.Peek() != nil {
+		t.Fatal("changing canvas revision must invalidate confirm")
+	}
+
+	// 3. Parameter edit invalidates confirm.
+	triggerConfirm()
+	if err := tt.Click("Hidden"); err != nil {
+		t.Fatalf("click checkbox: %v", err)
+	}
+	tt.Frame()
+	if tc.GenericConfirm.Peek() != nil {
+		t.Fatal("editing parameter must invalidate confirm")
+	}
+
+	// 4. Cancel button clears confirm without calling tools.run.
+	triggerConfirm()
+	if err := tt.Click(a.T("btn_cancel")); err != nil {
+		t.Fatalf("click cancel: %v", err)
+	}
+	tt.Frame()
+	if tc.GenericConfirm.Peek() != nil {
+		t.Fatal("cancel must clear confirm")
+	}
+	if len(pending) != 0 {
+		t.Fatalf("cancel must not trigger RPC, pending=%d", len(pending))
+	}
+
+	// 5. Re-running clears old confirm and starts fresh without _confirmed.
+	triggerConfirm()
+	runBtn, ok := tt.AccessByRole(ui.RoleButton, a.T("btn_run_tool"))
+	if !ok {
+		t.Fatal("expected run button")
+	}
+	if err := tt.Click(runBtn.Name); err != nil {
+		t.Fatalf("click run again: %v", err)
+	}
+	tt.Frame()
+	if tc.GenericConfirm.Peek() != nil {
+		t.Fatal("re-running must clear previous confirm immediately")
+	}
+	rerun := popRun()
+	if params, _ := rerun.args["params"].(map[string]any); params["_confirmed"] == true {
+		t.Fatalf("re-run must not carry _confirmed: %+v", params)
+	}
+	rerun.resolve(map[string]any{
+		"success": true,
+		"confirm": map[string]any{"message": "m2", "label": confirmAction},
+	}, nil)
+	tt.Frame()
+
+	// 6. Switching tool clears confirm.
+	tc.SelectedToolID.Set("ext:other")
+	tt.Frame()
+	if tc.GenericConfirm.Peek() != nil {
+		t.Fatal("switching tool must clear confirm")
+	}
+}
+
+func cloneToolParamsRaw(src map[string]any) map[string]any {
+	cp := make(map[string]any, len(src))
+	for k, v := range src {
+		cp[k] = v
+	}
+	return cp
+}

@@ -394,6 +394,8 @@ func fallbackText(key string) string {
 		return "保存"
 	case "btn_back":
 		return "返回"
+	case "btn_copy":
+		return "复制"
 	case "btn_close":
 		return "关闭"
 	default:

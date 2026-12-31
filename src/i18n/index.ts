@@ -700,6 +700,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     task_mini_running_queued: "进行中 {running} · 排队 {queued}",
     task_mini_queued_only: "排队中 {count}",
 
+    btn_copy: "复制",
     btn_close: "关闭",
   },
 
@@ -1437,6 +1438,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     task_mini_running_queued: "{running} running · {queued} queued",
     task_mini_queued_only: "{count} queued",
 
+    btn_copy: "Copy",
     btn_close: "Close",
   },
 };
