@@ -23,8 +23,10 @@ function readErrorDetail(text) {
     if (typeof msg === "string" && msg.trim()) {
       return msg.trim().slice(0, 160);
     }
-  } catch (_) {}
-  return "";
+    return "";
+  } catch {
+    return "";
+  }
 }
 
 export async function generateImage(ctx, req) {

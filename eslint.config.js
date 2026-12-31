@@ -74,4 +74,26 @@ export default tseslint.config(
       "@typescript-eslint/no-require-imports": "off",
     },
   },
+  {
+    // .hjps 扩展运行在独立 QuickJS-NG 沙箱中，仅声明宿主真实提供的全局对象（见 installer/internal/ui/extension_skill.md）。
+    files: ["extensions/**/*.js"],
+    languageOptions: {
+      globals: {
+        console: "readonly",
+        performance: "readonly",
+        queueMicrotask: "readonly",
+        setTimeout: "readonly",
+        clearTimeout: "readonly",
+        setInterval: "readonly",
+        clearInterval: "readonly",
+        btoa: "readonly",
+        atob: "readonly",
+        TextEncoder: "readonly",
+        TextDecoder: "readonly",
+        crypto: "readonly",
+        URL: "readonly",
+        URLSearchParams: "readonly",
+      },
+    },
+  },
 );
