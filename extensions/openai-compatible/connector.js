@@ -1,4 +1,4 @@
-// Official .hjps extension: OpenAI-compatible /v1/images/generations connector.
+// OpenAI-compatible image generation connector.
 
 function resolveSize(aspectRatio) {
   switch (String(aspectRatio || "").trim()) {
@@ -15,53 +15,92 @@ function resolveSize(aspectRatio) {
   }
 }
 
+function readErrorDetail(text) {
+  if (!text) return "";
+  try {
+    const parsed = JSON.parse(text);
+    const msg = parsed && parsed.error && parsed.error.message;
+    if (typeof msg === "string" && msg.trim()) {
+      return msg.trim().slice(0, 160);
+    }
+  } catch (_) {}
+  return "";
+}
+
 export async function generateImage(ctx, req) {
+  if (req && typeof req.isCancelled === "function" && req.isCancelled()) {
+    throw new Error("已取消");
+  }
+
   const baseUrl = String(ctx.config.baseUrl || "https://api.openai.com/v1")
     .trim()
     .replace(/\/+$/, "");
   const model = String(ctx.config.model || "gpt-image-1").trim();
-  const apiKey = await ctx.secrets.get("apiKey");
+  const apiKey = String((await ctx.secrets.get("apiKey")) || "").trim();
 
   if (!apiKey) {
-    throw new Error("请先在「痕迹AI - PS版」管理器的「服务与扩展」中填写 API Key");
+    throw new Error("请先在管理器的「服务与扩展」中填写服务密钥");
   }
-  const prompt = String(req.prompt || "").trim();
+  const prompt = String((req && req.prompt) || "").trim();
   if (!prompt) {
-    throw new Error("请输入提示词");
+    throw new Error("请先输入画面描述");
   }
 
   const endpoint = baseUrl.endsWith("/images/generations")
     ? baseUrl
-    : `${baseUrl}/images/generations`;
+    : baseUrl + "/images/generations";
 
   const body = {
     model,
     prompt,
     n: 1,
-    size: resolveSize(req.aspectRatio),
+    size: resolveSize(req && req.aspectRatio),
   };
 
-  const data = await ctx.http.fetchJson(endpoint, {
+  const res = await ctx.http.fetch(endpoint, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: "Bearer " + apiKey,
       "Content-Type": "application/json",
     },
     body,
     timeoutMs: 120000,
   });
 
-  const items = Array.isArray(data?.data) ? data.data : [];
+  if (req && typeof req.isCancelled === "function" && req.isCancelled()) {
+    throw new Error("已取消");
+  }
+
+  if (res.status === 401) {
+    throw new Error("密钥无效或已失效，请在管理器的「服务与扩展」中重新填写");
+  }
+  if (res.status === 403) {
+    throw new Error("当前账号无权使用该模型或余额不足，请检查服务商账号状态");
+  }
+  if (res.status === 429) {
+    throw new Error("请求过于频繁或额度不足，请稍后再试");
+  }
+  if (!res.ok) {
+    const detail = readErrorDetail(res.text);
+    throw new Error(
+      detail
+        ? "生成失败：" + detail
+        : "生成失败，请检查服务地址和模型名称后重试",
+    );
+  }
+
+  const data = res.json();
+  const items = Array.isArray(data && data.data) ? data.data : [];
   const results = [];
   for (const item of items) {
-    if (typeof item?.url === "string" && item.url.trim()) {
+    if (typeof (item && item.url) === "string" && item.url.trim()) {
       results.push(item.url.trim());
-    } else if (typeof item?.b64_json === "string" && item.b64_json.trim()) {
-      results.push(`data:image/png;base64,${item.b64_json.trim()}`);
+    } else if (typeof (item && item.b64_json) === "string" && item.b64_json.trim()) {
+      results.push("data:image/png;base64," + item.b64_json.trim());
     }
   }
   if (results.length === 0) {
-    throw new Error("接口未返回有效图片数据");
+    throw new Error("未收到生成的图片，请修改描述或更换模型后重试");
   }
   return results;
 }

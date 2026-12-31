@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	_ "embed"
 	"fmt"
 	"strings"
 	"time"
@@ -13,22 +14,8 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
 )
 
-const extensionSkillPromptTemplate = `请帮我开发一个「痕迹AI - PS版」的 .hjps 扩展包（标准 ZIP 归档，后缀 .hjps）。
-包内必须包含：
-1. manifest.json（schemaVersion: 1, id, name, version, author, description, entry: "connector.js",
-   auth: { type: "apiKey" | "webLogin" | "none", loginUrl?, cookieDomains? },
-   settings: [{ id, label, type: "text" | "url" | "password", placeholder?, default?, secret?, advanced? }],
-   permissions: { network?: ["api.example.com"], photoshop?: ["read", "batchPlay"], webLogin?: false },
-   contributes: {
-     provider?: { id, name },
-     models?: [{ id, name, capabilities: ["generate", "edit"], supportedRatios?: ["1:1", "16:9", "9:16"] }],
-     tools?: [{ id, name, description, parameters: [{ id, type: "textfield"|"number"|"checkbox"|"select", label, default }] }]
-   }）
-2. connector.js（支持 ESM 或 CommonJS 导出）：
-   - generateImage(ctx, req) -> 返回 string | string[]（图片 URL 或 data:image/png;base64,...）
-   - runTool(ctx, toolId, params) -> 返回 { success: boolean, message?: string }
-   - ctx 提供：ctx.config（设置值）、ctx.secrets.get(key)（加密密钥）、ctx.http.fetch/fetchJson(url, { method, headers, body, useSessionCookies })、ctx.storage、ctx.ps（已声明 photoshop 权限时可用 getActiveDocument / batchPlay）、ctx.toast(msg, kind)。
-打包成 .hjps 后直接双击或拖入「痕迹AI - PS版」管理器即可安装，PS 悬浮窗会自动热加载生效。`
+//go:embed extension_skill.md
+var extensionSkillPromptTemplate string
 
 // RefreshServices reloads live cloud provider enabled/API-key state, model visibility,
 // and installed .hjps extensions from the shared companion config directory.
@@ -1299,6 +1286,41 @@ func (a *App) renderExtensionSettingField(c *mui.Context, m companionsync.Extens
 			})
 			return
 		}
+		if strings.EqualFold(field.Type, "select") && len(field.Options) > 0 {
+			values := make([]string, 0, len(field.Options))
+			labels := make(map[string]string, len(field.Options))
+			for _, opt := range field.Options {
+				if opt.Value == "" && strings.TrimSpace(opt.Label) == "" {
+					continue
+				}
+				if _, dup := labels[opt.Value]; dup {
+					continue
+				}
+				values = append(values, opt.Value)
+				labels[opt.Value] = opt.DisplayLabel()
+			}
+			if len(values) > 0 {
+				if cur := draft.Peek(); cur != "" {
+					if _, known := labels[cur]; !known {
+						values = append([]string{cur}, values...)
+						labels[cur] = cur
+					}
+				}
+				mui.SelectNamed(draft, values, func(v string) string {
+					if lbl, ok := labels[v]; ok {
+						return lbl
+					}
+					return v
+				}).
+					Label(field.Label).
+					Style(s.Width(s.Fill), s.Height(36), mui.Animate(trControl)).
+					OnChange(func() {
+						a.scheduleExtensionSettingsSave(c, m)
+						a.flushExtensionSettings(c, m.ID)
+					})
+				return
+			}
+		}
 		mui.TextInput(draft).
 			Placeholder(placeholder).
 			OnChange(func() { a.scheduleExtensionSettingsSave(c, m) }).
@@ -1556,14 +1578,14 @@ func (a *App) renderExtSkillDialog(c *mui.Context) {
 			renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.ExtSkillDialogOpen.Set(false) })
 		})
 		mui.Column().Style(StGroupSurface, s.Padding(12, 14), s.Gap(6)).Children(func() {
-			mui.Text("复制说明发给 AI 助手，即可生成新的扩展包。").Style(StMuted)
+			mui.Text("复制提示词发给 AI，描述你想要的功能，生成后直接拖入窗口安装。").Style(StMuted)
 			if a.SyncStore != nil && a.SyncStore.ExtensionsDir() != "" {
 				mui.Text("扩展文件夹：" + a.SyncStore.ExtensionsDir()).Style(StPath).TooltipTruncated()
 			}
 		})
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 			if a.SyncStore != nil && a.SyncStore.ExtensionsDir() != "" {
-				mui.Button("打开所在文件夹").Style(StBtnGhost).OnClick(func() {
+				mui.Button("打开文件夹").Style(StBtnGhost).OnClick(func() {
 					a.openPSFolder(c, a.SyncStore.ExtensionsDir())
 				})
 			} else {
@@ -1571,7 +1593,7 @@ func (a *App) renderExtSkillDialog(c *mui.Context) {
 			}
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
 				mui.Button("关闭").Style(StBtnPillSecondary).OnClick(func() { a.ExtSkillDialogOpen.Set(false) })
-				mui.PrimaryButton("复制制作说明").Style(StBtnPrimary).OnClick(func() {
+				mui.PrimaryButton("复制提示词").Style(StBtnPrimary).OnClick(func() {
 					copyFn := a.writeClipboard
 					if copyFn == nil {
 						copyFn = func(ctx *mui.Context, text string, done func(error)) {
@@ -1580,7 +1602,7 @@ func (a *App) renderExtSkillDialog(c *mui.Context) {
 							}
 						}
 					}
-					copyFn(c, extensionSkillPromptTemplate, func(err error) {
+					copyFn(c, strings.TrimSpace(extensionSkillPromptTemplate), func(err error) {
 						if err != nil {
 							if c != nil {
 								c.Toast("复制失败，请重试")
@@ -1588,7 +1610,7 @@ func (a *App) renderExtSkillDialog(c *mui.Context) {
 							return
 						}
 						if c != nil {
-							c.Toast("已复制制作说明")
+							c.Toast("已复制提示词")
 						}
 					})
 				})

@@ -919,3 +919,68 @@ func TestExtensionAuthExpiredPreservesCredentialsAndIgnoresTextErrors(t *testing
 		t.Fatal("expected re-login success to restore login state")
 	}
 }
+
+func TestExtensionSelectSettingDropdownAndAutoSave(t *testing.T) {
+	tmp := t.TempDir()
+	extDir := filepath.Join(tmp, "extensions")
+	sec := &testMemSecrets{data: map[string][]byte{}}
+	store := companionsync.NewStore(filepath.Join(tmp, "companion"), extDir, sec)
+
+	pkg := makeTestHJPSArchive(t, tmp, "select-ext.hjps", `{
+		"schemaVersion": 1,
+		"id": "select-ext",
+		"name": "Select Ext",
+		"version": "1.0.0",
+		"settings": [
+			{
+				"id": "quality",
+				"label": "Quality",
+				"type": "select",
+				"default": "standard",
+				"options": ["standard", "hd"]
+			},
+			{
+				"id": "mode",
+				"label": "Mode",
+				"type": "select",
+				"default": "fast",
+				"options": [
+					{ "value": "fast", "label": "FastMode" },
+					{ "value": "accurate", "label": "AccurateMode" }
+				]
+			}
+		]
+	}`, `export default {};`)
+
+	if _, err := store.InstallArchive(pkg); err != nil {
+		t.Fatal(err)
+	}
+
+	app := newTestApp()
+	app.SyncStore = store
+	app.RefreshServices()
+	app.ActiveTab.Set("services")
+	app.selectServiceSection("ext:select-ext")
+
+	tester := mui.NewTester(app.View, 960, 640)
+	defer tester.Close()
+	tester.Advance(100 * time.Millisecond)
+
+	// Open the object-option select dropdown ("Mode") and pick "AccurateMode" -> value "accurate" must auto-save.
+	mustClick(t, tester, "Mode")
+	tester.Advance(50 * time.Millisecond)
+	mustClick(t, tester, "AccurateMode")
+	tester.Advance(50 * time.Millisecond)
+
+	// Open the string-option select dropdown ("Quality") and pick "hd" -> value "hd" must auto-save.
+	mustClick(t, tester, "Quality")
+	tester.Advance(50 * time.Millisecond)
+	mustClick(t, tester, "hd")
+	tester.Advance(50 * time.Millisecond)
+
+	cfg := store.GetExtensionConfig("select-ext")
+	if cfg["mode"] != "accurate" || cfg["quality"] != "hd" {
+		t.Fatalf("expected select choices auto-saved to config, got %+v", cfg)
+	}
+	assertNoUntracked(t, tester)
+}

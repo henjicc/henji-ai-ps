@@ -1,14 +1,20 @@
 import type { ModelCapabilities } from "../../core/types";
 import type { ToolParamDef } from "../../core/types/tool";
 
+export interface HjpsSettingOption {
+  value: string;
+  label?: string;
+}
+
 export interface HjpsSettingField {
   id: string;
   label: string;
   type?: "text" | "password" | "url" | "select" | "boolean";
   placeholder?: string;
   default?: string;
-  options?: string[];
+  options?: (string | HjpsSettingOption)[];
   secret?: boolean;
+  advanced?: boolean;
 }
 
 export interface HjpsAuthSpec {
@@ -40,6 +46,11 @@ export interface HjpsToolContrib {
   parameters?: ToolParamDef[];
 }
 
+export interface HjpsProviderAction {
+  id: string;
+  name: string;
+}
+
 export interface HjpsManifest {
   schemaVersion?: number;
   id: string;
@@ -49,7 +60,6 @@ export interface HjpsManifest {
   description?: string;
   homepage?: string;
   entry?: string;
-  trust?: "official" | "third-party" | string;
   auth?: HjpsAuthSpec;
   settings?: HjpsSettingField[];
   permissions?: {
@@ -67,6 +77,7 @@ export interface HjpsManifest {
       dynamicModels?: boolean;
     };
     models?: HjpsModelContrib[];
+    providerActions?: HjpsProviderAction[];
     tools?: HjpsToolContrib[];
     commands?: HjpsToolContrib[];
   };

@@ -35,17 +35,61 @@ type ExtensionPermissions struct {
 	FS        string   `json:"fs,omitempty"`
 }
 
+// ExtensionSettingOption describes one choice for a "select" setting field.
+// It unmarshals from either a plain string ("fast") or an object ({"value":"fast","label":"快速"}).
+type ExtensionSettingOption struct {
+	Value string `json:"value"`
+	Label string `json:"label,omitempty"`
+}
+
+// UnmarshalJSON accepts either a JSON string or a {"value","label"} object.
+func (o *ExtensionSettingOption) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*o = ExtensionSettingOption{}
+		return nil
+	}
+	var str string
+	if err := json.Unmarshal(data, &str); err == nil {
+		o.Value = str
+		o.Label = str
+		return nil
+	}
+	var raw struct {
+		Value string `json:"value"`
+		Label string `json:"label"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	o.Value = raw.Value
+	if strings.TrimSpace(raw.Label) != "" {
+		o.Label = raw.Label
+	} else {
+		o.Label = raw.Value
+	}
+	return nil
+}
+
+// DisplayLabel returns the human-readable option label, falling back to Value.
+func (o ExtensionSettingOption) DisplayLabel() string {
+	if strings.TrimSpace(o.Label) != "" {
+		return o.Label
+	}
+	return o.Value
+}
+
 // ExtensionSettingField declares one user-configurable field rendered in the Manager's
 // extension detail page (non-secret values go into prefs.json; secret values go into OS Credential Manager).
 type ExtensionSettingField struct {
-	ID          string   `json:"id"`
-	Label       string   `json:"label"`
-	Type        string   `json:"type,omitempty"` // "text" | "password" | "url" | "select" | "boolean"
-	Placeholder string   `json:"placeholder,omitempty"`
-	Default     string   `json:"default,omitempty"`
-	Options     []string `json:"options,omitempty"`
-	Secret      bool     `json:"secret,omitempty"`
-	Advanced    bool     `json:"advanced,omitempty"`
+	ID          string                   `json:"id"`
+	Label       string                   `json:"label"`
+	Type        string                   `json:"type,omitempty"` // "text" | "password" | "url" | "select" | "boolean"
+	Placeholder string                   `json:"placeholder,omitempty"`
+	Default     string                   `json:"default,omitempty"`
+	Options     []ExtensionSettingOption `json:"options,omitempty"`
+	Secret      bool                     `json:"secret,omitempty"`
+	Advanced    bool                     `json:"advanced,omitempty"`
 }
 
 // ExtensionAuth declares how the extension authenticates (apiKey / oauth / webLogin / mcp / none).

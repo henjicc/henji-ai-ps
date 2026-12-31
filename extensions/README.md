@@ -1,10 +1,18 @@
-# 痕迹AI - PS版 `.hjps` 官方示例扩展
+# 痕迹AI - PS版 扩展（`.hjps`）
 
-本目录包含可直接打包安装的官方 `.hjps` 扩展源码：
+本目录存放内置示例扩展源码。
 
-- `openai-compatible/`：**OpenAI 兼容接口** — 接入任意 OpenAI `/v1/images/generations` 兼容中转或自建生图服务，在创作页直接使用自定义模型。
-- `tapnow-mcp/`：**TapNow MCP** — 通过标准 MCP OAuth 2.1 + PKCE 授权连接 `platform.tapnow.plus/mcp`，在 Photoshop 中调用 TapNow 生图并同步至画布。
-- `ps-layer-tools/`：**PS 图层效率工具** — 零 API 密钥离线运行，在 Photoshop 工具页提供「画布与图层速览」与「规范命名当前图层」。
+## 扩展开发规范（单一权威文档）
+
+完整的 `.hjps` 协议说明、manifest 字段、隔离运行环境限制、生图/工具 API、打包方式与最小可运行示例，均维护在：
+
+- **[扩展开发指南与 AI 提示词](../installer/internal/ui/extension_skill.md)**（管理器「制作扩展」弹窗直接嵌入同一份文档）
+
+## 示例扩展目录
+
+- `openai-compatible/`：连接兼容 OpenAI 格式的生图服务（API Key 认证示例）。
+- `ps-layer-tools/`：离线 Photoshop 图层工具（`ctx.ps` 与工具参数示例）。
+- `tapnow-mcp/`：账号登录型服务商扩展示例。
 
 ## 本地打包 `.hjps`
 
@@ -12,4 +20,4 @@
 pnpm ext:build
 ```
 
-产物输出至 `installer/build/extensions/*.hjps`，在资源管理器中双击 `.hjps` 文件或拖入「痕迹AI - PS版」管理器即可安装，Photoshop 悬浮窗会在 2–3 秒内自动热加载生效。
+打包产物位于 `installer/build/extensions/*.hjps`。双击 `.hjps` 文件或拖入「痕迹AI - PS版」管理器即可安装，Photoshop 悬浮窗会自动加载生效。
