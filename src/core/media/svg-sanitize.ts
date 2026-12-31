@@ -3,6 +3,8 @@
  * dimension normalizer. Runs identically in Adobe UXP, WebView, and Vitest.
  */
 
+import { parseDataUrlHeader } from "./data-url";
+
 export const MAX_SVG_BYTES = 16 * 1024 * 1024;
 export const MAX_SVG_ELEMENTS = 100_000;
 export const MAX_SVG_DEPTH = 128;
@@ -1161,13 +1163,17 @@ export function isSvgBytes(bytes: Uint8Array): boolean {
 }
 
 export function isSvgDataUrl(url: string): boolean {
-  return /^data:image\/svg\+xml(?:[;,]|$)/i.test(url.trim());
+  return parseDataUrlHeader(url)?.mimeType === "image/svg+xml";
 }
 
 export function isSvgUrlHint(url: string): boolean {
   if (!url) return false;
+  // Never trim or run `new URL()` on multi-MB `data:` payloads; inspect only the leading header.
+  const dataHeader = parseDataUrlHeader(url);
+  if (dataHeader) {
+    return dataHeader.mimeType === "image/svg+xml";
+  }
   const trimmed = url.trim();
-  if (isSvgDataUrl(trimmed)) return true;
   try {
     const parsed = new URL(trimmed);
     if (parsed.pathname.toLowerCase().endsWith(".svg")) return true;

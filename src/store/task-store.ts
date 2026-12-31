@@ -25,11 +25,15 @@ import type {
   RegistrationQuality,
   RegistrationResult,
 } from "../core/registration";
+import { isDataUrl } from "../core/media/data-url";
+import { uxp } from "../globals";
 import { pruneTaskHistory } from "./task-history";
 import {
   clearPersistedTaskHistory,
   loadPersistedTaskHistory,
   loadDeferredHistoryAssets,
+  markTaskAsDeferredHistory,
+  registerPersistedTaskDehydrator,
   scheduleTaskHistoryPersistence,
   selectPersistableTaskHistory,
 } from "./task-persistence";
@@ -284,6 +288,86 @@ function docName(doc: any): string {
 }
 
 const blobUrlRevokeListeners = new Set<(url: string) => void>();
+const taskRemoveListeners = new Set<(taskId: string) => void>();
+const activePlacementCounts = new Map<string, number>();
+
+const LARGE_INLINE_DATA_URL_CHARS = 512 * 1024;
+const LARGE_INLINE_BLOB_BYTES = 384 * 1024;
+
+function isDesktopCompanionRuntime(): boolean {
+  return uxp?.versions?.uxp === "desktop-companion";
+}
+
+function trimUrlSafely(raw: string): string {
+  if (!raw) return "";
+  if (raw.charCodeAt(0) > 32 && raw.charCodeAt(raw.length - 1) > 32) {
+    return raw;
+  }
+  return raw.trim();
+}
+
+function hasLargeInMemoryTaskAssets(task: Task): boolean {
+  const blobStore = (
+    globalThis as {
+      __HENJI_BLOB_STORE__?: Map<string, { bytes: Uint8Array; type: string }>;
+    }
+  ).__HENJI_BLOB_STORE__;
+  for (const url of task.resultUrls) {
+    if (isDataUrl(url) && url.length > LARGE_INLINE_DATA_URL_CHARS) {
+      return true;
+    }
+    if (url.startsWith("blob:") && blobStore) {
+      const entry = blobStore.get(url);
+      if (entry && entry.bytes.byteLength > LARGE_INLINE_BLOB_BYTES) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+export function beginTaskPlacement(taskId: string): void {
+  if (!taskId) return;
+  activePlacementCounts.set(
+    taskId,
+    (activePlacementCounts.get(taskId) ?? 0) + 1,
+  );
+}
+
+export function endTaskPlacement(taskId: string): void {
+  if (!taskId) return;
+  const next = (activePlacementCounts.get(taskId) ?? 0) - 1;
+  if (next > 0) {
+    activePlacementCounts.set(taskId, next);
+    return;
+  }
+  activePlacementCounts.delete(taskId);
+  // Dehydration may have been skipped while this placement was active; schedule a
+  // follow-up pass so completed tasks with large inline assets are released once settled.
+  const task = useTaskStore.getState().tasks[taskId];
+  if (
+    task &&
+    task.status === TASK_STATUS_COMPLETED &&
+    !task.deferredHistory &&
+    isDesktopCompanionRuntime() &&
+    hasLargeInMemoryTaskAssets(task)
+  ) {
+    scheduleTaskHistoryMaintenance(useTaskStore.getState().tasks);
+  }
+}
+
+export function isTaskPlacementActive(taskId: string): boolean {
+  return (activePlacementCounts.get(taskId) ?? 0) > 0;
+}
 
 export function addBlobUrlRevokeListener(
   listener: (url: string) => void,
@@ -292,6 +376,25 @@ export function addBlobUrlRevokeListener(
   return () => {
     blobUrlRevokeListeners.delete(listener);
   };
+}
+
+export function addTaskRemoveListener(
+  listener: (taskId: string) => void,
+): () => void {
+  taskRemoveListeners.add(listener);
+  return () => {
+    taskRemoveListeners.delete(listener);
+  };
+}
+
+function notifyTaskRemoved(taskId: string): void {
+  for (const listener of taskRemoveListeners) {
+    try {
+      listener(taskId);
+    } catch {
+      // Ignore cache listener errors.
+    }
+  }
 }
 
 function revokeBlobUrl(url: string): void {
@@ -318,6 +421,7 @@ function revokeRemovedTaskUrls(
   Object.values(previous).forEach((task) => {
     if (!next[task.taskId]) {
       revokeTaskResultUrls(task);
+      notifyTaskRemoved(task.taskId);
       useTaskLiveStore.getState().clearLiveState(task.taskId);
     }
   });
@@ -690,7 +794,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const newUrls: string[] = [];
     const incomingToGlobalIndex = new Map<number, number>();
     urls.forEach((rawUrl, incomingIndex) => {
-      const normalized = typeof rawUrl === "string" ? rawUrl.trim() : "";
+      const normalized = typeof rawUrl === "string" ? trimUrlSafely(rawUrl) : "";
       if (!normalized) return;
       const existingIndex = existingIndexByUrl.get(normalized);
       if (existingIndex !== undefined) {
@@ -868,7 +972,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const seen = new Set<string>(task.resultUrls);
     const finalResultUrls = [...task.resultUrls];
     for (const rawUrl of resultUrls) {
-      const normalized = typeof rawUrl === "string" ? rawUrl.trim() : "";
+      const normalized = typeof rawUrl === "string" ? trimUrlSafely(rawUrl) : "";
       if (!normalized || seen.has(normalized)) continue;
       seen.add(normalized);
       finalResultUrls.push(normalized);
@@ -990,6 +1094,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     delete tasks[taskId];
     set({ tasks, sessions });
     revokeTaskResultUrls(task);
+    notifyTaskRemoved(taskId);
     useTaskLiveStore.getState().clearLiveState(taskId);
     scheduleTaskHistoryMaintenance(tasks);
   },
@@ -1259,3 +1364,87 @@ export async function activateDocument(documentId: number): Promise<void> {
 export function getTasksSorted(tasks: Record<string, Task>): Task[] {
   return Object.values(tasks).sort((a, b) => b.createdAt - a.createdAt);
 }
+
+// Release multi-MB inline result payloads from the companion JS heap once they are
+// safely committed to disk history, reusing `deferredHistory` + `ensureTaskAssets`
+// for on-demand rehydration on placement/save/apply.
+registerPersistedTaskDehydrator((summaries) => {
+  if (!isDesktopCompanionRuntime() || summaries.length === 0) return;
+  const currentTasks = useTaskStore.getState().tasks;
+  let nextTasks: Record<string, Task> | null = null;
+  const urlsToRevoke: string[] = [];
+
+  for (const summary of summaries) {
+    if (
+      !summary.allInlineResultsPersisted ||
+      !summary.allSidecarAssetsPersisted
+    ) {
+      continue;
+    }
+    const live = currentTasks[summary.taskId];
+    if (
+      !live ||
+      live.status !== TASK_STATUS_COMPLETED ||
+      live.deferredHistory ||
+      isTaskPlacementActive(live.taskId) ||
+      !hasLargeInMemoryTaskAssets(live)
+    ) {
+      continue;
+    }
+    const snap = summary.snapshotTask;
+    if (
+      !sameStringArray(live.resultUrls, snap.resultUrls) ||
+      live.registrationReference !== snap.registrationReference ||
+      live.eraseMask !== snap.eraseMask ||
+      live.selectionMask !== snap.selectionMask ||
+      live.referenceImages !== snap.referenceImages
+    ) {
+      continue;
+    }
+
+    const selectedIdx = live.currentSelectedUrl
+      ? live.resultUrls.indexOf(live.currentSelectedUrl)
+      : summary.persistedEntry.selectedResultIndex;
+    const lightResultUrls = summary.persistedEntry.results.map(
+      (result) => result.originalUrl || "",
+    );
+    const lightSelectedUrl =
+      (selectedIdx >= 0 ? lightResultUrls[selectedIdx] : undefined) ??
+      lightResultUrls[0] ??
+      null;
+
+    markTaskAsDeferredHistory(
+      live.taskId,
+      summary.persistedEntry,
+      selectedIdx,
+    );
+
+    for (const u of live.resultUrls) {
+      if (u.startsWith("blob:")) urlsToRevoke.push(u);
+    }
+    if (Array.isArray(live.referenceImages)) {
+      for (const ref of live.referenceImages) {
+        if (ref.url.startsWith("blob:")) urlsToRevoke.push(ref.url);
+      }
+    }
+
+    if (!nextTasks) nextTasks = { ...currentTasks };
+    nextTasks[live.taskId] = {
+      ...live,
+      deferredHistory: true,
+      resultUrls: lightResultUrls,
+      currentSelectedUrl: lightSelectedUrl,
+      registrationReference: null,
+      eraseMask: null,
+      selectionMask: null,
+      ...(summary.persistedEntry.referenceImages !== undefined
+        ? { referenceImages: undefined }
+        : {}),
+    };
+  }
+
+  if (nextTasks) {
+    useTaskStore.setState({ tasks: nextTasks });
+    urlsToRevoke.forEach(revokeBlobUrl);
+  }
+});

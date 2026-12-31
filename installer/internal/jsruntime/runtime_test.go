@@ -77,13 +77,13 @@ func TestRuntimeEndToEndHeadlessHost(t *testing.T) {
 	cacheDir := filepath.Join(tmp, "rt-cache")
 
 	hostSvc, err := companion.NewHostService(companion.Options{
-		ConfigDir: filepath.Join(tmp, "cfg"),
-		DataDir:   filepath.Join(tmp, "data"),
-		TempDir:   filepath.Join(tmp, "tmp"),
-		HomeDir:   tmp,
-		Locale:    "zh-CN",
-		Secrets:   &memSecrets{m: map[string][]byte{}},
-		EmitStatus: func(companion.BridgeStatus) {},
+		ConfigDir:   filepath.Join(tmp, "cfg"),
+		DataDir:     filepath.Join(tmp, "data"),
+		TempDir:     filepath.Join(tmp, "tmp"),
+		HomeDir:     tmp,
+		Locale:      "zh-CN",
+		Secrets:     &memSecrets{m: map[string][]byte{}},
+		EmitStatus:  func(companion.BridgeStatus) {},
 		EmitPsEvent: func(companion.PsEventPayload) {},
 	})
 	if err != nil {
@@ -731,5 +731,275 @@ func TestNativeSuperAccelerationOpsEndToEnd(t *testing.T) {
 		t.Logf("Native super-acceleration E2E: %s", msg.Message)
 	case <-time.After(15 * time.Second):
 		t.Fatal("timed out waiting for native acceleration E2E test")
+	}
+}
+
+func TestLargeDataUrlSnapshotAndSelfHealingInQuickJS(t *testing.T) {
+	bundleJS, dllPath := requireBuildArtifacts(t)
+	if !bytes.Contains(bundleJS, []byte("__HENJI_TEST_HOOKS__")) {
+		t.Skip("host-bundle.js omits __HENJI_TEST_HOOKS__ (stripped in release builds); run pnpm companion:build first")
+	}
+	tmp := t.TempDir()
+	hostSvc, err := companion.NewHostService(companion.Options{
+		ConfigDir:   filepath.Join(tmp, "cfg"),
+		DataDir:     filepath.Join(tmp, "data"),
+		TempDir:     filepath.Join(tmp, "tmp"),
+		HomeDir:     tmp,
+		Locale:      "zh-CN",
+		Secrets:     &memSecrets{m: map[string][]byte{}},
+		EmitStatus:  func(companion.BridgeStatus) {},
+		EmitPsEvent: func(companion.PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer hostSvc.Cleanup()
+
+	var logMu sync.Mutex
+	var oomErr string
+	snapCh := make(chan UIMessage, 32)
+	doneCh := make(chan UIMessage, 4)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	rt, err := Start(ctx, Config{
+		HostService: hostSvc,
+		BundleJS:    bundleJS,
+		DLLPath:     dllPath,
+		CacheDir:    filepath.Join(tmp, "rt-cache"),
+		LogFunc: func(level, msg string) {
+			if strings.Contains(msg, "out of memory") {
+				logMu.Lock()
+				if oomErr == "" {
+					oomErr = msg
+				}
+				logMu.Unlock()
+			}
+		},
+		OnUIMessage: func(msg UIMessage) {
+			switch msg.Kind {
+			case "snapshot":
+				select {
+				case snapCh <- msg:
+				default:
+					select {
+					case <-snapCh:
+					default:
+					}
+					select {
+					case snapCh <- msg:
+					default:
+					}
+				}
+			case "step-ok", "step-err":
+				select {
+				case doneCh <- msg:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer rt.Close()
+
+	// Drain initial snapshot from startup ready handshake.
+	select {
+	case <-snapCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for initial snapshot")
+	}
+
+	type snapTask struct {
+		TaskID          string   `json:"taskId"`
+		Status          string   `json:"status"`
+		Prompt          string   `json:"prompt"`
+		ResultURLs      []string `json:"resultUrls"`
+		FullResultURLs  []string `json:"fullResultUrls"`
+		ResultIsSVG     []bool   `json:"resultIsSvg"`
+		DeferredHistory bool     `json:"deferredHistory"`
+		ThumbnailsReady bool     `json:"thumbnailsReady"`
+	}
+	type snapPayload struct {
+		Tasks []snapTask `json:"tasks"`
+	}
+	waitForSnapshot := func(label string, match func(raw []byte, p snapPayload) bool) (int, snapPayload) {
+		t.Helper()
+		deadline := time.After(5 * time.Second)
+		for {
+			select {
+			case msg := <-snapCh:
+				var p snapPayload
+				if err := json.Unmarshal(msg.Payload, &p); err != nil {
+					t.Fatalf("%s: unmarshal snapshot: %v", label, err)
+				}
+				if match(msg.Payload, p) {
+					return len(msg.Payload), p
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for snapshot: %s", label)
+			}
+		}
+	}
+
+	// 1. Inject a completed task holding a ~41.3 MiB synthetic PNG data URL (31 MiB raw PNG),
+	// verifying that `new URL()` is never called on `data:` URLs and the unpersisted payload
+	// is withheld from the snapshot.
+	injectJS := `
+	(async () => {
+	  const OrigURL = globalThis.URL;
+	  let dataUrlNewUrlCalls = 0;
+	  globalThis.URL = class GuardedURL extends OrigURL {
+	    constructor(input, base) {
+	      if (typeof input === "string" && input.trimStart().slice(0, 5).toLowerCase() === "data:") {
+	        dataUrlNewUrlCalls += 1;
+	      }
+	      super(input, base);
+	    }
+	  };
+	  globalThis.__guardStats = () => dataUrlNewUrlCalls;
+
+	  const basePng = __NATIVE__.encodePng(new Uint8Array(4 * 4 * 4), 4, 4, 4, 1);
+	  const padLen = 31 * 1024 * 1024;
+	  const iendOff = basePng.length - 12;
+	  const out = new Uint8Array(basePng.length + 12 + padLen);
+	  out.set(basePng.subarray(0, iendOff), 0);
+	  out[iendOff] = (padLen >>> 24) & 255;
+	  out[iendOff + 1] = (padLen >>> 16) & 255;
+	  out[iendOff + 2] = (padLen >>> 8) & 255;
+	  out[iendOff + 3] = padLen & 255;
+	  out[iendOff + 4] = 116; out[iendOff + 5] = 101; out[iendOff + 6] = 83; out[iendOff + 7] = 116;
+	  out.set(basePng.subarray(iendOff), iendOff + 12 + padLen);
+	  const bigDataUrl = "data:image/png;base64," + __NATIVE__.bytesToBase64(out);
+	  if (bigDataUrl.length < 41 * 1024 * 1024) {
+	    throw new Error("expected >=41MiB data URL, got " + bigDataUrl.length);
+	  }
+
+	  const hooks = globalThis.__HENJI_TEST_HOOKS__;
+	  if (!hooks) throw new Error("missing __HENJI_TEST_HOOKS__");
+	  hooks.useTaskStore.setState({
+	    tasks: {
+	      big4k: {
+	        taskId: "big4k",
+	        documentId: 1,
+	        documentName: "doc.psd",
+	        tabType: "create",
+	        modelId: "comfyui:minimax-h3",
+	        prompt: "4k pending",
+	        status: "completed",
+	        progress: 100,
+	        estimatedSeconds: 60,
+	        createdAt: Date.now(),
+	        completedAt: Date.now(),
+	        errorMessage: "",
+	        resultUrls: [bigDataUrl],
+	        selectionBounds: null,
+	        feather: 0,
+	        maskMode: "auto",
+	        lastPlacedLayerId: null,
+	        currentSelectedUrl: bigDataUrl,
+	        hasPendingPlacement: false,
+	        isOpen: true,
+	        eraseStencilLayerId: null,
+	        registrationReference: null,
+	        registrationQuality: "precise",
+	        registrationStatus: null,
+	        registrationResult: null,
+	        lastPlacementSettingsKey: null,
+	      },
+	    },
+	  });
+	  __NATIVE__.postToUI(JSON.stringify({ kind: "step-ok", message: "injected" }));
+	})().catch((e) => __NATIVE__.postToUI(JSON.stringify({ kind: "step-err", error: String(e) })));
+	`
+	if err := rt.EvalForTest(ctx, injectJS); err != nil {
+		t.Fatalf("injectJS: %v", err)
+	}
+	if msg := <-doneCh; msg.Kind != "step-ok" {
+		t.Fatalf("inject failed: %s", msg.Error)
+	}
+
+	pendingSize, pendingSnap := waitForSnapshot("unpersisted 41MiB task withheld", func(raw []byte, p snapPayload) bool {
+		return len(p.Tasks) == 1 && p.Tasks[0].TaskID == "big4k" && p.Tasks[0].Prompt == "4k pending"
+	})
+	if pendingSize >= 1<<20 {
+		t.Fatalf("expected unpersisted large data URL to be withheld from snapshot, got %d bytes", pendingSize)
+	}
+	if len(pendingSnap.Tasks[0].ResultURLs) != 1 || pendingSnap.Tasks[0].ResultURLs[0] != "" {
+		t.Fatalf("expected empty pending preview URL, got %+v", pendingSnap.Tasks[0].ResultURLs)
+	}
+	if len(pendingSnap.Tasks[0].ResultIsSVG) != 1 || pendingSnap.Tasks[0].ResultIsSVG[0] {
+		t.Fatalf("expected non-SVG hint, got %+v", pendingSnap.Tasks[0].ResultIsSVG)
+	}
+
+	// 2. Persist history -> triggers new snapshot with henji-asset://history/ URLs and dehydrates store.
+	persistJS := `
+	(async () => {
+	  const hooks = globalThis.__HENJI_TEST_HOOKS__;
+	  await hooks.persistTaskHistoryImmediately(hooks.useTaskStore.getState().tasks, { waitForAssets: true });
+	  const task = hooks.useTaskStore.getState().tasks.big4k;
+	  if (!task.deferredHistory || task.resultUrls[0] !== "") {
+	    throw new Error("expected big4k dehydrated after persist: deferred=" + task.deferredHistory + " len=" + (task.resultUrls[0] || "").length);
+	  }
+	  if (globalThis.__guardStats() !== 0) {
+	    throw new Error("new URL() was called on data: URL " + globalThis.__guardStats() + " times");
+	  }
+	  __NATIVE__.postToUI(JSON.stringify({ kind: "step-ok", message: "persisted" }));
+	})().catch((e) => __NATIVE__.postToUI(JSON.stringify({ kind: "step-err", error: String(e) })));
+	`
+	if err := rt.EvalForTest(ctx, persistJS); err != nil {
+		t.Fatalf("persistJS: %v", err)
+	}
+	if msg := <-doneCh; msg.Kind != "step-ok" {
+		t.Fatalf("persist failed: %s", msg.Error)
+	}
+
+	_, persistedSnap := waitForSnapshot("persisted henji-asset snapshot", func(raw []byte, p snapPayload) bool {
+		return len(p.Tasks) == 1 &&
+			p.Tasks[0].TaskID == "big4k" &&
+			len(p.Tasks[0].ResultURLs) == 1 &&
+			strings.HasPrefix(p.Tasks[0].ResultURLs[0], "henji-asset://history/")
+	})
+	if !persistedSnap.Tasks[0].DeferredHistory || !persistedSnap.Tasks[0].ThumbnailsReady {
+		t.Fatalf("expected deferredHistory+thumbnailsReady after persist, got %+v", persistedSnap.Tasks[0])
+	}
+	if len(persistedSnap.Tasks[0].FullResultURLs) != 1 || !strings.HasPrefix(persistedSnap.Tasks[0].FullResultURLs[0], "henji-asset://history/") {
+		t.Fatalf("expected henji-asset fullResultUrls, got %+v", persistedSnap.Tasks[0].FullResultURLs)
+	}
+
+	// 3. Simulate a one-shot snapshot push failure and confirm self-healing retry delivers the next snapshot.
+	recoverJS := `
+	(() => {
+	  const origPost = __NATIVE__.postToUI;
+	  let failedOnce = false;
+	  __NATIVE__.postToUI = function(raw) {
+	    if (!failedOnce && typeof raw === "string" && raw.includes('"kind":"snapshot"')) {
+	      failedOnce = true;
+	      throw new Error("simulated transient snapshot failure");
+	    }
+	    return origPost.call(this, raw);
+	  };
+	  const store = globalThis.__HENJI_TEST_HOOKS__.useTaskStore;
+	  const cur = store.getState().tasks.big4k;
+	  store.setState({
+	    tasks: {
+	      big4k: { ...cur, prompt: "4k recovered" },
+	    },
+	  });
+	})();
+	`
+	if err := rt.EvalForTest(ctx, recoverJS); err != nil {
+		t.Fatalf("recoverJS: %v", err)
+	}
+	waitForSnapshot("self-healed snapshot after failure", func(raw []byte, p snapPayload) bool {
+		return len(p.Tasks) == 1 && p.Tasks[0].Prompt == "4k recovered"
+	})
+
+	logMu.Lock()
+	defer logMu.Unlock()
+	if oomErr != "" {
+		t.Fatalf("unexpected QuickJS OOM during test: %s", oomErr)
 	}
 }

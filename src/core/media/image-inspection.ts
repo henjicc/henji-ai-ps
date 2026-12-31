@@ -7,6 +7,7 @@
 
 import { Unzlib } from "fflate";
 import { base64ToUint8Array } from "../../infrastructure/comfyui/png-encoder";
+import { parseDataUrlHeader } from "./data-url";
 import { ensureSrgbColorTag } from "./srgb-tagging";
 import {
   decodeUtf8Bytes,
@@ -1253,31 +1254,20 @@ export function inspectImageBytes(
  * Decode either a base64 `data:` URL or a URL-encoded/UTF-8 SVG `data:` URL.
  */
 export function parseAnyDataUrl(input: string): DecodedDataUrl | null {
-  const trimmed = input.trim();
-  if (!/^data:/i.test(trimmed)) return null;
-  const commaIdx = trimmed.indexOf(",");
-  if (commaIdx < 5 || commaIdx > MAX_DATA_URL_HEADER_LEN) return null;
+  const header = parseDataUrlHeader(input);
+  if (!header || header.commaIndex < 5) return null;
+  if (header.commaIndex - header.start > MAX_DATA_URL_HEADER_LEN) return null;
 
-  const meta = trimmed.slice(5, commaIdx);
-  const payload = trimmed.slice(commaIdx + 1);
-  const rawParts = meta.split(";").map((p) => p.trim());
-  const firstPart = (rawParts[0] ?? "").toLowerCase();
-  const isFirstParam =
-    !firstPart ||
-    firstPart === "base64" ||
-    firstPart === "utf8" ||
-    firstPart === "utf-8" ||
-    firstPart.startsWith("charset=");
-  const mimeType = isFirstParam ? "image/png" : firstPart;
+  const mimeType = header.mimeType || "image/png";
   if (
     !mimeType.startsWith("image/") &&
     mimeType !== "application/octet-stream"
   ) {
     return null;
   }
-  const isBase64 = rawParts.some((p) => p.toLowerCase() === "base64");
+  const payload = input.slice(header.commaIndex + 1).trimEnd();
 
-  if (isBase64) {
+  if (header.isBase64) {
     return {
       mimeType,
       bytes: base64ToUint8Array(

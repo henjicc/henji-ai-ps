@@ -6,7 +6,11 @@ import {
 import { photoshop } from "../../globals";
 import { getComfyAllowedHttpOrigins } from "../../infrastructure/comfyui";
 import { getPersistedResultMeta } from "../../store/task-persistence";
-import { useTaskStore } from "../../store/task-store";
+import {
+  beginTaskPlacement,
+  endTaskPlacement,
+  useTaskStore,
+} from "../../store/task-store";
 import { findLayerDecompositionModelById } from "../tools/layer-decomposition/models";
 import {
   globalPlacementChain,
@@ -219,11 +223,13 @@ export function placeToolTaskResult(
   }
 
   const previous = toolPlacementQueues.get(taskId) ?? Promise.resolve();
+  beginTaskPlacement(taskId);
   const run = previous
     .catch(() => undefined)
     .then(() => executeToolTaskPlacement(taskId, options));
 
   const tracked = run.finally(() => {
+    endTaskPlacement(taskId);
     if (activeToolPlacements.get(taskId)?.promise === tracked) {
       activeToolPlacements.delete(taskId);
     }

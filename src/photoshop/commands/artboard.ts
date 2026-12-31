@@ -21,6 +21,7 @@ import {
   downloadLayerFile,
   removeImageTempFile,
 } from "../../infrastructure/filesystem/layer-stack-files";
+import { inferImageExtensionFromUrl, isDataUrl } from "../../core/media/data-url";
 import {
   computeNextArtboardPlacement,
   formatNextArtboardName,
@@ -127,21 +128,7 @@ function getOptionalHistoryControl(
 }
 
 export function inferExtension(url: string): string {
-  if (/^data:image\/svg\+xml/i.test(url)) return "svg";
-  if (/^data:image\/jpe?g/i.test(url)) return "jpg";
-  if (/^data:image\/webp/i.test(url)) return "webp";
-  if (/^data:image\/png/i.test(url)) return "png";
-  try {
-    const u = new URL(url);
-    const p = u.pathname.toLowerCase();
-    const fn = (u.searchParams.get("filename") ?? "").toLowerCase();
-    if (p.endsWith(".svg") || fn.endsWith(".svg")) return "svg";
-    if (p.endsWith(".jpg") || p.endsWith(".jpeg")) return "jpg";
-    if (p.endsWith(".webp")) return "webp";
-  } catch {
-    // default png
-  }
-  return "png";
+  return inferImageExtensionFromUrl(url);
 }
 
 export async function inspectLocalFileMedia(
@@ -153,7 +140,7 @@ export async function inspectLocalFileMedia(
   hasAlpha: boolean;
   isVector: boolean;
 }> {
-  if (/^data:/i.test(urlHint)) {
+  if (isDataUrl(urlHint)) {
     const parsed = parseAnyDataUrl(urlHint);
     if (parsed) {
       const info = inspectImageBytes(parsed.bytes, parsed.mimeType);

@@ -16,15 +16,20 @@ vi.mock("../../photoshop/host", () => ({
   },
   core: {},
 }));
-vi.mock("../../store/task-persistence", () => ({
-  scheduleTaskHistoryPersistence: mocks.scheduleTaskHistoryPersistence,
-  persistTaskCheckpointImmediately: mocks.persistCheckpoint,
-  persistTaskHistoryImmediately: vi.fn(),
-  clearPersistedTaskHistory: vi.fn(),
-  loadPersistedTaskHistory: vi.fn(),
-  loadDeferredHistoryAssets: vi.fn(),
-  selectPersistableTaskHistory: vi.fn(),
-}));
+vi.mock("../../store/task-persistence", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../store/task-persistence")>();
+  return {
+    ...actual,
+    scheduleTaskHistoryPersistence: mocks.scheduleTaskHistoryPersistence,
+    persistTaskCheckpointImmediately: mocks.persistCheckpoint,
+    persistTaskHistoryImmediately: vi.fn(),
+    clearPersistedTaskHistory: vi.fn(),
+    loadPersistedTaskHistory: vi.fn(),
+    loadDeferredHistoryAssets: vi.fn(),
+    selectPersistableTaskHistory: vi.fn(),
+  };
+});
 vi.mock("../../infrastructure/storage", () => ({
   getTaskHistoryPersistenceEnabled: () => true,
   getTaskHistoryRetentionHours: () => 24,

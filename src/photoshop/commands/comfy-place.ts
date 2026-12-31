@@ -31,6 +31,7 @@ import {
   isAllowedLayerImageUrl,
   removeImageTempFile,
 } from "../../infrastructure/filesystem/layer-stack-files";
+import { inferImageExtensionFromUrl } from "../../core/media/data-url";
 import {
   isValidEraseRevealMask,
   resampleGrayscaleMask,
@@ -209,28 +210,7 @@ function findLayerById(
 }
 
 function inferImageExtension(url: string): string {
-  if (/^data:image\/svg\+xml/i.test(url)) return "svg";
-  if (/^data:image\/jpe?g/i.test(url)) return "jpg";
-  if (/^data:image\/webp/i.test(url)) return "webp";
-  if (/^data:image\/png/i.test(url)) return "png";
-  try {
-    const parsed = new URL(url);
-    const pathname = parsed.pathname.toLowerCase();
-    const filenameParam = (parsed.searchParams.get("filename") ?? "").toLowerCase();
-    const formatParam = (parsed.searchParams.get("format") ?? "").toLowerCase();
-    if (
-      pathname.endsWith(".svg") ||
-      filenameParam.endsWith(".svg") ||
-      formatParam === "svg"
-    ) {
-      return "svg";
-    }
-    if (pathname.endsWith(".jpg") || pathname.endsWith(".jpeg")) return "jpg";
-    if (pathname.endsWith(".webp")) return "webp";
-  } catch {
-    // Default to PNG so alpha channels stay intact.
-  }
-  return "png";
+  return inferImageExtensionFromUrl(url);
 }
 
 function validateGrayscaleBuffer(

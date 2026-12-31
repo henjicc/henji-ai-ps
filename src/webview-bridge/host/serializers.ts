@@ -1,5 +1,9 @@
 import { buildCompanionHistoryAssetUrl } from "../../companion/net-proxy";
-import { prepareMediaBytesForPlacement } from "../../core/media/image-inspection";
+import { isDataUrl, parseDataUrlHeader } from "../../core/media/data-url";
+import {
+  parseAnyDataUrl,
+  prepareMediaBytesForPlacement,
+} from "../../core/media/image-inspection";
 import { isSvgUrlHint } from "../../core/media/svg-sanitize";
 import { ModelManager } from "../../core/models/model-manager";
 import type { Model } from "../../core/types";
@@ -14,9 +18,12 @@ import { useTaskLiveStore } from "../../store/task-live-store";
 import {
   getExpectedTaskResultSize,
   getPersistedResultMeta,
+  getPersistedSelectedResultIndex,
+  getTaskResultPersistState,
 } from "../../store/task-persistence";
 import {
   addBlobUrlRevokeListener,
+  addTaskRemoveListener,
   TAB_OUTPAINT,
   TASK_STATUS_RUNNING,
   type Task,
@@ -51,7 +58,15 @@ function isTaskResultSvg(
     if (matched) return true;
   }
   // Trust inspected raster bytes over model option hints once resolved to a concrete non-SVG data URL.
-  if (/^data:image\/(?!svg\+xml(?:[;,]|$))/i.test(previewUrl.trim())) {
+  // Inspect only the leading header (falling back to the raw task URL while previewUrl is pending disk persist).
+  const dataHeader = parseDataUrlHeader(
+    previewUrl || task.resultUrls[index] || "",
+  );
+  if (
+    dataHeader &&
+    dataHeader.mimeType.startsWith("image/") &&
+    dataHeader.mimeType !== "image/svg+xml"
+  ) {
     return false;
   }
   if (VECTOR_ONLY_MODEL_IDS.has(task.modelId)) {
@@ -96,7 +111,71 @@ const blobUrlDataCache = new Map<string, string>();
 const inFlightBlobData = new Map<string, Promise<string>>();
 const companionBlobThumbCache = new Map<string, string>();
 const inFlightCompanionThumbs = new Map<string, Promise<string>>();
+const companionFallbackBlobs = new Map<
+  string,
+  { taskId: string; sourceUrl: string; blobUrl: string }
+>();
 const COMPANION_THUMB_MAX_EDGE = 256;
+// Inline data URLs larger than 512 KiB (~384 KiB binary) are withheld from companion
+// snapshots until persisted to history (or converted to a zero-base64 `blob:` fallback if
+// persistence is disabled/failed), preventing multi-MB JSON serialization OOM in QuickJS.
+export const COMPANION_INLINE_DATA_URL_MAX_CHARS = 512 * 1024;
+
+function releaseCompanionFallbackBlob(slotKey: string): void {
+  const existing = companionFallbackBlobs.get(slotKey);
+  if (!existing) return;
+  companionFallbackBlobs.delete(slotKey);
+  if (existing.blobUrl.startsWith("blob:")) {
+    URL.revokeObjectURL(existing.blobUrl);
+  }
+}
+
+export function evictCompanionTaskPreviewCache(taskId: string): void {
+  if (!taskId) return;
+  const prefix = `${taskId}:`;
+  for (const key of [...companionFallbackBlobs.keys()]) {
+    if (key.startsWith(prefix)) {
+      releaseCompanionFallbackBlob(key);
+    }
+  }
+}
+
+function getOrCreateCompanionFallbackBlobUrl(
+  taskId: string,
+  index: number,
+  sourceUrl: string,
+): string {
+  const slotKey = `${taskId}:${index}`;
+  const existing = companionFallbackBlobs.get(slotKey);
+  if (existing && existing.sourceUrl === sourceUrl) {
+    return existing.blobUrl;
+  }
+  if (existing) {
+    releaseCompanionFallbackBlob(slotKey);
+  }
+  if (
+    typeof URL?.createObjectURL !== "function" ||
+    typeof Blob !== "function"
+  ) {
+    return "";
+  }
+  const parsed = parseAnyDataUrl(sourceUrl);
+  if (!parsed) return "";
+  const buf = (
+    parsed.bytes.byteOffset === 0 &&
+    parsed.bytes.byteLength === parsed.bytes.buffer.byteLength
+      ? parsed.bytes.buffer
+      : parsed.bytes.buffer.slice(
+          parsed.bytes.byteOffset,
+          parsed.bytes.byteOffset + parsed.bytes.byteLength,
+        )
+  ) as ArrayBuffer;
+  const blobUrl = URL.createObjectURL(
+    new Blob([buf], { type: parsed.mimeType || "image/png" }),
+  );
+  companionFallbackBlobs.set(slotKey, { taskId, sourceUrl, blobUrl });
+  return blobUrl;
+}
 
 export function evictPreviewUrlCache(url: string): void {
   if (!url) return;
@@ -111,6 +190,7 @@ export function evictPreviewUrlCache(url: string): void {
 }
 
 addBlobUrlRevokeListener(evictPreviewUrlCache);
+addTaskRemoveListener(evictCompanionTaskPreviewCache);
 
 function isDesktopCompanionRuntime(): boolean {
   return uxp?.versions?.uxp === "desktop-companion";
@@ -255,7 +335,11 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
       : undefined;
   const persistedKey = companion
     ? task.resultUrls
-        .map((_, index) => getPersistedResultMeta(task.taskId, index)?.fileName ?? "")
+        .map((_, index) => {
+          const fileName = getPersistedResultMeta(task.taskId, index)?.fileName;
+          if (fileName) return `f:${fileName}`;
+          return `s:${getTaskResultPersistState(task.taskId, index)}`;
+        })
         .join("|")
     : "";
   const cached = serializedTaskCache.get(task);
@@ -281,6 +365,7 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
         const expectedSize = getExpectedTaskResultSize(task, index);
         const persisted = getPersistedResultMeta(task.taskId, index);
         if (persisted?.fileName) {
+          releaseCompanionFallbackBlob(`${task.taskId}:${index}`);
           const thumb = buildCompanionHistoryAssetUrl(persisted.fileName, {
             maxEdge: COMPANION_THUMB_MAX_EDGE,
             expectedWidth: expectedSize?.width,
@@ -300,6 +385,24 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
           fullList[index] = url;
           return createCompanionBlobThumbnail(url);
         }
+        if (isDataUrl(url) && url.length > COMPANION_INLINE_DATA_URL_MAX_CHARS) {
+          const persistState = getTaskResultPersistState(task.taskId, index);
+          if (persistState === "pending") {
+            allResolved = false;
+            fullList[index] = "";
+            return "";
+          }
+          // Persistence is disabled or failed: expose a zero-base64 `blob:` handle so
+          // Go UI can still render thumbnails/lightbox without serializing multi-MB JSON.
+          const fallbackUrl = getOrCreateCompanionFallbackBlobUrl(
+            task.taskId,
+            index,
+            url,
+          );
+          if (!fallbackUrl) allResolved = false;
+          fullList[index] = fallbackUrl;
+          return fallbackUrl;
+        }
         if (!url) allResolved = false;
         fullList[index] = url;
         return url;
@@ -310,7 +413,7 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
       Boolean(task.deferredHistory) &&
       allResolved &&
       (usedLocalAsset ||
-        previewUrls.every((u) => /^https?:\/\//i.test(u) || /^data:/i.test(u)));
+        previewUrls.every((u) => /^https?:\/\//i.test(u) || isDataUrl(u)));
   } else {
     previewUrls = await Promise.all(
       task.resultUrls.map((url) => resolvePreviewUrl(url)),
@@ -319,9 +422,19 @@ export async function serializeTask(task: Task): Promise<SerializedTask> {
   const resultIsSvg = previewUrls.map((previewUrl, index) =>
     isTaskResultSvg(task, index, previewUrl),
   );
-  const selectedIndex = task.currentSelectedUrl
+  let selectedIndex = task.currentSelectedUrl
     ? task.resultUrls.indexOf(task.currentSelectedUrl)
     : -1;
+  if (selectedIndex === -1 && task.deferredHistory) {
+    const persistedSelected = getPersistedSelectedResultIndex(task.taskId);
+    if (
+      typeof persistedSelected === "number" &&
+      persistedSelected >= 0 &&
+      persistedSelected < task.resultUrls.length
+    ) {
+      selectedIndex = persistedSelected;
+    }
+  }
   const liveState = rawLive
     ? {
         ...(rawLive.phase ? { phase: rawLive.phase } : {}),

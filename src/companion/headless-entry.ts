@@ -15,7 +15,11 @@ import {
 import { getSavedLanguage } from "../infrastructure/storage";
 import { applyPendingPluginResetIfNeeded } from "../infrastructure/storage/plugin-reset";
 import { useAppStore } from "../store/app-store";
-import { clearPersistedTaskHistory } from "../store/task-persistence";
+import {
+  clearPersistedTaskHistory,
+  getPersistedResultMeta,
+  persistTaskHistoryImmediately,
+} from "../store/task-persistence";
 import {
   initializeTaskHistoryPersistence,
   useTaskStore,
@@ -23,6 +27,7 @@ import {
 import {
   attachWebViewHost,
   notifyCanvasStateChanged,
+  scheduleSnapshotBroadcast,
   type UxpWebViewElement,
 } from "../webview-bridge/host";
 import {
@@ -181,6 +186,19 @@ async function bootHeadlessHost(): Promise<void> {
 
   useTaskStore.getState().syncOpenDocuments();
   notifyCanvasStateChanged();
+
+  // Stripped by esbuild in production builds (`MODE=package|zip`); enables real QuickJS
+  // heap-limit and snapshot-recovery verification inside `installer/internal/jsruntime`.
+  if (process.env.NODE_ENV !== "production") {
+    (
+      globalThis as unknown as { __HENJI_TEST_HOOKS__?: unknown }
+    ).__HENJI_TEST_HOOKS__ = {
+      useTaskStore,
+      persistTaskHistoryImmediately,
+      getPersistedResultMeta,
+      scheduleSnapshotBroadcast,
+    };
+  }
 }
 
 void bootHeadlessHost()

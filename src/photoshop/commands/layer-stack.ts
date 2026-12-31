@@ -28,6 +28,7 @@ import type { CancelCheck } from "../../core/types";
 import type { ComfyBlendMode } from "../../core/types/comfyui";
 import type { SelectionBounds } from "../queries/selection";
 import { layerPlacement } from "../../core/layer-stack";
+import { inferImageExtensionFromUrl } from "../../core/media/data-url";
 import { resampleGrayscaleMask } from "../../tools/erase/geometry";
 import {
   downloadLayerFile,
@@ -119,28 +120,7 @@ export interface ImportCompositeLayerStackOptions {
 }
 
 function inferImageExtension(url: string): string {
-  if (/^data:image\/svg\+xml/i.test(url)) return "svg";
-  if (/^data:image\/jpe?g/i.test(url)) return "jpg";
-  if (/^data:image\/webp/i.test(url)) return "webp";
-  if (/^data:image\/png/i.test(url)) return "png";
-  try {
-    const parsed = new URL(url);
-    const pathname = parsed.pathname.toLowerCase();
-    const filenameParam = (parsed.searchParams.get("filename") ?? "").toLowerCase();
-    const formatParam = (parsed.searchParams.get("format") ?? "").toLowerCase();
-    if (
-      pathname.endsWith(".svg") ||
-      filenameParam.endsWith(".svg") ||
-      formatParam === "svg"
-    ) {
-      return "svg";
-    }
-    if (pathname.endsWith(".jpg") || pathname.endsWith(".jpeg")) return "jpg";
-    if (pathname.endsWith(".webp")) return "webp";
-  } catch {
-    // Non-URL strings default to PNG.
-  }
-  return "png";
+  return inferImageExtensionFromUrl(url);
 }
 
 async function applyMaskToImportedLayer(

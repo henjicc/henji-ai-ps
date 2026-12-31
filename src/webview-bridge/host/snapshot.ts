@@ -45,6 +45,7 @@ import { useEraseStore } from "../../store/erase-store";
 import { useHistoryHealth } from "../../store/history-health";
 import { useOutpaintStore } from "../../store/outpaint-store";
 import { useTaskLiveStore } from "../../store/task-live-store";
+import { onPersistedAssetsChanged } from "../../store/task-persistence";
 import { getTasksSorted, useTaskStore } from "../../store/task-store";
 import { useUpscaleStore } from "../../store/upscale-store";
 import { ToolManager } from "../../tools";
@@ -329,65 +330,171 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
   };
 }
 
-let snapshotBuildInFlight = false;
+// Guard against QuickJS OOM aborting microtasks mid-build so `.finally` never runs:
+// any build that has not settled within this window is treated as dead and replaced.
+const SNAPSHOT_BUILD_STALE_MS = 5_000;
+const SNAPSHOT_RETRY_DELAYS_MS = [250, 1_000, 3_000] as const;
+
+let activeBuildId = 0;
+let activeBuildStartedAt = 0;
+let activeBuildWatchdog: ReturnType<typeof setTimeout> | null = null;
 let snapshotBuildDirty = false;
 let snapshotSeq = 0;
 let lastBroadcastSeq = 0;
+let snapshotRetryCount = 0;
+let snapshotRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearActiveBuildWatchdog(): void {
+  if (activeBuildWatchdog !== null) {
+    clearTimeout(activeBuildWatchdog);
+    activeBuildWatchdog = null;
+  }
+}
+
+function clearSnapshotRetryTimer(): void {
+  if (snapshotRetryTimer !== null) {
+    clearTimeout(snapshotRetryTimer);
+    snapshotRetryTimer = null;
+  }
+}
+
+function isBuildActivelyInFlight(): boolean {
+  if (activeBuildId === 0) return false;
+  if (Date.now() - activeBuildStartedAt < SNAPSHOT_BUILD_STALE_MS) {
+    return true;
+  }
+  clearActiveBuildWatchdog();
+  activeBuildId = 0;
+  return false;
+}
+
+function scheduleSnapshotRetry(): void {
+  if (connectedWebViews.size === 0) return;
+  if (snapshotRetryTimer !== null) return;
+  if (snapshotRetryCount >= SNAPSHOT_RETRY_DELAYS_MS.length) return;
+  const delay = SNAPSHOT_RETRY_DELAYS_MS[snapshotRetryCount++];
+  try {
+    snapshotRetryTimer = setTimeout(() => {
+      snapshotRetryTimer = null;
+      runCoalescedSnapshotBroadcast();
+    }, delay);
+  } catch {
+    snapshotRetryTimer = null;
+  }
+}
 
 function runCoalescedSnapshotBroadcast(): void {
   if (connectedWebViews.size === 0) return;
-  if (snapshotBuildInFlight) {
+  if (isBuildActivelyInFlight()) {
     snapshotBuildDirty = true;
     return;
   }
-  snapshotBuildInFlight = true;
-  snapshotBuildDirty = false;
   const seq = ++snapshotSeq;
-  void buildHostSnapshot()
-    .then((snapshot) => {
-      if (seq > lastBroadcastSeq && connectedWebViews.size > 0) {
-        lastBroadcastSeq = seq;
-        broadcast({ kind: "snapshot", payload: snapshot });
-      }
-    })
-    .catch((error) =>
-      console.warn("[WebViewBridge] snapshot build failed:", error),
-    )
-    .finally(() => {
-      snapshotBuildInFlight = false;
-      if (snapshotBuildDirty && connectedWebViews.size > 0) {
-        snapshotBuildDirty = false;
-        runCoalescedSnapshotBroadcast();
-      }
-    });
+  activeBuildId = seq;
+  activeBuildStartedAt = Date.now();
+  snapshotBuildDirty = false;
+  clearActiveBuildWatchdog();
+  try {
+    activeBuildWatchdog = setTimeout(() => {
+      if (activeBuildId !== seq) return;
+      activeBuildWatchdog = null;
+      activeBuildId = 0;
+      console.warn(
+        "[WebViewBridge] snapshot build stalled; resetting in-flight lock",
+      );
+      scheduleSnapshotRetry();
+    }, SNAPSHOT_BUILD_STALE_MS);
+  } catch {
+    activeBuildWatchdog = null;
+  }
+
+  let succeeded = false;
+  try {
+    void buildHostSnapshot()
+      .then((snapshot) => {
+        if (activeBuildId !== seq) return;
+        let delivered = true;
+        if (seq > lastBroadcastSeq && connectedWebViews.size > 0) {
+          delivered = broadcast({ kind: "snapshot", payload: snapshot });
+          if (delivered) {
+            lastBroadcastSeq = seq;
+          }
+        }
+        if (delivered) {
+          succeeded = true;
+          snapshotRetryCount = 0;
+          clearSnapshotRetryTimer();
+        } else {
+          scheduleSnapshotRetry();
+        }
+      })
+      .catch((error) => {
+        if (activeBuildId !== seq) return;
+        console.warn("[WebViewBridge] snapshot build failed:", error);
+        scheduleSnapshotRetry();
+      })
+      .finally(() => {
+        if (activeBuildId !== seq) return;
+        clearActiveBuildWatchdog();
+        activeBuildId = 0;
+        if (succeeded && snapshotBuildDirty && connectedWebViews.size > 0) {
+          snapshotBuildDirty = false;
+          runCoalescedSnapshotBroadcast();
+        }
+      });
+  } catch (error) {
+    if (activeBuildId === seq) {
+      clearActiveBuildWatchdog();
+      activeBuildId = 0;
+    }
+    console.warn("[WebViewBridge] snapshot build threw synchronously:", error);
+    scheduleSnapshotRetry();
+  }
 }
 
 export function pushLatestSnapshotTo(webview: UxpWebViewElement): void {
   const seq = ++snapshotSeq;
-  void buildHostSnapshot()
-    .then((snapshot) => {
-      if (seq >= lastBroadcastSeq) {
-        lastBroadcastSeq = seq;
-        sendTo(webview, { kind: "snapshot", payload: snapshot });
-      }
-    })
-    .catch((error) =>
-      console.warn("[WebViewBridge] initial snapshot failed:", error),
-    );
+  try {
+    void buildHostSnapshot()
+      .then((snapshot) => {
+        if (seq >= lastBroadcastSeq) {
+          if (sendTo(webview, { kind: "snapshot", payload: snapshot })) {
+            lastBroadcastSeq = seq;
+            snapshotRetryCount = 0;
+            clearSnapshotRetryTimer();
+          } else {
+            scheduleSnapshotRetry();
+          }
+        }
+      })
+      .catch((error) => {
+        console.warn("[WebViewBridge] initial snapshot failed:", error);
+        scheduleSnapshotRetry();
+      });
+  } catch (error) {
+    console.warn("[WebViewBridge] initial snapshot threw synchronously:", error);
+    scheduleSnapshotRetry();
+  }
 }
 
 export function scheduleSnapshotBroadcast(): void {
   if (connectedWebViews.size === 0) return;
-  if (snapshotBuildInFlight) {
+  snapshotRetryCount = 0;
+  clearSnapshotRetryTimer();
+  if (isBuildActivelyInFlight()) {
     snapshotBuildDirty = true;
     return;
   }
   if (pushScheduled) return;
   pushScheduled = true;
-  setTimeout(() => {
+  try {
+    setTimeout(() => {
+      pushScheduled = false;
+      runCoalescedSnapshotBroadcast();
+    }, 24);
+  } catch {
     pushScheduled = false;
-    runCoalescedSnapshotBroadcast();
-  }, 24);
+  }
 }
 
 export function ensureStoreSubscriptions(): void {
@@ -401,6 +508,7 @@ export function ensureStoreSubscriptions(): void {
   useOutpaintStore.subscribe(() => scheduleSnapshotBroadcast());
   useUpscaleStore.subscribe(() => scheduleSnapshotBroadcast());
   useHistoryHealth.subscribe(() => scheduleSnapshotBroadcast());
+  onPersistedAssetsChanged(() => scheduleSnapshotBroadcast());
   ModelManager.addListener(() => scheduleSnapshotBroadcast());
   onExtensionsChanged(() => scheduleSnapshotBroadcast());
 

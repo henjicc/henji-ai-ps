@@ -25,12 +25,15 @@ import {
   type PlaceComfyOutputsResult,
 } from "../../photoshop/commands/comfy-place";
 import {
+  beginTaskPlacement,
+  endTaskPlacement,
   useTaskStore,
   getActiveDocumentId,
   TASK_STATUS_COMPLETED,
   TASK_STATUS_RUNNING,
 } from "../../store/task-store";
 import type { RegistrationPlacementStatus, Task } from "../../store/task-store";
+import { ensureTaskAssets } from "./task-assets";
 import {
   REGISTRATION_ROTATION_ENABLED,
   fitPhotometricModel,
@@ -1595,6 +1598,7 @@ export function placeComfyTaskResult(
   }
 
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
+  beginTaskPlacement(task.taskId);
   const queued = previous
     .catch(() => undefined)
     .then(() =>
@@ -1620,6 +1624,7 @@ export function placeComfyTaskResult(
       }),
     );
   const tracked = queued.finally(() => {
+    endTaskPlacement(task.taskId);
     if (inFlightComfyPlacements.get(task.taskId)?.promise === tracked) {
       inFlightComfyPlacements.delete(task.taskId);
     }
@@ -2087,6 +2092,7 @@ export function placeResultForTask(
   }
 
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
+  beginTaskPlacement(task.taskId);
   const queued = previous.catch(() => undefined).then(() =>
     globalPlacementChain.runExclusive(async () => {
       if (isCancelled()) throw new Error("Cancelled");
@@ -2099,6 +2105,7 @@ export function placeResultForTask(
     }),
   );
   const tracked = queued.finally(() => {
+    endTaskPlacement(task.taskId);
     if (inFlightPlacements.get(task.taskId)?.promise === tracked) {
       inFlightPlacements.delete(task.taskId);
     }
@@ -2125,14 +2132,18 @@ export async function autoPlaceFirstResultIfActive(
   isCancelled?: () => boolean,
 ): Promise<boolean> {
   if (isCancelled?.()) return false;
-  const store = useTaskStore.getState?.();
-  const task = store?.tasks?.[taskId];
+  let store = useTaskStore.getState?.();
+  let task = store?.tasks?.[taskId];
   if (!task) return false;
   if (
     task.status !== TASK_STATUS_RUNNING &&
     task.status !== TASK_STATUS_COMPLETED
   ) {
     return false;
+  }
+  if (task.deferredHistory) {
+    task = await ensureTaskAssets(taskId);
+    store = useTaskStore.getState?.();
   }
   const targetUrl = (firstUrl || task.resultUrls[0] || "").trim();
   if (!targetUrl) return false;
@@ -2175,13 +2186,16 @@ export async function autoPlaceFirstResultIfActive(
  */
 export async function autoPlaceIfActive(taskId: string): Promise<void> {
   const store = useTaskStore.getState?.();
-  const task = store?.tasks?.[taskId];
+  let task = store?.tasks?.[taskId];
   if (!task) return;
   if (
     task.status !== TASK_STATUS_COMPLETED &&
     task.status !== TASK_STATUS_RUNNING
   ) {
     return;
+  }
+  if (task.deferredHistory) {
+    task = await ensureTaskAssets(taskId);
   }
   if (!task.resultUrls.length) return;
   if (task.autoPlacedFirst || task.lastPlacedLayerId != null) return;
@@ -2198,6 +2212,7 @@ export function placeResultToNewArtboard(
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
 ): Promise<PlaceImageToArtboardResult> {
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
+  beginTaskPlacement(task.taskId);
   const queued = previous
     .catch(() => undefined)
     .then(() =>
@@ -2237,6 +2252,7 @@ export function placeResultToNewArtboard(
       }),
     );
   const tracked = queued.finally(() => {
+    endTaskPlacement(task.taskId);
     if (placementQueues.get(task.taskId) === tracked) {
       placementQueues.delete(task.taskId);
     }
@@ -2263,6 +2279,7 @@ export function spreadAllResultsToArtboards(
     return existingSpread;
   }
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
+  beginTaskPlacement(task.taskId);
   const queued = previous
     .catch(() => undefined)
     .then(() =>
@@ -2305,6 +2322,7 @@ export function spreadAllResultsToArtboards(
       }),
     );
   const tracked = queued.finally(() => {
+    endTaskPlacement(task.taskId);
     if (inFlightSpreads.get(task.taskId) === tracked) {
       inFlightSpreads.delete(task.taskId);
     }

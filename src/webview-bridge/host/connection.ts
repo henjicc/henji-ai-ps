@@ -135,24 +135,29 @@ export function emitToast(
   broadcast(msg);
 }
 
-export function broadcast(message: HostToWebViewMessage): void {
+export function broadcast(message: HostToWebViewMessage): boolean {
+  let allOk = true;
   for (const [, webview] of connectedWebViews) {
     try {
       webview.postMessage(message);
     } catch (error) {
+      allOk = false;
       console.warn("[WebViewBridge] postMessage failed:", error);
     }
   }
+  return allOk;
 }
 
 export function sendTo(
   webview: UxpWebViewElement,
   message: HostToWebViewMessage,
-): void {
+): boolean {
   try {
     webview.postMessage(message);
+    return true;
   } catch (error) {
     console.warn("[WebViewBridge] postMessage failed:", error);
+    return false;
   }
 }
 

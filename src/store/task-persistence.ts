@@ -11,6 +11,7 @@ import {
 import type { SelectionMask } from "../photoshop/queries/selection";
 import type { StoredTaskReferenceImage, Task } from "./task-store";
 import { base64ToArrayBuffer } from "../shared/utils";
+import { isDataUrl } from "../core/media/data-url";
 import { isSvgBytes, sanitizeSvgBytes } from "../core/media/svg-sanitize";
 import {
   detectCorruptOrNonImagePayload,
@@ -160,8 +161,76 @@ type IndexReadResult =
 
 const deferredHistories = new Map<string, PersistedTask>();
 const persistedResultMeta = new Map<string, PersistedResult[]>();
+const persistedSelectedIndices = new Map<string, number>();
 const invalidAssets = new Set<string>();
+const failedInlineResultSlots = new Set<string>();
+const failedPersistTasks = new Set<string>();
 const inFlightAssetDownloads = new Map<string, Promise<void>>();
+const persistedAssetsListeners = new Set<() => void>();
+
+export type TaskResultPersistState = "persisted" | "pending" | "unavailable";
+
+export interface PersistedTaskCommitSummary {
+  taskId: string;
+  snapshotTask: Task;
+  persistedEntry: PersistedTask;
+  allInlineResultsPersisted: boolean;
+  allSidecarAssetsPersisted: boolean;
+}
+
+type PersistedCommitHandler = (
+  entries: readonly PersistedTaskCommitSummary[],
+) => void;
+
+let persistedCommitHandler: PersistedCommitHandler | null = null;
+
+function notifyPersistedAssetsChanged(): void {
+  for (const listener of persistedAssetsListeners) {
+    try {
+      listener();
+    } catch {
+      // Ignore subscriber errors so persistence I/O never aborts.
+    }
+  }
+}
+
+export function onPersistedAssetsChanged(listener: () => void): () => void {
+  persistedAssetsListeners.add(listener);
+  return () => {
+    persistedAssetsListeners.delete(listener);
+  };
+}
+
+export function registerPersistedTaskDehydrator(
+  handler: PersistedCommitHandler | null,
+): void {
+  persistedCommitHandler = handler;
+}
+
+export function markTaskAsDeferredHistory(
+  taskId: string,
+  persistedEntry: PersistedTask,
+  selectedResultIndex: number,
+): void {
+  deferredHistories.set(taskId, {
+    ...persistedEntry,
+    selectedResultIndex,
+  });
+  persistedSelectedIndices.set(taskId, selectedResultIndex);
+}
+
+function markTasksPersistFailed(tasks: Record<string, Task>): void {
+  let changed = false;
+  for (const taskId of Object.keys(tasks)) {
+    if (!failedPersistTasks.has(taskId)) {
+      failedPersistTasks.add(taskId);
+      changed = true;
+    }
+  }
+  if (changed) {
+    notifyPersistedAssetsChanged();
+  }
+}
 
 export function getPersistedResultMeta(
   taskId: string,
@@ -174,6 +243,31 @@ export function getPersistedResultMeta(
     return { originalUrl: item.originalUrl, mimeType: item.mimeType };
   }
   return item;
+}
+
+export function getPersistedSelectedResultIndex(
+  taskId: string,
+): number | undefined {
+  return persistedSelectedIndices.get(taskId);
+}
+
+export function getTaskResultPersistState(
+  taskId: string,
+  index: number,
+): TaskResultPersistState {
+  if (getPersistedResultMeta(taskId, index)?.fileName) {
+    return "persisted";
+  }
+  if (!getTaskHistoryPersistenceEnabled() || restoreState === "failed") {
+    return "unavailable";
+  }
+  if (
+    failedInlineResultSlots.has(`${taskId}:${index}`) ||
+    failedPersistTasks.has(taskId)
+  ) {
+    return "unavailable";
+  }
+  return "pending";
 }
 
 export function getExpectedTaskResultSize(
@@ -201,12 +295,14 @@ function syncPersistedResultMetaFromTasks(
   tasks: readonly PersistedTask[],
 ): void {
   persistedResultMeta.clear();
+  persistedSelectedIndices.clear();
   for (const entry of tasks) {
     if (!entry?.task?.taskId || !Array.isArray(entry.results)) continue;
     persistedResultMeta.set(
       entry.task.taskId,
       entry.results.map((item) => ({ ...item })),
     );
+    persistedSelectedIndices.set(entry.task.taskId, entry.selectedResultIndex);
   }
 }
 
@@ -357,10 +453,13 @@ function parseDataUrl(
   }
   return {
     mimeType,
-    data: bytes.buffer.slice(
-      bytes.byteOffset,
-      bytes.byteOffset + bytes.byteLength,
-    ) as ArrayBuffer,
+    data: (bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+      ? bytes.buffer
+      : bytes.buffer.slice(
+          bytes.byteOffset,
+          bytes.byteOffset + bytes.byteLength,
+        )) as ArrayBuffer,
   };
 }
 
@@ -378,12 +477,13 @@ function detectImageMime(data: Uint8Array, mimeHint?: string): string {
 function decodeInlineImageSource(
   url: string,
 ): { data: ArrayBuffer; mimeType: string } {
-  const trimmed = url.trim();
-  const inline = parseDataUrl(trimmed);
+  // Parse `data:` URLs without calling `.trim()` on multi-MB strings.
+  const inline = parseDataUrl(url);
   if (inline) return inline;
-  if (/^data:/i.test(trimmed)) {
+  if (isDataUrl(url)) {
     throw new Error("Unsupported inline data URL encoding");
   }
+  const trimmed = url.trim();
   const rawBytes = new Uint8Array(base64ToArrayBuffer(trimmed));
   const { bytes: safeBytes, media } = prepareMediaBytesForPlacement(rawBytes);
   return {
@@ -747,6 +847,7 @@ async function commitIndexNow(
   const keepNames = new Set<string>([HISTORY_INDEX_NAME, HISTORY_BACKUP_NAME]);
   let partial = false;
   const persistedTasks: PersistedTask[] = [];
+  const commitSummaries: PersistedTaskCommitSummary[] = [];
   const pendingRemoteAssets: PendingRemoteAsset[] = [];
 
   for (const task of Object.values(retained)) {
@@ -839,9 +940,15 @@ async function commitIndexNow(
               prevResult,
             );
             results.push(persisted);
-            if (persisted.fileName) keepNames.add(persisted.fileName);
+            if (persisted.fileName) {
+              keepNames.add(persisted.fileName);
+              failedInlineResultSlots.delete(`${task.taskId}:${index}`);
+            } else {
+              failedInlineResultSlots.add(`${task.taskId}:${index}`);
+            }
           } catch (error) {
             partial = true;
+            failedInlineResultSlots.add(`${task.taskId}:${index}`);
             console.warn("[TaskHistory] result cache failed", {
               taskId: task.taskId,
               index,
@@ -1022,7 +1129,7 @@ async function commitIndexNow(
       ...taskData
     } = task;
 
-    persistedTasks.push({
+    const persistedEntry: PersistedTask = {
       checkpointFileName,
       task: taskData,
       results,
@@ -1031,7 +1138,38 @@ async function commitIndexNow(
       eraseMask,
       selectionMask,
       ...(referenceImages !== undefined ? { referenceImages } : {}),
-    });
+    };
+    persistedTasks.push(persistedEntry);
+
+    if (!deferred) {
+      const allInlineResultsPersisted = task.resultUrls.every((url, index) => {
+        if (!url || /^https?:/i.test(url)) return true;
+        const fileName = results[index]?.fileName;
+        return Boolean(fileName && !invalidAssets.has(fileName));
+      });
+      const regOk =
+        !task.registrationReference ||
+        (Boolean(registrationReference?.dataFileName) &&
+          (!task.registrationReference.validMask ||
+            Boolean(registrationReference?.validMaskFileName)));
+      const eraseOk = !task.eraseMask || Boolean(eraseMask?.dataFileName);
+      const selOk = !task.selectionMask || Boolean(selectionMask?.dataFileName);
+      const refsOk =
+        !Array.isArray(task.referenceImages) ||
+        (Array.isArray(referenceImages) &&
+          referenceImages.length === task.referenceImages.length &&
+          task.referenceImages.every((ref, index) => {
+            if (!ref.url || /^https?:/i.test(ref.url)) return true;
+            return Boolean(referenceImages?.[index]?.fileName);
+          }));
+      commitSummaries.push({
+        taskId: task.taskId,
+        snapshotTask: task,
+        persistedEntry,
+        allInlineResultsPersisted,
+        allSidecarAssetsPersisted: regOk && eraseOk && selOk && refsOk,
+      });
+    }
   }
 
   const history: PersistedHistory = {
@@ -1123,6 +1261,12 @@ async function commitIndexNow(
   for (const id of deferredHistories.keys()) {
     if (!persistedIds.has(id)) deferredHistories.delete(id);
   }
+  failedPersistTasks.clear();
+  for (const slotKey of failedInlineResultSlots) {
+    const sep = slotKey.lastIndexOf(":");
+    const slotTaskId = sep >= 0 ? slotKey.slice(0, sep) : slotKey;
+    if (!persistedIds.has(slotTaskId)) failedInlineResultSlots.delete(slotKey);
+  }
   for (const name of invalidAssets) {
     if (!keepNames.has(name)) invalidAssets.delete(name);
   }
@@ -1139,6 +1283,14 @@ async function commitIndexNow(
   );
   reportHistoryIssue(partial ? "partial" : null);
   useHistoryHealth.setState({ cacheBytes: await computeFolderBytes(folder) });
+  if (persistedCommitHandler && commitSummaries.length > 0) {
+    try {
+      persistedCommitHandler(commitSummaries);
+    } catch (error) {
+      console.warn("[TaskHistory] post-commit dehydrator failed", error);
+    }
+  }
+  notifyPersistedAssetsChanged();
   return { pendingRemoteAssets, epoch: historyOperationVersion };
 }
 
@@ -1274,6 +1426,7 @@ function scheduleRemoteAssetCaching(
         useHistoryHealth.setState({
           cacheBytes: await computeFolderBytes(folder),
         });
+        notifyPersistedAssetsChanged();
       });
     })().finally(() => {
       if (inFlightAssetDownloads.get(key) === job) {
@@ -1307,6 +1460,7 @@ export async function persistTaskCheckpointImmediately(
     return await commitIndexNow(tasks);
   }).catch((error) => {
     reportHistoryIssue("save");
+    markTasksPersistFailed(tasks);
     throw error;
   });
   void scheduleRemoteAssetCaching(
@@ -1332,6 +1486,7 @@ export async function persistTaskHistoryImmediately(
     return await commitIndexNow(tasks);
   }).catch((error) => {
     reportHistoryIssue("save");
+    markTasksPersistFailed(tasks);
     throw error;
   });
   const caching = scheduleRemoteAssetCaching(
@@ -1763,6 +1918,9 @@ export async function loadPersistedTaskHistory(
       const restored: Record<string, Task> = {};
       deferredHistories.clear();
       persistedResultMeta.clear();
+      persistedSelectedIndices.clear();
+      failedInlineResultSlots.clear();
+      failedPersistTasks.clear();
       for (const persisted of history.tasks) {
         if (
           !persisted?.task?.taskId ||
@@ -1967,9 +2125,14 @@ export async function loadPersistedTaskHistory(
           persisted.task.taskId,
           persisted.results.map((item) => ({ ...item })),
         );
+        persistedSelectedIndices.set(
+          persisted.task.taskId,
+          persisted.selectedResultIndex,
+        );
       }
       markReady();
       reportHistoryIssue(partial ? "partial" : null);
+      notifyPersistedAssetsChanged();
       console.log("[TaskHistory] restored", {
         tasks: Object.keys(restored).length,
         retentionHours: getTaskHistoryRetentionHours(),
@@ -1979,6 +2142,7 @@ export async function loadPersistedTaskHistory(
       if (historyOperationVersion === operationVersion) {
         restoreState = "failed";
         reportHistoryIssue("restore");
+        notifyPersistedAssetsChanged();
       }
       console.warn(
         "[TaskHistory] restore failed",
@@ -2113,6 +2277,7 @@ export function scheduleTaskHistoryPersistence(
       })
       .catch((error) => {
         reportHistoryIssue("save");
+        markTasksPersistFailed(snapshot);
         console.warn(
           "[TaskHistory] persist failed",
           error instanceof Error ? error.message : String(error),
@@ -2144,7 +2309,11 @@ export async function clearPersistedTaskHistory(): Promise<void> {
       useHistoryHealth.setState({ cacheBytes: 0 });
       deferredHistories.clear();
       persistedResultMeta.clear();
+      persistedSelectedIndices.clear();
       invalidAssets.clear();
+      failedInlineResultSlots.clear();
+      failedPersistTasks.clear();
+      notifyPersistedAssetsChanged();
     } catch (error) {
       if (historyOperationVersion === operationVersion) {
         restoreState = "failed";

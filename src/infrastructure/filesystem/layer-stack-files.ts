@@ -9,6 +9,7 @@ import {
   parseAnyDataUrl,
   prepareMediaBytesForPlacement,
 } from "../../core/media/image-inspection";
+import { parseDataUrlHeader } from "../../core/media/data-url";
 
 export async function createImageTempFile(extension: string) {
   const folder = await uxp.storage.localFileSystem.getTemporaryFolder();
@@ -56,23 +57,14 @@ function normalizeHttpOrigin(candidate: string): string | null {
 const MAX_DATA_URL_HEADER_LEN = 512;
 
 function isSupportedDataUrl(url: string): boolean {
-  if (!/^data:/i.test(url)) return false;
-  const commaIndex = url.indexOf(",");
-  if (commaIndex < 5 || commaIndex > MAX_DATA_URL_HEADER_LEN) return false;
-  const meta = url.slice(5, commaIndex);
-  const rawParts = meta.split(";").map((part) => part.trim().toLowerCase());
-  const first = rawParts[0] ?? "";
-  const isFirstParam =
-    !first ||
-    first === "base64" ||
-    first === "utf8" ||
-    first === "utf-8" ||
-    first.startsWith("charset=");
-  const mime = isFirstParam ? "image/png" : first;
+  const header = parseDataUrlHeader(url);
+  if (!header || header.start !== 0 || header.commaIndex < 5) return false;
+  if (header.commaIndex > MAX_DATA_URL_HEADER_LEN) return false;
+  const mime = header.mimeType || "image/png";
   if (!mime.startsWith("image/") && mime !== "application/octet-stream") {
     return false;
   }
-  if (rawParts.includes("base64")) return true;
+  if (header.isBase64) return true;
   return mime === "image/svg+xml";
 }
 

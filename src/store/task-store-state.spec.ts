@@ -12,12 +12,16 @@ vi.mock("../photoshop/host", () => ({
   core: { executeAsModal: vi.fn() },
 }));
 
-vi.mock("./task-persistence", () => ({
-  clearPersistedTaskHistory: persistence.clear,
-  loadPersistedTaskHistory: vi.fn(() => Promise.resolve({})),
-  scheduleTaskHistoryPersistence: persistence.schedule,
-  selectPersistableTaskHistory: vi.fn((tasks: Record<string, Task>) => tasks),
-}));
+vi.mock("./task-persistence", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./task-persistence")>();
+  return {
+    ...actual,
+    clearPersistedTaskHistory: persistence.clear,
+    loadPersistedTaskHistory: vi.fn(() => Promise.resolve({})),
+    scheduleTaskHistoryPersistence: persistence.schedule,
+    selectPersistableTaskHistory: vi.fn((tasks: Record<string, Task>) => tasks),
+  };
+});
 
 vi.mock("../infrastructure/storage", () => ({
   getTaskHistoryPersistenceEnabled: () => persistence.enabled,
