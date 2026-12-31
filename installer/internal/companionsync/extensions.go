@@ -55,10 +55,24 @@ type ExtensionAuth struct {
 	CookieDomains []string `json:"cookieDomains,omitempty"`
 }
 
+// ExtensionProviderContrib declares the AI service provider metadata contributed by an extension.
+type ExtensionProviderContrib struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	DynamicModels bool   `json:"dynamicModels,omitempty"`
+}
+
+// ExtensionProviderAction declares one manager-only action button (e.g. balance/status check).
+type ExtensionProviderAction struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // ExtensionModelContrib describes one model exposed by a provider extension.
 type ExtensionModelContrib struct {
 	ID                string         `json:"id"`
 	Name              string         `json:"name"`
+	Kind              string         `json:"kind,omitempty"` // "image" | "upscale" | "outpaint" | "erase"
 	Capabilities      any            `json:"capabilities,omitempty"` // []string or map[string]any
 	SupportedRatios   []string       `json:"supportedRatios,omitempty"`
 	ResolutionOptions []string       `json:"resolutionOptions,omitempty"`
@@ -75,29 +89,26 @@ type ExtensionToolContrib struct {
 	Parameters  []map[string]any `json:"parameters,omitempty"`
 }
 
-// ExtensionContributes summarizes providers, models, tools, and PS commands in a .hjps manifest.
+// ExtensionContributes summarizes providers, models, providerActions, tools, and PS commands in a .hjps manifest.
 type ExtensionContributes struct {
-	Provider *struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	} `json:"provider,omitempty"`
-	Models   []ExtensionModelContrib `json:"models,omitempty"`
-	Tools    []ExtensionToolContrib  `json:"tools,omitempty"`
-	Commands []ExtensionToolContrib  `json:"commands,omitempty"`
+	Provider        *ExtensionProviderContrib `json:"provider,omitempty"`
+	Models          []ExtensionModelContrib   `json:"models,omitempty"`
+	ProviderActions []ExtensionProviderAction `json:"providerActions,omitempty"`
+	Tools           []ExtensionToolContrib    `json:"tools,omitempty"`
+	Commands        []ExtensionToolContrib    `json:"commands,omitempty"`
 }
 
 // ExtensionManifest is the parsed manifest.json inside a .hjps package.
 type ExtensionManifest struct {
-	SchemaVersion int                  `json:"schemaVersion,omitempty"`
-	ID            string               `json:"id"`
-	Name          string               `json:"name"`
-	Version       string               `json:"version"`
-	Author        string               `json:"author,omitempty"`
-	Description   string               `json:"description,omitempty"`
-	Homepage      string               `json:"homepage,omitempty"`
-	Entry         string               `json:"entry,omitempty"`
-	Icon          string               `json:"icon,omitempty"`
-	Trust         string               `json:"trust,omitempty"` // "official" | "third-party"
+	SchemaVersion int                     `json:"schemaVersion,omitempty"`
+	ID            string                  `json:"id"`
+	Name          string                  `json:"name"`
+	Version       string                  `json:"version"`
+	Author        string                  `json:"author,omitempty"`
+	Description   string                  `json:"description,omitempty"`
+	Homepage      string                  `json:"homepage,omitempty"`
+	Entry         string                  `json:"entry,omitempty"`
+	Icon          string                  `json:"icon,omitempty"`
 	Auth          ExtensionAuth           `json:"auth,omitempty"`
 	Settings      []ExtensionSettingField `json:"settings,omitempty"`
 	Permissions   ExtensionPermissions    `json:"permissions,omitempty"`
@@ -288,6 +299,24 @@ func ExtensionSecretKey(extID, fieldID string) string {
 	return "ext_secret_" + strings.ToLower(strings.TrimSpace(extID)) + "_" + strings.ToLower(strings.TrimSpace(fieldID))
 }
 
+// ExtensionModelFullID returns the unified hidden_models ID for an extension model:
+// "ext:<extId>:<modelId>" (modelId may contain "/" and ":").
+func ExtensionModelFullID(extID, modelID string) string {
+	return "ext:" + strings.ToLower(strings.TrimSpace(extID)) + ":" + strings.TrimSpace(modelID)
+}
+
+func validateExtensionSecretKey(extID, fieldID string) (string, string, error) {
+	cleanID := strings.ToLower(strings.TrimSpace(extID))
+	cleanField := strings.ToLower(strings.TrimSpace(fieldID))
+	if !validExtensionIDRe.MatchString(cleanID) {
+		return "", "", fmt.Errorf("无效的扩展标识：%q", extID)
+	}
+	if cleanField == "" || len(cleanField) > 64 || strings.ContainsAny(cleanField, "/\\ \t\r\n") {
+		return "", "", fmt.Errorf("无效的扩展密钥标识：%s/%s", extID, fieldID)
+	}
+	return cleanID, cleanField, nil
+}
+
 // GetExtensionConfig reads non-secret key/value settings for extID from shared prefs.json.
 func (s *Store) GetExtensionConfig(extID string) map[string]string {
 	out := map[string]string{}
@@ -328,29 +357,40 @@ func (s *Store) SaveExtensionConfig(extID string, cfg map[string]string) error {
 	return s.writePrefsLocked(prefs)
 }
 
-// GetExtensionSecret retrieves a scoped secret (e.g. apiKey or web_cookies) for extID.
-func (s *Store) GetExtensionSecret(extID, fieldID string) string {
-	cleanID := strings.ToLower(strings.TrimSpace(extID))
-	cleanField := strings.ToLower(strings.TrimSpace(fieldID))
-	if s == nil || s.secrets == nil || !validExtensionIDRe.MatchString(cleanID) || cleanField == "" {
-		return ""
+// GetExtensionSecretRaw reads a scoped raw secret for extID (including host-managed keys like
+// oauth_token and web_cookies). Intended for trusted host layers such as exthost.Manager.
+func (s *Store) GetExtensionSecretRaw(extID, fieldID string) (string, error) {
+	cleanID, cleanField, err := validateExtensionSecretKey(extID, fieldID)
+	if err != nil {
+		return "", err
+	}
+	if s == nil || s.secrets == nil {
+		return "", nil
 	}
 	raw, err := s.secrets.Get(ExtensionSecretKey(cleanID, cleanField))
 	if err != nil {
+		return "", nil
+	}
+	return string(raw), nil
+}
+
+// GetExtensionSecret retrieves a scoped secret (e.g. apiKey or web_cookies) for extID.
+func (s *Store) GetExtensionSecret(extID, fieldID string) string {
+	val, err := s.GetExtensionSecretRaw(extID, fieldID)
+	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(string(raw))
+	return strings.TrimSpace(val)
 }
 
 // SaveExtensionSecret stores or removes a scoped secret for extID in the OS credential store.
 func (s *Store) SaveExtensionSecret(extID, fieldID, value string) error {
-	cleanID := strings.ToLower(strings.TrimSpace(extID))
-	cleanField := strings.ToLower(strings.TrimSpace(fieldID))
+	cleanID, cleanField, err := validateExtensionSecretKey(extID, fieldID)
+	if err != nil {
+		return err
+	}
 	if s == nil || s.secrets == nil {
 		return nil
-	}
-	if !validExtensionIDRe.MatchString(cleanID) || cleanField == "" {
-		return fmt.Errorf("无效的扩展密钥标识：%s/%s", extID, fieldID)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -562,9 +602,6 @@ func parseManifestFromZip(zr *zip.Reader) (ExtensionManifest, error) {
 	m.Entry = strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(m.Entry)), "./")
 	if m.Entry == "" {
 		m.Entry = extensionDefaultEntryPoint
-	}
-	if m.Trust != "official" {
-		m.Trust = "third-party"
 	}
 
 	if !validExtensionIDRe.MatchString(m.ID) {

@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"runtime"
@@ -23,6 +24,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/datareset"
 	"github.com/henjicc/henji-ai-ps/installer/internal/devsource"
 	"github.com/henjicc/henji-ai-ps/installer/internal/downloader"
+	"github.com/henjicc/henji-ai-ps/installer/internal/exthost"
 	"github.com/henjicc/henji-ai-ps/installer/internal/manifest"
 	"github.com/henjicc/henji-ai-ps/installer/internal/matcher"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdeploy"
@@ -89,6 +91,7 @@ type App struct {
 
 	// Services & Extensions tab (synced with PS companion prefs.json + OS Credential Manager)
 	SyncStore              *companionsync.Store
+	ExtHost                *exthost.Manager
 	ServiceSection         *mui.Signal[string] // "prov:<id>" | "ext:<id>"
 	ServiceSubTab          *mui.Signal[string] // "image" | "llm"
 	ServiceOtherModelsOpen *mui.Signal[bool]
@@ -98,6 +101,7 @@ type App struct {
 	ServiceHiddenImages    *mui.Signal[map[string]bool]
 	ServiceDisabledLLMs    *mui.Signal[map[string]bool]
 	Extensions             *mui.Signal[[]companionsync.InstalledExtension]
+	ExtRuntimeRev          *mui.Signal[int]
 	ExtInstallOpen         *mui.Signal[bool]
 	ExtInstallPreview      *mui.Signal[*companionsync.ExtensionArchivePreview]
 	ExtInstallError        *mui.Signal[string]
@@ -109,6 +113,11 @@ type App struct {
 	ExtWebLoginBusy        *mui.Signal[bool]
 	ExtWebLoginRev         *mui.Signal[int]
 	lastLoadedServiceProv  string
+	extStateMu             sync.Mutex
+	extStates              map[string]*extRuntimeState
+	extRefreshFn           func(ctx context.Context, spec exthost.ExtensionSpec) (*exthost.ModelCache, error)
+	extInvokeFn            func(ctx context.Context, spec exthost.ExtensionSpec, fnName string, argsJSON json.RawMessage) (json.RawMessage, error)
+	extEvictFn             func(extID string)
 	pendingExtMu           sync.Mutex
 	pendingExtPath         string
 	pendingExtOnce         sync.Once
@@ -282,6 +291,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		ServiceHiddenImages:    mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
 		ServiceDisabledLLMs:    mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
 		Extensions:             mui.NewSignalFunc[[]companionsync.InstalledExtension](nil, nil),
+		ExtRuntimeRev:          mui.NewSignal(0),
 		ExtInstallOpen:         mui.NewSignal(false),
 		ExtInstallPreview:      mui.NewSignal[*companionsync.ExtensionArchivePreview](nil),
 		ExtInstallError:        mui.NewSignal(""),
@@ -292,6 +302,7 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		ExtFieldReveal:         map[string]*mui.Signal[bool]{},
 		ExtWebLoginBusy:        mui.NewSignal(false),
 		ExtWebLoginRev:         mui.NewSignal(0),
+		extStates:              map[string]*extRuntimeState{},
 		HomeUseAPI:             mui.NewSignal(true),
 		HomeUseComfy:           mui.NewSignal(false),
 		HomeWorkflowID:         mui.NewSignal(""),
@@ -1264,6 +1275,9 @@ func (a *App) renderTopBar(c *mui.Context) {
 							OnClick(func() {
 								if tID == "services" {
 									a.RefreshServices()
+									if sec := a.ServiceSection.Peek(); strings.HasPrefix(sec, "ext:") {
+										a.onEnterExtensionDetail(c, strings.TrimPrefix(sec, "ext:"))
+									}
 								}
 								a.ActiveTab.Set(tID)
 							}).

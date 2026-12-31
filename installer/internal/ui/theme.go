@@ -850,3 +850,36 @@ func renderGroupDivider() {
 		mui.Box().Style(s.Width(s.Fill), s.Height(1), s.Background(ColRowDivider))
 	})
 }
+
+func renderSmallSpinner(size float32, col s.Color) mui.Element {
+	if size <= 0 {
+		size = 14
+	}
+	el := mui.Box().Style(s.Width(size), s.Height(size), s.NoShrink(true))
+	el.Draw(func(pt *mui.Painter, r mui.Rect) {
+		cx := r.X + r.W/2
+		cy := r.Y + r.H/2
+		strokeW := max(float32(1.4), min(float32(2.0), size*0.14))
+		rad := min(r.W, r.H)/2 - strokeW*0.5 - 0.5
+		if rad < 2.2 {
+			rad = 2.2
+		}
+		var track mui.Path
+		track.Circle(cx, cy, rad)
+		pt.StrokePath(&track, strokeW, col.Alpha(0.24))
+
+		deg := float32(0)
+		if !pt.ReduceMotion() {
+			const periodMs = 850.0
+			ms := float64(pt.Now().UnixMilli() % int64(periodMs))
+			deg = float32(ms / periodMs * 360.0)
+			pt.AnimationFrame()
+		}
+		var arc mui.Path
+		arc.Circle(cx, cy, rad).Cap(mui.RoundCap).Trim(0, 0.30)
+		pt.Transform(mui.Rotation(deg).Around(cx, cy), func() {
+			pt.StrokePath(&arc, strokeW, col)
+		})
+	})
+	return el
+}

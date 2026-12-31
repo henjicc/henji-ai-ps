@@ -198,3 +198,96 @@ func TestExtensionInspectInstallToggleUninstallAndZipSlip(t *testing.T) {
 		t.Fatalf("expected empty extension list after uninstall, got %+v", exts)
 	}
 }
+
+func TestExtensionManifestNewFieldsTrustIgnoredAndHiddenModelID(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "companion")
+	st := NewStore(cfgDir, filepath.Join(tmp, "extensions"), newMemSecrets())
+
+	pkg := makeSyntheticHJPS(t, tmp, "dyn.hjps", map[string]string{
+		"manifest.json": `{
+			"schemaVersion": 1,
+			"id": "acme.ext",
+			"name": "Acme",
+			"version": "1.2.0",
+			"author": "Acme Studio",
+			"trust": "official",
+			"contributes": {
+				"provider": { "id": "acme", "name": "Acme", "dynamicModels": true },
+				"models": [
+					{ "id": "org/gen:v2", "name": "Gen V2", "kind": "image" },
+					{ "id": "org/up:4x", "name": "Upscale 4x", "kind": "upscale" },
+					{ "id": "org/out:1", "name": "Outpaint", "kind": "outpaint" },
+					{ "id": "org/erase:1", "name": "Erase", "kind": "erase" }
+				],
+				"providerActions": [
+					{ "id": "balance", "name": "查询余额" },
+					{ "id": "status", "name": "检查状态" }
+				]
+			}
+		}`,
+		"connector.js": `export default {};`,
+	})
+
+	prev, err := st.InspectArchive(pkg)
+	if err != nil {
+		t.Fatalf("InspectArchive: %v", err)
+	}
+	m := prev.Manifest
+	if m.Contributes.Provider == nil || !m.Contributes.Provider.DynamicModels {
+		t.Fatalf("expected provider.dynamicModels=true, got %+v", m.Contributes.Provider)
+	}
+	if len(m.Contributes.Models) != 4 || m.Contributes.Models[1].Kind != "upscale" || m.Contributes.Models[2].Kind != "outpaint" || m.Contributes.Models[3].Kind != "erase" {
+		t.Fatalf("unexpected models kinds: %+v", m.Contributes.Models)
+	}
+	if len(m.Contributes.ProviderActions) != 2 || m.Contributes.ProviderActions[0].ID != "balance" || m.Contributes.ProviderActions[1].ID != "status" {
+		t.Fatalf("unexpected providerActions: %+v", m.Contributes.ProviderActions)
+	}
+
+	fullA := ExtensionModelFullID("acme.ext", "org/gen:v2")
+	fullB := ExtensionModelFullID("acme.ext", "org/up:4x")
+	if fullA != "ext:acme.ext:org/gen:v2" || fullB != "ext:acme.ext:org/up:4x" {
+		t.Fatalf("unexpected full IDs: %q, %q", fullA, fullB)
+	}
+	if err := st.SetImageModelsEnabled([]string{fullA, fullB}, false); err != nil {
+		t.Fatalf("SetImageModelsEnabled(false): %v", err)
+	}
+	hidden := st.HiddenImageModels()
+	if !hidden[fullA] || !hidden[fullB] {
+		t.Fatalf("expected both extension models hidden, got %+v", hidden)
+	}
+
+	// Verify exact JSON array written to prefs.json matches companion hidden_models contract.
+	rawPrefs, err := os.ReadFile(filepath.Join(cfgDir, "prefs.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prefs map[string]string
+	if err := json.Unmarshal(rawPrefs, &prefs); err != nil {
+		t.Fatal(err)
+	}
+	var persistedIDs []string
+	if err := json.Unmarshal([]byte(prefs["hidden_models"]), &persistedIDs); err != nil {
+		t.Fatal(err)
+	}
+	foundA, foundB := false, false
+	for _, id := range persistedIDs {
+		if id == fullA {
+			foundA = true
+		}
+		if id == fullB {
+			foundB = true
+		}
+	}
+	if !foundA || !foundB {
+		t.Fatalf("persisted hidden_models missing extension IDs: %+v", persistedIDs)
+	}
+
+	if err := st.SetImageModelEnabled(fullA, true); err != nil {
+		t.Fatalf("SetImageModelEnabled(true): %v", err)
+	}
+	hidden = st.HiddenImageModels()
+	if hidden[fullA] || !hidden[fullB] {
+		t.Fatalf("expected only %s hidden after re-enabling %s", fullB, fullA)
+	}
+}

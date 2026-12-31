@@ -308,6 +308,12 @@ func runMainManager(devCfg devsource.Config, selfExe string, afterInstall, after
 	}
 
 	app := ui.NewApp(devCfg, payload, false)
+	qjsPath, qjsGzip := "", embeddedQjsDLLGzip()
+	if len(qjsGzip) == 0 {
+		qjsPath, qjsGzip = findLocalQjsArtifact(selfExe)
+	}
+	app.InitExtHost(qjsPath, qjsGzip)
+	defer app.Close()
 	app.ReleaseSingleInstance = releaseCurrentLock
 	app.ReacquireSingleInstance = reacquireCurrentLock
 	if afterUpdate {
@@ -542,6 +548,52 @@ func findLocalBridgeArtifact(selfExe string) string {
 
 func findLocalCompanionArtifact(selfExe, filename string) string {
 	return findLocalCompanionPath(selfExe, filename, false)
+}
+
+func findLocalQjsArtifact(selfExe string) (dllPath string, dllGzip []byte) {
+	rawName, gzName := "henji_qjs.dll", "henji_qjs.dll.gz"
+	if runtime.GOOS == "darwin" {
+		rawName, gzName = "libhenji_qjs.dylib", "libhenji_qjs.dylib.gz"
+	}
+	var candidates []string
+	if envPath := strings.TrimSpace(os.Getenv("HENJI_QJS_DLL")); envPath != "" {
+		candidates = append(candidates, envPath)
+	}
+	if strings.TrimSpace(selfExe) != "" {
+		dir := filepath.Dir(selfExe)
+		candidates = append(candidates,
+			filepath.Join(dir, "qjs", rawName),
+			filepath.Join(dir, rawName),
+			filepath.Join(dir, "..", "build", "qjs", rawName),
+			filepath.Join(dir, "cmd", "companion", "payload", gzName),
+			filepath.Join(dir, "..", "cmd", "companion", "payload", gzName),
+		)
+	}
+	if wd, err := os.Getwd(); err == nil {
+		candidates = append(candidates,
+			filepath.Join(wd, "build", "qjs", rawName),
+			filepath.Join(wd, "installer", "build", "qjs", rawName),
+			filepath.Join(wd, "cmd", "companion", "payload", gzName),
+			filepath.Join(wd, "installer", "cmd", "companion", "payload", gzName),
+		)
+	}
+	for _, p := range candidates {
+		st, err := os.Stat(p)
+		if err != nil || st.IsDir() {
+			continue
+		}
+		if strings.EqualFold(filepath.Ext(p), ".gz") {
+			if data, rerr := os.ReadFile(p); rerr == nil && len(data) > 0 {
+				return "", data
+			}
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			return abs, nil
+		}
+		return p, nil
+	}
+	return "", nil
 }
 
 func candidateLocalPaths(selfExe, filename string) []string {

@@ -126,6 +126,7 @@ func (a *App) launchExtensionWebLogin(c *mui.Context, m companionsync.ExtensionM
 					return
 				}
 				c.Toast(fmt.Sprintf("登录成功（已安全保存 %d 项会话凭据）", n))
+				a.onExtensionLoginSuccess(c, m.ID)
 			})
 		}()
 	})
@@ -145,6 +146,7 @@ func (a *App) launchExtensionWebLoginFallbackCDP(c *mui.Context, m companionsync
 				return
 			}
 			c.Toast(fmt.Sprintf("登录成功（已安全保存 %d 项会话凭据）", n))
+			a.onExtensionLoginSuccess(c, m.ID)
 		})
 	}()
 }

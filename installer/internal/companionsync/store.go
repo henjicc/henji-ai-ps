@@ -317,6 +317,34 @@ func (s *Store) SetImageModelEnabled(modelID string, enabled bool) error {
 	return s.saveHiddenImageModelsLocked(prefs, hidden)
 }
 
+// SetImageModelsEnabled enables or disables a batch of model IDs in hidden_models atomically.
+func (s *Store) SetImageModelsEnabled(modelIDs []string, enabled bool) error {
+	if len(modelIDs) == 0 || s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	prefs := s.readPrefsLocked()
+	hidden := parseHiddenImageModelsFromPrefs(prefs)
+	changed := false
+	for _, rawID := range modelIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		changed = true
+		if enabled {
+			delete(hidden, id)
+		} else {
+			hidden[id] = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return s.saveHiddenImageModelsLocked(prefs, hidden)
+}
+
 // SetAllProviderImageModelsEnabled enables or disables all image models (optionally only primary/non-defaultHidden) for a provider.
 func (s *Store) SetAllProviderImageModelsEnabled(providerID string, enabled bool, includeLegacy bool) error {
 	spec, ok := FindCloudProvider(strings.ToLower(strings.TrimSpace(providerID)))
