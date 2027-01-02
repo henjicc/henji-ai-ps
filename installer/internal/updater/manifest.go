@@ -85,6 +85,23 @@ type semver struct {
 	pre   []string
 }
 
+// SemverCore holds the numeric MAJOR.MINOR.PATCH of a SemVer 2.0 version.
+type SemverCore struct {
+	Major int
+	Minor int
+	Patch int
+}
+
+// ParseSemverCore parses the numeric MAJOR.MINOR.PATCH of a SemVer 2.0 string,
+// accepting an optional leading "v" and prerelease/build suffixes.
+func ParseSemverCore(raw string) (SemverCore, error) {
+	v, err := parseSemver(raw)
+	if err != nil {
+		return SemverCore{}, err
+	}
+	return SemverCore{Major: v.major, Minor: v.minor, Patch: v.patch}, nil
+}
+
 func parseSemver(raw string) (semver, error) {
 	s := strings.TrimPrefix(strings.TrimSpace(raw), "v")
 	m := semverRe.FindStringSubmatch(s)

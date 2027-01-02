@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	mui "github.com/egoist/mygo/ui"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
@@ -65,6 +66,68 @@ var whatsNewSlides = []whatsNewSlide{
 	},
 }
 
+type whatsNewKind string
+
+const (
+	whatsNewKindIntro whatsNewKind = "intro"
+	whatsNewKindMinor whatsNewKind = "minor"
+)
+
+func sameMajorMinor(a, b string) bool {
+	va, errA := updater.ParseSemverCore(a)
+	vb, errB := updater.ParseSemverCore(b)
+	if errA != nil || errB != nil {
+		return false
+	}
+	return va.Major == vb.Major && va.Minor == vb.Minor
+}
+
+func sameVersion(a, b string) bool {
+	if cmp, err := updater.CompareSemver(a, b); err == nil {
+		return cmp == 0
+	}
+	return strings.TrimSpace(a) == strings.TrimSpace(b)
+}
+
+func hasCurrentMinorHighlights() bool {
+	cur, err := updater.ParseSemverCore(AppVersion)
+	if err != nil || cur.Patch <= 0 {
+		return false
+	}
+	if len(currentReleaseHighlights.Items) == 0 {
+		return false
+	}
+	cmp, err := updater.CompareSemver(currentReleaseHighlights.Version, AppVersion)
+	return err == nil && cmp == 0
+}
+
+func formatWhatsNewVersionBadge(updatedFrom, current string) string {
+	cur := strings.TrimPrefix(strings.TrimSpace(current), "v")
+	from := strings.TrimPrefix(strings.TrimSpace(updatedFrom), "v")
+	if from != "" && from != cur {
+		return fmt.Sprintf("v%s → v%s", from, cur)
+	}
+	return "v" + cur
+}
+
+func (a *App) whatsNewSourceVersion() string {
+	if from := strings.TrimSpace(a.UpdatedFrom); from != "" {
+		return from
+	}
+	if a.whatsNewSeenCaptured {
+		return a.whatsNewPriorSeenVersion
+	}
+	return strings.TrimSpace(a.Prefs.LastSeenWhatsNewVersion)
+}
+
+func (a *App) resolveWhatsNewKind() whatsNewKind {
+	src := a.whatsNewSourceVersion()
+	if src == "" || !sameMajorMinor(src, AppVersion) || !hasCurrentMinorHighlights() {
+		return whatsNewKindIntro
+	}
+	return whatsNewKindMinor
+}
+
 // ShouldShowWhatsNewOnStartup reports whether the release highlights dialog should appear once on launch.
 func (a *App) ShouldShowWhatsNewOnStartup() bool {
 	if a.skipAutoScan || a.NoPrefs {
@@ -73,7 +136,7 @@ func (a *App) ShouldShowWhatsNewOnStartup() bool {
 	if a.AfterUpdate {
 		return true
 	}
-	return strings.TrimSpace(a.Prefs.LastSeenWhatsNewVersion) != strings.TrimSpace(AppVersion)
+	return !sameVersion(a.Prefs.LastSeenWhatsNewVersion, AppVersion)
 }
 
 func (a *App) markWhatsNewSeen() {
@@ -102,13 +165,25 @@ func (a *App) isWhatsNewFirstInstall() bool {
 	return !a.hasAnyInstalledPS()
 }
 
-// OpenWhatsNew opens the release highlights dialog, records current version seen, and starts the scene phase driver.
+// OpenWhatsNew opens the release highlights dialog, resolves intro vs minor kind,
+// records current version seen, and starts or stops the intro phase driver accordingly.
 func (a *App) OpenWhatsNew() {
 	a.markWhatsNewSeen()
+	kind := a.resolveWhatsNewKind()
+	if a.WhatsNewKind != nil {
+		a.WhatsNewKind.Set(kind)
+	}
 	a.WhatsNewSlide.Set(0)
 	a.WhatsNewPhase.Set(0)
+	if a.WhatsNewRev != nil {
+		a.WhatsNewRev.Set(a.WhatsNewRev.Peek() + 1)
+	}
 	a.WhatsNewOpen.Set(true)
-	a.startWhatsNewPhaseLoop()
+	if kind == whatsNewKindIntro {
+		a.startWhatsNewPhaseLoop()
+	} else {
+		a.stopWhatsNewPhaseLoop()
+	}
 }
 
 // DismissWhatsNew closes the release highlights dialog and stops the phase driver.
@@ -190,269 +265,382 @@ func (a *App) stopWhatsNewPhaseLoop() {
 	}
 }
 
-func (a *App) jumpFromWhatsNew(tab string) {
+func (a *App) jumpFromWhatsNew(tab, section string) {
 	a.DismissWhatsNew()
 	switch tab {
 	case "services":
 		a.RefreshServices()
+		if section != "" {
+			a.selectServiceSection(section)
+		}
 		a.ActiveTab.Set("services")
 	case "comfy":
-		a.ComfySection.Set("connect")
+		if section != "" {
+			a.ComfySection.Set(section)
+		} else {
+			a.ComfySection.Set("connect")
+		}
 		a.ActiveTab.Set("comfy")
 	}
 }
 
 func (a *App) renderWhatsNewDialog(c *mui.Context) {
 	AnimatedDialog(a.WhatsNewOpen, func(panel mui.Element) {
-		firstInstall := a.isWhatsNewFirstInstall()
-		headerTitle := "已升级至 " + AppTitle
-		if firstInstall {
-			headerTitle = "欢迎使用 " + AppTitle
+		panel.Style(s.Dynamic(func() s.Attr {
+			if a.WhatsNewKind.Get() == whatsNewKindMinor {
+				return s.Of(
+					s.Width(440),
+					s.Padding(18, 20, 16, 20),
+					s.Gap(14),
+					s.Radius(14),
+					s.Background(s.Hex("#141519")),
+					s.BorderWidth(1),
+					s.BorderColor(s.RGBA(255, 255, 255, 0.09)),
+				)
+			}
+			return s.Of(
+				s.Width(684),
+				s.Padding(20, 24, 18, 24),
+				s.Gap(16),
+				s.Radius(16),
+				s.Background(s.Hex("#141519")),
+				s.BorderWidth(1),
+				s.BorderColor(s.RGBA(255, 255, 255, 0.09)),
+			)
+		}))
+
+		mui.Dynamic(func() {
+			_ = a.WhatsNewRev.Get()
+			if a.WhatsNewKind.Get() == whatsNewKindMinor {
+				a.renderWhatsNewMinorContent(c)
+				return
+			}
+			a.renderWhatsNewIntroContent(c)
+		})
+	})
+}
+
+func (a *App) renderWhatsNewMinorContent(c *mui.Context) {
+	highlights := currentReleaseHighlights
+	verBadge := formatWhatsNewVersionBadge(a.UpdatedFrom, AppVersion)
+
+	// Header: Brand icon + Updated title + Version pill + Close icon
+	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+		mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
+			if svgBrandTile != nil {
+				mui.Image(svgBrandTile).Style(s.Width(22), s.Height(22), s.NoShrink(true))
+			}
+			mui.Text("已更新至 "+AppTitle).Style(
+				s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
+			)
+			mui.Text(verBadge).Style(
+				s.Padding(2, 8), s.Radius(6), s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true),
+				s.Background(s.RGBA(20, 115, 230, 0.16)), s.TextColor(ColLink),
+			)
+		})
+		renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.DismissWhatsNew() })
+	})
+
+	// Highlights items
+	mui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
+		for _, item := range highlights.Items {
+			it := item
+			mui.Column().Style(
+				s.Width(s.Fill),
+				s.Padding(12, 14),
+				s.Gap(6),
+				s.Radius(10),
+				s.Background(ColGroup),
+				s.BorderWidth(1),
+				s.BorderColor(s.RGBA(255, 255, 255, 0.06)),
+			).Children(func() {
+				mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+					mui.Text(it.Title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(ColText))
+					if it.ActionLabel != "" {
+						mui.Button(it.ActionLabel).
+							Style(StBtnCardAccentSoft, s.Height(26), s.Padding(0, 10), s.NoShrink(true)).
+							OnClick(func() { a.jumpFromWhatsNew(it.ActionTab, it.ActionSection) })
+					}
+				})
+				if it.Desc != "" {
+					mui.Text(it.Desc).Style(s.FontSize(12), s.TextColor(ColTextMuted))
+				}
+			})
 		}
 
-		panel.Style(
-			s.Width(684),
-			s.Padding(20, 24, 18, 24),
-			s.Gap(16),
-			s.Radius(16),
-			s.Background(s.Hex("#141519")),
-			s.BorderWidth(1),
-			s.BorderColor(s.RGBA(255, 255, 255, 0.09)),
-		)
-
-		// Header: Brand icon + Upgrade/Welcome title + Version pill + Close icon
-		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
-			mui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.Width(0)).Children(func() {
-				if svgBrandTile != nil {
-					mui.Image(svgBrandTile).Style(s.Width(24), s.Height(24), s.NoShrink(true))
+		if note := strings.TrimSpace(highlights.Note); note != "" {
+			mui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(9, 12),
+				s.Gap(8),
+				s.Radius(9),
+				s.Align(s.Start),
+				s.Background(s.RGBA(242, 187, 85, 0.08)),
+				s.BorderWidth(1),
+				s.BorderColor(s.RGBA(242, 187, 85, 0.18)),
+			).Children(func() {
+				if svgInfo != nil {
+					mui.Icon(svgInfo).Style(s.Width(14), s.Height(14), s.Margin(1, 0, 0, 0), s.TextColor(ColWarning), s.NoShrink(true))
 				}
-				mui.Text(headerTitle).Style(
-					s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
-				)
-				verBadge := "v" + AppVersion
-				if from := strings.TrimSpace(a.UpdatedFrom); from != "" && from != AppVersion {
-					verBadge = fmt.Sprintf("v%s → v%s", from, AppVersion)
-				}
-				mui.Text(verBadge).Style(
-					s.Padding(2, 8), s.Radius(6), s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true),
-					s.Background(s.RGBA(20, 115, 230, 0.16)), s.TextColor(ColLink),
-				)
+				mui.Text(note).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
 			})
-			renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.DismissWhatsNew() })
+		}
+	})
+
+	// Footer: Left changelog link + Right secondary QQ feedback + primary dismiss
+	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(2, 0, 0, 0)).Children(func() {
+		mui.Button("查看完整更新日志").
+			Style(StBtnGhost, s.Padding(0, 8), s.FontSize(12)).
+			OnClick(func() { a.openExternalURL(c, ChangelogURL) })
+
+		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+			mui.Button("加群反馈").
+				Style(StBtnPillSecondary, s.Height(32), s.Padding(0, 14)).
+				OnClick(func() { a.openExternalURL(c, QQGroupURL) })
+
+			mui.PrimaryButton("知道了").
+				Style(StBtnPrimary, s.Height(32), s.Padding(0, 18)).
+				OnClick(func() { a.DismissWhatsNew() })
 		})
+	})
+}
 
-		// Body: Left 3-page animated showcase + Right seamless persistent QQ Group QR (Style A)
-		mui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(20)).Children(func() {
-			// Left column: Animated illustration stage + concise caption + dots & direct-jump CTA
-			mui.Column().Style(s.Grow(1), s.Width(0), s.Gap(12)).Children(func() {
-				// Hero animated illustration stage
-				mui.Box().Style(
-					s.Width(s.Fill),
-					s.Height(222),
-					s.Radius(12),
-					s.Background(s.Hex("#0C0D11")),
-					s.BorderWidth(1),
-					s.BorderColor(s.RGBA(255, 255, 255, 0.065)),
-					s.Overflow(s.Clip),
-					s.Align(s.Center),
-					s.Justify(s.Center),
-				).Children(func() {
-					mui.DynamicOn(a.WhatsNewSlide.Get, func(slideIdx int) {
-						mui.Box().Style(
-							s.Width(s.Fill),
-							s.Height(s.Fill),
-							s.Padding(14, 16),
-							s.Align(s.Center),
-							s.Justify(s.Center),
-							mui.Animate(trWhatsNewSlideEnter),
-							s.Enter(s.Opacity(0), s.X(14)),
-						).Children(func() {
-							switch slideIdx {
-							case 0:
-								a.renderWhatsNewSceneExtensions()
-							case 1:
-								a.renderWhatsNewSceneThreeTabs()
-							default:
-								a.renderWhatsNewSceneLiveSync()
-							}
-						})
-					})
-				})
+func (a *App) renderWhatsNewIntroContent(c *mui.Context) {
+	firstInstall := a.isWhatsNewFirstInstall()
+	headerTitle := "已升级至 " + AppTitle
+	if firstInstall {
+		headerTitle = "欢迎使用 " + AppTitle
+	}
 
-				// Caption: title + step counter + 1 concise sentence
-				mui.Dynamic(func() {
-					idx := a.WhatsNewSlide.Get()
-					if idx < 0 || idx >= len(whatsNewSlides) {
-						idx = 0
-					}
-					slide := whatsNewSlides[idx]
-					mui.Column().Style(s.Width(s.Fill), s.Gap(5), s.MinHeight(54)).Children(func() {
-						mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
-							mui.Text(slide.Title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(ColText))
-							mui.Text(fmt.Sprintf("%d / %d", idx+1, len(whatsNewSlides))).Style(
-								s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true),
-							)
-						})
-						mui.Text(slide.Desc).Style(s.FontSize(12), s.TextColor(ColTextMuted))
-					})
-				})
+	// Header: Brand icon + Upgrade/Welcome title + Version pill + Close icon
+	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
+		mui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.Width(0)).Children(func() {
+			if svgBrandTile != nil {
+				mui.Image(svgBrandTile).Style(s.Width(24), s.Height(24), s.NoShrink(true))
+			}
+			mui.Text(headerTitle).Style(
+				s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
+			)
+			verBadge := formatWhatsNewVersionBadge(a.UpdatedFrom, AppVersion)
+			mui.Text(verBadge).Style(
+				s.Padding(2, 8), s.Radius(6), s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true),
+				s.Background(s.RGBA(20, 115, 230, 0.16)), s.TextColor(ColLink),
+			)
+		})
+		renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.DismissWhatsNew() })
+	})
 
-				// Left bottom row: clickable pill dots + contextual quick-jump button
-				mui.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
-					mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-						for i := range whatsNewSlides {
-							pageIdx := i
-							mui.ButtonBase().Key(fmt.Sprintf("wn-dot-%d", pageIdx)).
-								Label(fmt.Sprintf("第 %d 页", pageIdx+1)).
-								Style(s.Dynamic(func() s.Attr {
-									active := a.WhatsNewSlide.Get() == pageIdx
-									w := float32(6)
-									bg := s.RGBA(255, 255, 255, 0.2)
-									if active {
-										w = 22
-										bg = ColAccentHover
-									}
-									return s.Of(
-										s.Width(w),
-										s.Height(6),
-										s.Radius(3),
-										s.Background(bg),
-										s.Cursor(s.CursorPointer),
-										s.Hover(s.Background(ColAccentHover)),
-										mui.Animate(trWhatsNewDot),
-									)
-								})).
-								OnClick(func() { a.setWhatsNewSlide(pageIdx) })
-						}
-					})
-
-					if !firstInstall {
-						mui.Dynamic(func() {
-							idx := a.WhatsNewSlide.Get()
-							if idx < 0 || idx >= len(whatsNewSlides) {
-								idx = 0
-							}
-							slide := whatsNewSlides[idx]
-							if slide.JumpLabel == "" {
-								return
-							}
-							mui.ButtonBase().Label(slide.JumpLabel).
-								Style(
-									s.Height(28),
-									s.Padding(0, 11),
-									s.Radius(7),
-									s.Align(s.Center),
-									s.Gap(5),
-									s.Background(s.RGBA(20, 115, 230, 0.16)),
-									s.TextColor(ColLink),
-									s.FontSize(12),
-									s.FontWeight(s.Medium),
-									s.Cursor(s.CursorPointer),
-									s.Hover(s.Background(s.RGBA(20, 115, 230, 0.26)), s.TextColor(s.Hex("#9CD0FF"))),
-									s.Pressed(s.Background(s.RGBA(20, 115, 230, 0.34))),
-									mui.Animate(trControl),
-								).
-								OnClick(func() { a.jumpFromWhatsNew(slide.JumpTab) }).
-								Children(func() {
-									mui.Text(slide.JumpLabel).Style(s.NoWrap(true))
-									if svgArrowRight != nil {
-										mui.Icon(svgArrowRight).Style(s.Width(12), s.Height(12))
-									}
-								})
-						})
-					}
-				})
-			})
-
-			// Right column: Seamless borderless QQ Group QR panel (Style A: hairline divider + soft low-glare QR)
-			openQQ := func() { a.openExternalURL(c, QQGroupURL) }
-			mui.Column().Style(
-				s.Width(170),
-				s.NoShrink(true),
-				s.Padding(8, 2, 8, 20),
-				s.BorderWidth(0, 0, 0, 1),
+	// Body: Left 3-page animated showcase + Right seamless persistent QQ Group QR (Style A)
+	mui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(20)).Children(func() {
+		// Left column: Animated illustration stage + concise caption + dots & direct-jump CTA
+		mui.Column().Style(s.Grow(1), s.Width(0), s.Gap(12)).Children(func() {
+			// Hero animated illustration stage
+			mui.Box().Style(
+				s.Width(s.Fill),
+				s.Height(222),
+				s.Radius(12),
+				s.Background(s.Hex("#0C0D11")),
+				s.BorderWidth(1),
 				s.BorderColor(s.RGBA(255, 255, 255, 0.065)),
+				s.Overflow(s.Clip),
 				s.Align(s.Center),
 				s.Justify(s.Center),
-				s.Gap(12),
 			).Children(func() {
-				mui.ButtonBase().Label("痕迹 AI 交流群二维码").
-					Tooltip("扫码或点击打开 QQ 加群链接").
-					Style(
-						s.Padding(9),
-						s.Radius(12),
-						s.Background(s.Hex("#E9ECF2")),
-						s.Hover(s.Background(s.Hex("#F3F5F9"))),
-						s.Pressed(s.Background(s.Hex("#DFE4EC"))),
-						s.Cursor(s.CursorPointer),
-						mui.Animate(trControl),
-					).
-					OnClick(openQQ).
-					Children(func() {
-						if svgQQGroupQR != nil {
-							mui.Image(svgQQGroupQR).Style(s.Width(104), s.Height(104))
+				mui.DynamicOn(a.WhatsNewSlide.Get, func(slideIdx int) {
+					mui.Box().Style(
+						s.Width(s.Fill),
+						s.Height(s.Fill),
+						s.Padding(14, 16),
+						s.Align(s.Center),
+						s.Justify(s.Center),
+						mui.Animate(trWhatsNewSlideEnter),
+						s.Enter(s.Opacity(0), s.X(14)),
+					).Children(func() {
+						switch slideIdx {
+						case 0:
+							a.renderWhatsNewSceneExtensions()
+						case 1:
+							a.renderWhatsNewSceneThreeTabs()
+						default:
+							a.renderWhatsNewSceneLiveSync()
 						}
 					})
+				})
+			})
 
-				mui.Column().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
-					mui.Text("加入 QQ 交流群").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText))
-					mui.Text("扩展交流与问题反馈").Style(s.FontSize(11), s.TextColor(ColTextSubtle))
+			// Caption: title + step counter + 1 concise sentence
+			mui.Dynamic(func() {
+				idx := a.WhatsNewSlide.Get()
+				if idx < 0 || idx >= len(whatsNewSlides) {
+					idx = 0
+				}
+				slide := whatsNewSlides[idx]
+				mui.Column().Style(s.Width(s.Fill), s.Gap(5), s.MinHeight(54)).Children(func() {
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						mui.Text(slide.Title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(ColText))
+						mui.Text(fmt.Sprintf("%d / %d", idx+1, len(whatsNewSlides))).Style(
+							s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true),
+						)
+					})
+					mui.Text(slide.Desc).Style(s.FontSize(12), s.TextColor(ColTextMuted))
+				})
+			})
+
+			// Left bottom row: clickable pill dots + contextual quick-jump button
+			mui.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					for i := range whatsNewSlides {
+						pageIdx := i
+						mui.ButtonBase().Key(fmt.Sprintf("wn-dot-%d", pageIdx)).
+							Label(fmt.Sprintf("第 %d 页", pageIdx+1)).
+							Style(s.Dynamic(func() s.Attr {
+								active := a.WhatsNewSlide.Get() == pageIdx
+								w := float32(6)
+								bg := s.RGBA(255, 255, 255, 0.2)
+								if active {
+									w = 22
+									bg = ColAccentHover
+								}
+								return s.Of(
+									s.Width(w),
+									s.Height(6),
+									s.Radius(3),
+									s.Background(bg),
+									s.Cursor(s.CursorPointer),
+									s.Hover(s.Background(ColAccentHover)),
+									mui.Animate(trWhatsNewDot),
+								)
+							})).
+							OnClick(func() { a.setWhatsNewSlide(pageIdx) })
+					}
 				})
 
-				mui.ButtonBase().Label("直接加群").
-					Style(
-						s.Padding(4, 9),
-						s.Radius(6),
-						s.Align(s.Center),
-						s.Gap(4),
-						s.Background(s.Transparent),
-						s.TextColor(ColLink),
-						s.FontSize(12),
-						s.FontWeight(s.Medium),
-						s.Cursor(s.CursorPointer),
-						s.Hover(s.Background(s.RGBA(20, 115, 230, 0.14)), s.TextColor(s.Hex("#9CD0FF"))),
-						s.Pressed(s.Background(s.RGBA(20, 115, 230, 0.22))),
-						mui.Animate(trControl),
-					).
-					OnClick(openQQ).
-					Children(func() {
-						mui.Text("直接加群").Style(s.NoWrap(true))
-						if svgExternalLink != nil {
-							mui.Icon(svgExternalLink).Style(s.Width(11), s.Height(11))
+				if !firstInstall {
+					mui.Dynamic(func() {
+						idx := a.WhatsNewSlide.Get()
+						if idx < 0 || idx >= len(whatsNewSlides) {
+							idx = 0
 						}
+						slide := whatsNewSlides[idx]
+						if slide.JumpLabel == "" {
+							return
+						}
+						mui.ButtonBase().Label(slide.JumpLabel).
+							Style(
+								s.Height(28),
+								s.Padding(0, 11),
+								s.Radius(7),
+								s.Align(s.Center),
+								s.Gap(5),
+								s.Background(s.RGBA(20, 115, 230, 0.16)),
+								s.TextColor(ColLink),
+								s.FontSize(12),
+								s.FontWeight(s.Medium),
+								s.Cursor(s.CursorPointer),
+								s.Hover(s.Background(s.RGBA(20, 115, 230, 0.26)), s.TextColor(s.Hex("#9CD0FF"))),
+								s.Pressed(s.Background(s.RGBA(20, 115, 230, 0.34))),
+								mui.Animate(trControl),
+							).
+							OnClick(func() { a.jumpFromWhatsNew(slide.JumpTab, "") }).
+							Children(func() {
+								mui.Text(slide.JumpLabel).Style(s.NoWrap(true))
+								if svgArrowRight != nil {
+									mui.Icon(svgArrowRight).Style(s.Width(12), s.Height(12))
+								}
+							})
 					})
+				}
 			})
 		})
 
-		// Footer: Left changelog link + Right prev/next/done buttons
-		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(4, 0, 0, 0)).Children(func() {
-			mui.Button("查看完整更新日志").
-				Style(StBtnGhost, s.Padding(0, 8), s.FontSize(12)).
-				OnClick(func() { a.openExternalURL(c, ChangelogURL) })
-
-			mui.Dynamic(func() {
-				idx := a.WhatsNewSlide.Get()
-				isLast := idx >= len(whatsNewSlides)-1
-				mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-					if idx > 0 {
-						mui.Button("上一页").
-							Style(StBtnPillSecondary, s.Height(33), s.Padding(0, 14)).
-							OnClick(func() { a.setWhatsNewSlide(idx - 1) })
+		// Right column: Seamless borderless QQ Group QR panel (Style A: hairline divider + soft low-glare QR)
+		openQQ := func() { a.openExternalURL(c, QQGroupURL) }
+		mui.Column().Style(
+			s.Width(170),
+			s.NoShrink(true),
+			s.Padding(8, 2, 8, 20),
+			s.BorderWidth(0, 0, 0, 1),
+			s.BorderColor(s.RGBA(255, 255, 255, 0.065)),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Gap(12),
+		).Children(func() {
+			mui.ButtonBase().Label("痕迹 AI 交流群二维码").
+				Tooltip("扫码或点击打开 QQ 加群链接").
+				Style(
+					s.Padding(9),
+					s.Radius(12),
+					s.Background(s.Hex("#E9ECF2")),
+					s.Hover(s.Background(s.Hex("#F3F5F9"))),
+					s.Pressed(s.Background(s.Hex("#DFE4EC"))),
+					s.Cursor(s.CursorPointer),
+					mui.Animate(trControl),
+				).
+				OnClick(openQQ).
+				Children(func() {
+					if svgQQGroupQR != nil {
+						mui.Image(svgQQGroupQR).Style(s.Width(104), s.Height(104))
 					}
-					nextLabel := "下一页"
-					if isLast {
-						nextLabel = "开始使用"
-					}
-					mui.PrimaryButton(nextLabel).
-						Style(StBtnPrimary, s.Height(33), s.Padding(0, 20)).
-						OnClick(func() {
-							if isLast {
-								a.DismissWhatsNew()
-							} else {
-								a.setWhatsNewSlide(idx + 1)
-							}
-						})
 				})
+
+			mui.Column().Style(s.Align(s.Center), s.Gap(3)).Children(func() {
+				mui.Text("加入 QQ 交流群").Style(s.FontSize(13), s.FontWeight(s.Semibold), s.TextColor(ColText))
+				mui.Text("扩展交流与问题反馈").Style(s.FontSize(11), s.TextColor(ColTextSubtle))
+			})
+
+			mui.ButtonBase().Label("直接加群").
+				Style(
+					s.Padding(4, 9),
+					s.Radius(6),
+					s.Align(s.Center),
+					s.Gap(4),
+					s.Background(s.Transparent),
+					s.TextColor(ColLink),
+					s.FontSize(12),
+					s.FontWeight(s.Medium),
+					s.Cursor(s.CursorPointer),
+					s.Hover(s.Background(s.RGBA(20, 115, 230, 0.14)), s.TextColor(s.Hex("#9CD0FF"))),
+					s.Pressed(s.Background(s.RGBA(20, 115, 230, 0.22))),
+					mui.Animate(trControl),
+				).
+				OnClick(openQQ).
+				Children(func() {
+					mui.Text("直接加群").Style(s.NoWrap(true))
+					if svgExternalLink != nil {
+						mui.Icon(svgExternalLink).Style(s.Width(11), s.Height(11))
+					}
+				})
+		})
+	})
+
+	// Footer: Left changelog link + Right prev/next/done buttons
+	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(4, 0, 0, 0)).Children(func() {
+		mui.Button("查看完整更新日志").
+			Style(StBtnGhost, s.Padding(0, 8), s.FontSize(12)).
+			OnClick(func() { a.openExternalURL(c, ChangelogURL) })
+
+		mui.Dynamic(func() {
+			idx := a.WhatsNewSlide.Get()
+			isLast := idx >= len(whatsNewSlides)-1
+			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+				if idx > 0 {
+					mui.Button("上一页").
+						Style(StBtnPillSecondary, s.Height(33), s.Padding(0, 14)).
+						OnClick(func() { a.setWhatsNewSlide(idx - 1) })
+				}
+				nextLabel := "下一页"
+				if isLast {
+					nextLabel = "开始使用"
+				}
+				mui.PrimaryButton(nextLabel).
+					Style(StBtnPrimary, s.Height(33), s.Padding(0, 20)).
+					OnClick(func() {
+						if isLast {
+							a.DismissWhatsNew()
+						} else {
+							a.setWhatsNewSlide(idx + 1)
+						}
+					})
 			})
 		})
 	})

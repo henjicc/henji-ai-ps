@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -17,6 +18,7 @@ import (
 	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
 	"github.com/henjicc/henji-ai-ps/installer/internal/exthost"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
+	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
 
@@ -172,23 +174,47 @@ func TestCenteredTopTabsQuickJumpsAndServicesFlow(t *testing.T) {
 	assertNoUntracked(t, tester)
 }
 
+func derivePrevMajorVersion(t *testing.T, ver string) string {
+	t.Helper()
+	core, err := updater.ParseSemverCore(ver)
+	if err != nil {
+		t.Fatalf("ParseSemverCore(%q): %v", ver, err)
+	}
+	if core.Minor > 0 {
+		return fmt.Sprintf("%d.%d.1", core.Major, core.Minor-1)
+	}
+	if core.Major > 0 {
+		return fmt.Sprintf("%d.9.1", core.Major-1)
+	}
+	t.Fatalf("cannot derive previous major.minor from %q", ver)
+	return ""
+}
+
+func withReleaseHighlights(t *testing.T, h releaseHighlights) {
+	t.Helper()
+	orig := currentReleaseHighlights
+	currentReleaseHighlights = h
+	t.Cleanup(func() { currentReleaseHighlights = orig })
+}
+
 func TestWhatsNewDialogRendersQQGroupAndDismissesCleanly(t *testing.T) {
 	app := newTestApp()
 	openedURL := ""
 	app.openURL = func(u string) { openedURL = u }
-	app.SetPostUpdateState("0.3.1")
+	prevMajor := derivePrevMajorVersion(t, AppVersion)
+	app.SetPostUpdateState(prevMajor)
 
 	tester := mui.NewTester(app.View, 960, 640)
 	defer tester.Close()
 	tester.Advance(200 * time.Millisecond)
 
-	if !app.WhatsNewOpen.Peek() {
-		t.Fatal("expected WhatsNew dialog open after SetPostUpdateState")
+	if !app.WhatsNewOpen.Peek() || app.WhatsNewKind.Peek() != whatsNewKindIntro {
+		t.Fatalf("expected intro WhatsNew dialog open after cross-major SetPostUpdateState, open=%v kind=%q", app.WhatsNewOpen.Peek(), app.WhatsNewKind.Peek())
 	}
-	if !tester.HasText("加入 QQ 交流群") || !tester.HasText("v0.3.1 → v"+AppVersion) {
+	if !tester.HasText("加入 QQ 交流群") || !tester.HasText(fmt.Sprintf("v%s → v%s", prevMajor, AppVersion)) {
 		t.Fatal("expected WhatsNew dialog to show version transition and QQ group panel")
 	}
-	if !tester.HasText("全新 .hjps 扩展体系") {
+	if !tester.HasText(whatsNewSlides[0].Title) {
 		t.Fatal("expected slide 1 title on initial open")
 	}
 	mustClick(t, tester, "直接加群")
@@ -200,13 +226,13 @@ func TestWhatsNewDialogRendersQQGroupAndDismissesCleanly(t *testing.T) {
 	mustClick(t, tester, "下一页")
 	app.WhatsNewPhase.Set(2)
 	tester.Advance(200 * time.Millisecond)
-	if !tester.HasText("更干净的三页签管理器") {
+	if !tester.HasText(whatsNewSlides[1].Title) {
 		t.Fatal("expected slide 2 after clicking 下一页")
 	}
 	mustClick(t, tester, "下一页")
 	app.WhatsNewPhase.Set(3)
 	tester.Advance(200 * time.Millisecond)
-	if !tester.HasText("密钥与模型配置直通 PS 悬浮窗") {
+	if !tester.HasText(whatsNewSlides[2].Title) {
 		t.Fatal("expected slide 3 after clicking 下一页")
 	}
 
@@ -219,7 +245,7 @@ func TestWhatsNewDialogRendersQQGroupAndDismissesCleanly(t *testing.T) {
 	// Direct-jump CTA from slide 1 switches straight to Services & Extensions.
 	app.OpenWhatsNew()
 	tester.Advance(200 * time.Millisecond)
-	mustClick(t, tester, "去看看扩展")
+	mustClick(t, tester, whatsNewSlides[0].JumpLabel)
 	tester.Advance(200 * time.Millisecond)
 	if app.WhatsNewOpen.Peek() || app.ActiveTab.Peek() != "services" {
 		t.Fatalf("expected direct-jump to close modal and open services, open=%v tab=%q", app.WhatsNewOpen.Peek(), app.ActiveTab.Peek())
@@ -232,6 +258,7 @@ func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
 	t.Setenv("HOME", tmp)
 	t.Setenv("APPDATA", tmp)
 	t.Setenv("XDG_CONFIG_HOME", tmp)
+	prevMajor := derivePrevMajorVersion(t, AppVersion)
 
 	// NoPrefs / test mode must never auto-pop on startup.
 	noPrefsApp := newTestApp()
@@ -255,6 +282,9 @@ func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
 	}
 	// Open before window/View mounts so phase loop runs with nil UI context without error.
 	firstApp.OpenWhatsNew()
+	if firstApp.WhatsNewKind.Peek() != whatsNewKindIntro {
+		t.Fatalf("expected first install to show intro dialog, got %q", firstApp.WhatsNewKind.Peek())
+	}
 	if got := userprefs.Load().LastSeenWhatsNewVersion; got != AppVersion {
 		t.Fatalf("expected LastSeenWhatsNewVersion saved on open, got %q want %q", got, AppVersion)
 	}
@@ -286,13 +316,13 @@ func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
 		t.Fatalf("expected closing first-install dialog to remain on home tab, got %q", firstApp.ActiveTab.Peek())
 	}
 
-	// Manual open from About dialog still works.
+	// Manual open from About dialog still works (and stays intro within first-install session).
 	firstApp.UpdateDialogOpen.Set(true)
 	tester.Advance(200 * time.Millisecond)
 	mustClick(t, tester, "更新说明")
 	tester.Advance(200 * time.Millisecond)
-	if !firstApp.WhatsNewOpen.Peek() {
-		t.Fatal("expected manual open from About dialog to open WhatsNew")
+	if !firstApp.WhatsNewOpen.Peek() || firstApp.WhatsNewKind.Peek() != whatsNewKindIntro {
+		t.Fatalf("expected manual open from About dialog during first install to open intro, open=%v kind=%q", firstApp.WhatsNewOpen.Peek(), firstApp.WhatsNewKind.Peek())
 	}
 	firstApp.DismissWhatsNew()
 	tester.Advance(200 * time.Millisecond)
@@ -309,10 +339,10 @@ func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
 		t.Fatal("expected second launch of same version not to show WhatsNew")
 	}
 
-	// 3. Update launch (NewApp startup check + SetPostUpdateState + View render):
-	// shows once with upgrade title and jump button, and stays closed once dismissed.
+	// 3. Cross-major update launch (NewApp startup check + SetPostUpdateState + View render):
+	// shows intro once with upgrade title and jump button, and stays closed once dismissed.
 	oldPrefs := userprefs.Load()
-	oldPrefs.LastSeenWhatsNewVersion = "0.3.1"
+	oldPrefs.LastSeenWhatsNewVersion = prevMajor
 	if err := userprefs.Save(oldPrefs); err != nil {
 		t.Fatalf("save old prefs: %v", err)
 	}
@@ -325,20 +355,20 @@ func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
 	if updateApp.ShouldShowWhatsNewOnStartup() {
 		updateApp.OpenWhatsNew()
 	}
-	updateApp.SetPostUpdateState("0.3.1")
+	updateApp.SetPostUpdateState(prevMajor)
 
 	updateTester := mui.NewTester(updateApp.View, 960, 640)
 	defer updateTester.Close()
 	updateTester.Advance(200 * time.Millisecond)
 
-	if !updateApp.WhatsNewOpen.Peek() {
-		t.Fatal("expected WhatsNew dialog open after update")
+	if !updateApp.WhatsNewOpen.Peek() || updateApp.WhatsNewKind.Peek() != whatsNewKindIntro {
+		t.Fatalf("expected intro WhatsNew dialog open after cross-major update, open=%v kind=%q", updateApp.WhatsNewOpen.Peek(), updateApp.WhatsNewKind.Peek())
 	}
-	if !updateTester.HasText("已升级至 "+AppTitle) || !updateTester.HasText("v0.3.1 → v"+AppVersion) {
-		t.Fatal("expected upgrade title and version transition after update")
+	if !updateTester.HasText("已升级至 "+AppTitle) || !updateTester.HasText(fmt.Sprintf("v%s → v%s", prevMajor, AppVersion)) {
+		t.Fatal("expected upgrade title and version transition after cross-major update")
 	}
-	if !updateTester.HasText("去看看扩展") {
-		t.Fatal("expected jump button visible after update")
+	if !updateTester.HasText(whatsNewSlides[0].JumpLabel) {
+		t.Fatal("expected jump button visible after cross-major update")
 	}
 	mustClick(t, updateTester, "关闭")
 	updateTester.Advance(200 * time.Millisecond)
@@ -349,6 +379,197 @@ func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
 		t.Fatalf("expected LastSeenWhatsNewVersion updated to %q, got %q", AppVersion, got)
 	}
 	assertNoUntracked(t, updateTester)
+}
+
+func TestWhatsNewMinorUpdateFallbackAndRunningHubJump(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("APPDATA", tmp)
+	t.Setenv("XDG_CONFIG_HOME", tmp)
+
+	// Verify numeric MAJOR.MINOR comparison with v prefix and prerelease suffixes.
+	if !sameMajorMinor("v0.4.1-beta.2", "0.4.10") {
+		t.Fatal("expected v0.4.1-beta.2 and 0.4.10 to share major.minor")
+	}
+	if sameMajorMinor("v0.4.1", "0.10.1") {
+		t.Fatal("expected 0.4.1 and 0.10.1 to have different major.minor")
+	}
+	if sameMajorMinor("not-a-version", "0.4.2") {
+		t.Fatal("expected unparseable version not to match major.minor")
+	}
+
+	// Derive versions from currentReleaseHighlights so bumping AppVersion never breaks the test.
+	h := currentReleaseHighlights
+	hCore, err := updater.ParseSemverCore(h.Version)
+	if err != nil || hCore.Patch <= 0 || len(h.Items) == 0 {
+		t.Fatalf("invalid currentReleaseHighlights: version=%q items=%d err=%v", h.Version, len(h.Items), err)
+	}
+	withAppVersion(t, h.Version)
+	sameMajorPrev := fmt.Sprintf("%d.%d.%d", hCore.Major, hCore.Minor, hCore.Patch-1)
+
+	// 1. Same-major OTA update: simulate NewApp calling OpenWhatsNew with empty prior prefs
+	// (starting intro + phase loop) before SetPostUpdateState supplies UpdatedFrom.
+	otaApp := newTestApp()
+	defer otaApp.Close()
+	otaApp.skipAutoScan = false
+	otaApp.NoPrefs = false
+	otaApp.Prefs = userprefs.Load()
+	var openedURLs []string
+	otaApp.openURL = func(u string) { openedURLs = append(openedURLs, u) }
+
+	if otaApp.ShouldShowWhatsNewOnStartup() {
+		otaApp.OpenWhatsNew()
+	}
+	otaApp.SetPostUpdateState(sameMajorPrev)
+
+	if otaApp.WhatsNewKind.Peek() != whatsNewKindMinor {
+		t.Fatalf("expected minor dialog after same-major SetPostUpdateState, got %q", otaApp.WhatsNewKind.Peek())
+	}
+	otaApp.mu.Lock()
+	animRunning := otaApp.whatsNewAnimStop != nil
+	otaApp.mu.Unlock()
+	if animRunning {
+		t.Fatal("expected intro phase loop stopped when switching to minor update dialog")
+	}
+
+	otaTester := mui.NewTester(otaApp.View, 960, 640)
+	defer otaTester.Close()
+	otaTester.Advance(200 * time.Millisecond)
+
+	if !otaTester.HasText("已更新至 "+AppTitle) || !otaTester.HasText(fmt.Sprintf("v%s → v%s", sameMajorPrev, AppVersion)) {
+		t.Fatal("expected minor update title and version transition badge")
+	}
+	if !otaTester.HasText(h.Items[0].Title) || !otaTester.HasText(h.Items[0].Desc) {
+		t.Fatal("expected minor update dialog to render highlight title and description")
+	}
+	if h.Note != "" && !otaTester.HasText(h.Note) {
+		t.Fatal("expected minor update dialog to render optional note")
+	}
+	if otaTester.HasText("加入 QQ 交流群") || otaTester.HasText(whatsNewSlides[0].Title) {
+		t.Fatal("minor update dialog must not render intro slides or QQ QR panel")
+	}
+
+	// Secondary button "加群反馈" opens QQ group without closing the dialog.
+	mustClick(t, otaTester, "加群反馈")
+	if len(openedURLs) != 1 || openedURLs[0] != QQGroupURL {
+		t.Fatalf("expected QQGroupURL opened, got %+v", openedURLs)
+	}
+	if !otaApp.WhatsNewOpen.Peek() {
+		t.Fatal("expected clicking 加群反馈 not to close minor dialog")
+	}
+	mustClick(t, otaTester, "查看完整更新日志")
+	if len(openedURLs) != 2 || openedURLs[1] != ChangelogURL {
+		t.Fatalf("expected ChangelogURL opened, got %+v", openedURLs)
+	}
+	mustClick(t, otaTester, "知道了")
+	otaTester.Advance(200 * time.Millisecond)
+	if otaApp.WhatsNewOpen.Peek() {
+		t.Fatal("expected minor dialog closed after clicking 知道了")
+	}
+	assertNoUntracked(t, otaTester)
+
+	// 2. Same-version second launch does not auto-pop; manual open from About shows minor dialog.
+	secondApp := newTestApp()
+	defer secondApp.Close()
+	secondApp.skipAutoScan = false
+	secondApp.NoPrefs = false
+	secondApp.Prefs = userprefs.Load()
+	if secondApp.ShouldShowWhatsNewOnStartup() {
+		t.Fatal("expected same-version second launch not to auto-pop")
+	}
+	secondTester := mui.NewTester(secondApp.View, 960, 640)
+	defer secondTester.Close()
+	secondApp.UpdateDialogOpen.Set(true)
+	secondTester.Advance(200 * time.Millisecond)
+	mustClick(t, secondTester, "更新说明")
+	secondTester.Advance(200 * time.Millisecond)
+	if !secondApp.WhatsNewOpen.Peek() || secondApp.WhatsNewKind.Peek() != whatsNewKindMinor {
+		t.Fatalf("expected manual open on same-version relaunch to show minor dialog, open=%v kind=%q", secondApp.WhatsNewOpen.Peek(), secondApp.WhatsNewKind.Peek())
+	}
+	if !secondTester.HasText(h.Items[0].Title) || !secondTester.HasText("v"+AppVersion) {
+		t.Fatal("expected manual minor dialog to show current highlights and version badge")
+	}
+	secondApp.DismissWhatsNew()
+	secondTester.Advance(200 * time.Millisecond)
+	assertNoUntracked(t, secondTester)
+
+	// 3. Version mismatch (next patch without updated highlights) & x.y.0 must fall back to intro.
+	t.Run("mismatch_and_zero_patch_fallback_to_intro", func(t *testing.T) {
+		nextPatch := fmt.Sprintf("%d.%d.%d", hCore.Major, hCore.Minor, hCore.Patch+1)
+		withAppVersion(t, nextPatch)
+		mismatchApp := newTestApp()
+		defer mismatchApp.Close()
+		mismatchApp.SetPostUpdateState(h.Version)
+		mt := mui.NewTester(mismatchApp.View, 960, 640)
+		defer mt.Close()
+		mt.Advance(200 * time.Millisecond)
+		if mismatchApp.WhatsNewKind.Peek() != whatsNewKindIntro {
+			t.Fatalf("expected version mismatch to fall back to intro, got %q", mismatchApp.WhatsNewKind.Peek())
+		}
+		if !mt.HasText(whatsNewSlides[0].Title) || mt.HasText(h.Items[0].Title) {
+			t.Fatal("expected fallback intro without showing stale minor highlight content")
+		}
+		assertNoUntracked(t, mt)
+
+		zeroPatch := fmt.Sprintf("%d.%d.0", hCore.Major, hCore.Minor)
+		withAppVersion(t, zeroPatch)
+		withReleaseHighlights(t, releaseHighlights{
+			Version: zeroPatch,
+			Items:   []releaseHighlightItem{{Title: "不应在 x.y.0 显示", Desc: "占位"}},
+		})
+		zeroApp := newTestApp()
+		defer zeroApp.Close()
+		zeroApp.SetPostUpdateState(fmt.Sprintf("%d.%d.0-beta.1", hCore.Major, hCore.Minor))
+		if zeroApp.WhatsNewKind.Peek() != whatsNewKindIntro {
+			t.Fatalf("expected x.y.0 to fall back to intro, got %q", zeroApp.WhatsNewKind.Peek())
+		}
+	})
+
+	// 4. Item jump button "去配置" closes dialog, enters Services & Extensions, and selects RunningHub.
+	t.Run("configure_button_selects_runninghub", func(t *testing.T) {
+		rhSection := "prov:" + companionsync.RunningHubProviderID
+		hasRealRHJump := false
+		for _, item := range currentReleaseHighlights.Items {
+			if item.ActionLabel == "去配置" && item.ActionTab == "services" && item.ActionSection == rhSection {
+				hasRealRHJump = true
+				break
+			}
+		}
+		if !hasRealRHJump {
+			withReleaseHighlights(t, releaseHighlights{
+				Version: AppVersion,
+				Items: []releaseHighlightItem{
+					{
+						Title:         "RunningHub",
+						Desc:          "配置入口测试",
+						ActionLabel:   "去配置",
+						ActionTab:     "services",
+						ActionSection: rhSection,
+					},
+				},
+			})
+		}
+
+		jumpApp := newTestApp()
+		defer jumpApp.Close()
+		jumpApp.SetPostUpdateState(sameMajorPrev)
+		jt := mui.NewTester(jumpApp.View, 960, 640)
+		defer jt.Close()
+		jt.Advance(200 * time.Millisecond)
+
+		mustClick(t, jt, "去配置")
+		jt.Advance(200 * time.Millisecond)
+		if jumpApp.WhatsNewOpen.Peek() {
+			t.Fatal("expected clicking 去配置 to close minor dialog")
+		}
+		if jumpApp.ActiveTab.Peek() != "services" {
+			t.Fatalf("expected ActiveTab=services, got %q", jumpApp.ActiveTab.Peek())
+		}
+		if jumpApp.ServiceSection.Peek() != rhSection {
+			t.Fatalf("expected ServiceSection=%q, got %q", rhSection, jumpApp.ServiceSection.Peek())
+		}
+		assertNoUntracked(t, jt)
+	})
 }
 
 func TestTopNoticeOverlayPersistentManualCloseAndAutoDismiss(t *testing.T) {

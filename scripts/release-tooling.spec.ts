@@ -21,6 +21,7 @@ import {
 } from "./release-notes.mjs";
 import {
   extractGoAppVersion,
+  extractGoReleaseHighlightsVersion,
   verifyReleaseVersion,
   versionFromTag,
 } from "./verify-release-version.mjs";
@@ -119,6 +120,11 @@ describe("CHANGELOG extraction and multi-file version verification", () => {
     expect(versionFromTag("v1.0.1")).toBe("1.0.1");
     expect(() => versionFromTag("1.0.1")).toThrow(/发布 tag/);
     expect(extractGoAppVersion('var AppVersion = "1.0.1"\n')).toBe("1.0.1");
+    expect(
+      extractGoReleaseHighlightsVersion(
+        'var currentReleaseHighlights = releaseHighlights{\n\tVersion: "1.0.1",\n}\n',
+      ),
+    ).toBe("1.0.1");
 
     expect(
       verifyReleaseVersion(
@@ -129,8 +135,35 @@ describe("CHANGELOG extraction and multi-file version verification", () => {
           "installer/internal/ui/app.go": "1.0.1",
         },
         SAMPLE_CHANGELOG,
+        { releaseHighlightsVersion: "1.0.1" },
       ),
     ).toBe("1.0.1");
+
+    expect(() =>
+      verifyReleaseVersion(
+        "v1.0.1",
+        {
+          "package.json": "1.0.1",
+          "installer/mygo.json": "1.0.1",
+          "installer/internal/ui/app.go": "1.0.1",
+        },
+        SAMPLE_CHANGELOG,
+        { releaseHighlightsVersion: "1.0.0" },
+      ),
+    ).toThrow(/installer\/internal\/ui\/release_highlights\.go/);
+
+    expect(
+      verifyReleaseVersion(
+        "v1.0.0",
+        {
+          "package.json": "1.0.0",
+          "installer/mygo.json": "1.0.0",
+          "installer/internal/ui/app.go": "1.0.0",
+        },
+        SAMPLE_CHANGELOG,
+        { releaseHighlightsVersion: "0.9.9" },
+      ),
+    ).toBe("1.0.0");
 
     expect(() =>
       verifyReleaseVersion(

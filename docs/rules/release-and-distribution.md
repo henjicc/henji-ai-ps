@@ -26,6 +26,11 @@
 - **以 Git 历史为依据**：撰写前先 `git fetch`，定位上一发布 Tag（`git describe --tags --abbrev=0`），通读 `git log <prev-tag>..HEAD` 并检查未合入分支/worktree；严禁凭会话印象编造。
 - **面向用户而非编译器**：按用户可感知的功能域分组（编辑、生成、工具、ComfyUI 联动、桌面安装器等），说清场景与结果；提取脚本禁用多行标志 `m` 并强制校验存在实质内容（过滤注释、空行、占位词）。
 
+## 管理器更新弹窗
+
+- 大版本指 `MAJOR.MINOR`：新安装或跨大版本升级显示大版本介绍（含交流群二维码），整个大版本期间不变；同一大版本内的更新显示小更新说明。
+- 每次发布小版本（`PATCH > 0`）必须更新 [`release_highlights.go`](../../installer/internal/ui/release_highlights.go) 的版本与内容，由 `verify-release-version.mjs` 校验；发布新的大版本时改写 `view_whats_new.go` 的介绍页。
+
 ## 构建模式与产物规范
 
 以 [`vite.config.ts`](../../vite.config.ts)、[`package.json`](../../package.json) 与 [`installer/`](../../installer/) 为权威来源：

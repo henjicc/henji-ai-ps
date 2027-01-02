@@ -38,7 +38,7 @@ const (
 )
 
 // AppVersion defaults to the repository version and can be overridden via -ldflags on release builds.
-var AppVersion = "0.4.1"
+var AppVersion = "0.4.2"
 
 type DownloadItem struct {
 	ID           string
@@ -200,6 +200,8 @@ type App struct {
 	NodeUpdate               *mui.Signal[*updater.CheckResult]
 	UpdateDialogOpen         *mui.Signal[bool]
 	WhatsNewOpen             *mui.Signal[bool]
+	WhatsNewKind             *mui.Signal[whatsNewKind]
+	WhatsNewRev              *mui.Signal[int]
 	WhatsNewSlide            *mui.Signal[int]
 	WhatsNewPhase            *mui.Signal[int]
 	whatsNewAnimStop         func()
@@ -383,6 +385,8 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		NodeUpdate:             mui.NewSignal[*updater.CheckResult](nil),
 		UpdateDialogOpen:       mui.NewSignal(false),
 		WhatsNewOpen:           mui.NewSignal(false),
+		WhatsNewKind:           mui.NewSignal(whatsNewKindIntro),
+		WhatsNewRev:            mui.NewSignal(0),
 		WhatsNewSlide:          mui.NewSignal(0),
 		WhatsNewPhase:          mui.NewSignal(0),
 		UpdateToastOpen:        mui.NewSignal(false),
