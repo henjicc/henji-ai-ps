@@ -214,7 +214,7 @@ henji-ai-ps/
 <details>
 <summary><strong>遇到闪退或异常时如何查看日志并反馈？</strong></summary>
 
-悬浮窗会自动记录 `companion.log`（运行日志）与 `crash.log`（异常崩溃日志）：Windows 位于 `%APPDATA%\HenjiAI\companion\logs\`，macOS 位于 `~/Library/Application Support/HenjiAI/companion/logs/`。提交 [GitHub Issue](https://github.com/henjicc/henji-ai-ps/issues/new/choose) 时可附上相关报错片段（注意隐去个人路径与敏感信息），以便快速定位。
+悬浮窗会自动记录 `companion.log`（运行日志）与 `crash.log`（异常崩溃日志）：Windows 位于 `%APPDATA%\HenjiAI\companion\logs\`，macOS 位于 `~/Library/Application Support/HenjiAI/companion/logs/`。如果是某一条任务出了问题，在「任务」页右击它，选择「复制诊断日志」或「导出诊断日志…」即可（不含 API Key、提示词原文和图片）。提交 [GitHub Issue](https://github.com/henjicc/henji-ai-ps/issues/new/choose) 时可附上相关报错片段（注意隐去个人路径与敏感信息），以便快速定位。
 
 </details>
 

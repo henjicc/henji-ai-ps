@@ -212,7 +212,7 @@ Restart Photoshop and choose **File → Automate → Henji AI** from the top men
 <details>
 <summary><strong>Where can I find logs when reporting a bug or crash?</strong></summary>
 
-The companion panel automatically writes `companion.log` and `crash.log` to `%APPDATA%\HenjiAI\companion\logs\` on Windows or `~/Library/Application Support/HenjiAI/companion/logs/` on macOS. Attaching relevant excerpts (with any personal paths or secrets removed) to a [GitHub Issue](https://github.com/henjicc/henji-ai-ps/issues/new/choose) helps diagnose issues quickly.
+If a specific task went wrong, right-click it in the Tasks tab and choose **Copy diagnostic log** or **Export diagnostic log…** (API keys, prompt text, and images are not included). The companion panel automatically writes `companion.log` and `crash.log` to `%APPDATA%\HenjiAI\companion\logs\` on Windows or `~/Library/Application Support/HenjiAI/companion/logs/` on macOS. Attaching relevant excerpts (with any personal paths or secrets removed) to a [GitHub Issue](https://github.com/henjicc/henji-ai-ps/issues/new/choose) helps diagnose issues quickly.
 
 </details>
 

@@ -1231,7 +1231,7 @@
         "生成 / 编辑",
         "INT8 · 8 步缓存"
       ],
-      "minComfyVersion": "0.49.0",
+      "minComfyVersion": "0.48.0",
       "minVramGB": 12,
       "nodeCount": 36,
       "summary": "PS 日常修图、局部编辑与多图融合；INT8 + 原生 KV 缓存 + 8 步 Turbo + Snapback。",
@@ -1292,7 +1292,7 @@
         "生成 / 编辑",
         "INT8 · 12 步无损"
       ],
-      "minComfyVersion": "0.49.0",
+      "minComfyVersion": "0.48.0",
       "minVramGB": 16,
       "nodeCount": 27,
       "summary": "多轮精修与海报文字排版主力；INT8 量化 + 原生 Snapback 像素保底，与 Qwen 2.1 共用编码器。",
@@ -1356,7 +1356,7 @@
         "生成 / 编辑",
         "INT8+W4A8 · 缓存"
       ],
-      "minComfyVersion": "0.49.0",
+      "minComfyVersion": "0.43.0",
       "minVramGB": 12,
       "nodeCount": 24,
       "summary": "写实光影与长指令构图强项，支持双模式生成与编辑；INT8 + W4A8 编码器 + EasyCache 提速。",
@@ -1418,7 +1418,7 @@
         "生成",
         "INT8 · 8 步轻量"
       ],
-      "minComfyVersion": "0.49.0",
+      "minComfyVersion": "0.27.0",
       "minVramGB": 8,
       "nodeCount": 12,
       "summary": "6B 轻量级高速写实文生图；INT8 主模型 + FP8 编码器，8 GB 显存秒级出图。",
@@ -1472,7 +1472,7 @@
         "生成",
         "INT8 · 8 步"
       ],
-      "minComfyVersion": "0.49.0",
+      "minComfyVersion": "0.27.0",
       "minVramGB": 12,
       "nodeCount": 11,
       "summary": "摄影质感与艺术美学文生图；全 INT8 量化，8 步极速出图。建议使用英文提示词（不支持画面中文文字）。",
@@ -1527,7 +1527,7 @@
         "生成",
         "8 步蒸馏 · 深度可控"
       ],
-      "minComfyVersion": "0.49.0",
+      "minComfyVersion": "0.29.0",
       "minVramGB": 6,
       "nodeCount": 16,
       "summary": "2B 轻量动漫与插画模型；内置 8 步官方蒸馏加速，支持可选深度图层控制。建议使用英文提示词或 Danbooru 标签。",
@@ -1589,7 +1589,7 @@
         "生成 / 编辑",
         "INT8+W4A8 · 12 步"
       ],
-      "minComfyVersion": "0.49.0",
+      "minComfyVersion": "0.37.3",
       "minVramGB": 16,
       "nodeCount": 20,
       "summary": "平面海报、UI 版式与精准中英文排版专用；INT8 主模型 + W4A8 编码器 + 12 步 LCM。",
@@ -1645,7 +1645,7 @@
         "生成 / 编辑",
         "W4A8 · 6 步高分"
       ],
-      "minComfyVersion": "0.49.0",
+      "minComfyVersion": "0.45.0",
       "minVramGB": 16,
       "nodeCount": 18,
       "summary": "高分辨率写实直出与多达 16 图参考融合；W4A8 主模型 + 6 步 LCM 防涂抹采样。",

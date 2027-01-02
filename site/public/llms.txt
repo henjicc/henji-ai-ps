@@ -31,9 +31,10 @@
    - Comfy Registry：https://registry.comfy.org/zh/publishers/henjicc/nodes/comfyui-henjicc
    - 运行要求：ComfyUI V3 (`comfy_api.latest`)、Python >= 3.10。
    - **Henji Bridge v1 双向联动**：提供 `HenjiccLayerInput` 与 `HenjiccOutput` 节点及 `/henjicc/ps/*` 安全接口，支持按 `generate` / `edit` / `erase` / `upscale` / `outpaint` / `decompose` 等分类自动路由至 PS 对应面板，工作流保存即自动同步，支持硬件显存遥测自适应 K 档分辨率与 Preflight 缺模型预检。
-   - **全部 12 个核心节点**：
+   - **全部 13 个核心节点**：
      - `HenjiccLayerInput`（PS 图层输入）
      - `HenjiccOutput`（PS 输出回传）
+     - `HenjiccPSOption`（PS 选项：为创作页声明下拉、滑块、开关或文本参数）
      - `HenjiccSuperLoader`（超级输入：聚合图片、视频、音频、提示词与预设尺寸，自动识别多模型引用语法）
      - `HenjiccQwenReferenceList`（参考图处理）
      - `HenjiccImageListToSlots`（图片组分配：16 个独立槽）

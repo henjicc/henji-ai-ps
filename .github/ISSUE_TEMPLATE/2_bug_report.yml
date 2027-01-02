@@ -49,8 +49,9 @@ body:
       label: "📌 环境信息与日志 / Environment & Logs"
       description: |-
         请提供系统版本、Photoshop 版本、插件版本及使用渠道（云端服务商或本地 ComfyUI）。<br>
+        如果是某一条任务出了问题，请在「任务」页右击它，选择「复制诊断日志」并粘贴到这里。<br>
         如遇闪退或异常，可附上 `%APPDATA%\HenjiAI\companion\logs\` 下的 `companion.log` / `crash.log` 相关片段（**请先删除个人路径与 API Key 等敏感信息**）。<br><br>
-        Please include your OS, Photoshop version, plugin version, and backend (cloud provider or local ComfyUI). For crashes or errors, excerpts from `%APPDATA%\HenjiAI\companion\logs\companion.log` or `crash.log` (with personal paths/keys removed) are very helpful.
+        Please include your OS, Photoshop version, plugin version, and backend (cloud provider or local ComfyUI). If a specific task went wrong, right-click it in the Tasks tab, choose "Copy diagnostic log", and paste it here. For crashes or errors, excerpts from `%APPDATA%\HenjiAI\companion\logs\companion.log` or `crash.log` (with personal paths/keys removed) are very helpful.
       placeholder: |-
         系统：Windows 11 x64
         Photoshop：2025 (26.x) / 官方版或便携版

@@ -38,7 +38,7 @@ const (
 )
 
 // AppVersion defaults to the repository version and can be overridden via -ldflags on release builds.
-var AppVersion = "0.4.0"
+var AppVersion = "0.4.1"
 
 type DownloadItem struct {
 	ID           string

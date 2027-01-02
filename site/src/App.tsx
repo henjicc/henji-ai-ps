@@ -276,6 +276,7 @@ export function App() {
           <WorkflowDemo locale={locale} />
           <div className="points">
             <div><b>{t("多种输出", "Rich outputs")}</b><span>{t("蒙版、透明图像、多图层和 SVG", "Masks, cutouts, layer stacks and SVG")}</span></div>
+            <div><b>{t("自定义选项", "Custom options")}</b><span>{t("在插件中调整工作流参数和多个 LoRA", "Tune workflow settings and multiple LoRAs in the plugin")}</span></div>
             <div><b>{t("模型检查", "Model check")}</b><span>{t("生成前列出缺少的模型", "Checked before every run")}</span></div>
             <div><b>{t("显存适配", "VRAM-aware")}</b><span>{t("根据可用显存选择分辨率", "Picks a resolution that fits")}</span></div>
           </div>
@@ -398,7 +399,7 @@ export function App() {
                     className={catalogTab === "nodes" ? "modal-tab is-active" : "modal-tab"}
                     onClick={() => setCatalogTab("nodes")}
                   >
-                    {pickText(locale, "12 个 V3 节点", "12 V3 Nodes")}
+                    {pickText(locale, `${COMFY_NODES.length} 个 V3 节点`, `${COMFY_NODES.length} V3 Nodes`)}
                   </button>
                 </div>
               ) : modal === "faq" ? (

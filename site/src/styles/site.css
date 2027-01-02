@@ -82,7 +82,7 @@ h2 { font-size: clamp(27px, 3.3vw, 48px); font-weight: 700; line-height: 1.2; le
 .pane { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--stage); }
 .pane, .fit, .inst, .compare { margin-top: 38px; }
 .fit .pane { margin-top: 0; }
-.points { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin-top: 34px; }
+.points { display: grid; grid-template-columns: repeat(4, 1fr); gap: 28px; margin-top: 34px; }
 .points b, .points span { display: block; }
 .points b { font-size: 17px; }
 .points span { margin-top: 6px; color: var(--mute); }
@@ -347,6 +347,7 @@ footer :is(a, button):hover { color: #fff; }
     .points > div, .fit-steps, .inst li { animation: rise linear both; animation-timeline: view(); animation-range: entry 0% cover 24%; --from: 60px; }
     .points > div:nth-child(2) { --from: 100px; }
     .points > div:nth-child(3) { --from: 140px; }
+    .points > div:nth-child(4) { --from: 180px; }
     /* 翻屏停下时内容可能贴着屏幕下沿，完全进入画面就要升到位 */
     .is-paged .page :is(section h2, section .say, .pane, .iw, .compare, .points > div, .fit-steps, .inst li) { animation-range: entry 0% entry 100%; }
     @keyframes rise { from { opacity: 0; transform: translate3d(0, var(--from), 0) scale(var(--scale, 1)); } }

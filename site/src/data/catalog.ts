@@ -119,6 +119,14 @@ export const COMFY_NODES: readonly ComfyNodeItem[] = [
     summaryEn: "Returns edit fills, RGBA cutouts, layer stacks, masks, or SVG",
   },
   {
+    id: "HenjiccPSOption",
+    group: "bridge",
+    nameZh: "PS 选项",
+    nameEn: "PS Option",
+    summaryZh: "为创作页添加下拉、滑块、开关或文本选项",
+    summaryEn: "Adds dropdown, slider, toggle, or text options to the PS panel",
+  },
+  {
     id: "HenjiccSuperLoader",
     group: "media",
     nameZh: "超级输入",
