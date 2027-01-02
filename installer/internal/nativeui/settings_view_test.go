@@ -366,6 +366,12 @@ func TestRunningHubMissingProtocolAndBalanceOmission(t *testing.T) {
 	if !tt.HasText("RunningHub") {
 		t.Fatal("expected RunningHub in provider list even when TS snapshot omits it")
 	}
+	for _, dark := range []bool{true, false} {
+		svg := a.Icons.ProviderIcon("runninghub", dark)
+		if svg == nil || len(svg.Unsupported()) > 0 {
+			t.Fatalf("runninghub icon (dark=%v) missing or unsupported: svg=%v", dark, svg)
+		}
+	}
 
 	a.OpenProviderDetail("runninghub")
 	tt.Frame()

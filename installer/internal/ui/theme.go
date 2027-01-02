@@ -59,11 +59,11 @@ var (
 	ColDangerPressed = s.Hex("#C3494D")
 	ColDangerText    = s.Hex("#F08C90")
 
-	ColSubtleFill    = s.RGBA(255, 255, 255, 0.055)
-	ColSoftBtnBg     = s.RGBA(255, 255, 255, 0.068)
-	ColSoftBtnHover  = s.RGBA(255, 255, 255, 0.112)
-	ColPillTrack     = s.RGBA(255, 255, 255, 0.04)
-	ColPillActive    = s.RGBA(255, 255, 255, 0.108)
+	ColSubtleFill       = s.RGBA(255, 255, 255, 0.055)
+	ColSoftBtnBg        = s.RGBA(255, 255, 255, 0.068)
+	ColSoftBtnHover     = s.RGBA(255, 255, 255, 0.112)
+	ColPillTrack        = s.RGBA(255, 255, 255, 0.04)
+	ColPillActive       = s.RGBA(255, 255, 255, 0.108)
 	ColRailItemHover    = s.RGBA(255, 255, 255, 0.05)
 	ColRailItemPressed  = s.RGBA(255, 255, 255, 0.075)
 	ColRailItemAct      = s.RGBA(255, 255, 255, 0.095)
@@ -553,40 +553,40 @@ var (
 )
 
 var (
-	svgBrandMark    *mui.SVG
-	svgBrandTile    *mui.SVG
-	svgHJPSFile     *mui.SVG
-	svgPSTile       *mui.SVG
-	svgPS           *mui.SVG
-	svgComfy        *mui.SVG
-	svgComfyTile    *mui.SVG
-	svgModels       *mui.SVG
-	svgDownload     *mui.SVG
-	svgInfo         *mui.SVG
-	svgCopy         *mui.SVG
-	svgCheckMark    *mui.SVG
-	svgArrowRight   *mui.SVG
-	svgChevronLeft  *mui.SVG
-	svgChevronRight *mui.SVG
-	svgChevronDown  *mui.SVG
-	svgPlus         *mui.SVG
-	svgCheckCircle  *mui.SVG
-	svgClose        *mui.SVG
-	svgPause        *mui.SVG
-	svgPlay         *mui.SVG
-	svgRefresh      *mui.SVG
-	svgFolder       *mui.SVG
-	svgTrash        *mui.SVG
-	svgClearDone    *mui.SVG
-	svgEye          *mui.SVG
-	svgEyeOff       *mui.SVG
-	svgExternalLink *mui.SVG
-	svgLink         *mui.SVG
-	svgPuzzle       *mui.SVG
-	svgBook         *mui.SVG
-	svgUpload       *mui.SVG
+	svgBrandMark      *mui.SVG
+	svgBrandTile      *mui.SVG
+	svgHJPSFile       *mui.SVG
+	svgPSTile         *mui.SVG
+	svgPS             *mui.SVG
+	svgComfy          *mui.SVG
+	svgComfyTile      *mui.SVG
+	svgModels         *mui.SVG
+	svgDownload       *mui.SVG
+	svgInfo           *mui.SVG
+	svgCopy           *mui.SVG
+	svgCheckMark      *mui.SVG
+	svgArrowRight     *mui.SVG
+	svgChevronLeft    *mui.SVG
+	svgChevronRight   *mui.SVG
+	svgChevronDown    *mui.SVG
+	svgPlus           *mui.SVG
+	svgCheckCircle    *mui.SVG
+	svgClose          *mui.SVG
+	svgPause          *mui.SVG
+	svgPlay           *mui.SVG
+	svgRefresh        *mui.SVG
+	svgFolder         *mui.SVG
+	svgTrash          *mui.SVG
+	svgClearDone      *mui.SVG
+	svgEye            *mui.SVG
+	svgEyeOff         *mui.SVG
+	svgExternalLink   *mui.SVG
+	svgLink           *mui.SVG
+	svgPuzzle         *mui.SVG
+	svgBook           *mui.SVG
+	svgUpload         *mui.SVG
 	svgMoreHorizontal *mui.SVG
-	svgQQGroupQR    *mui.SVG
+	svgQQGroupQR      *mui.SVG
 
 	providerSVGs map[string]*mui.SVG
 )
@@ -644,14 +644,14 @@ func init() {
 	svgCheckCircle = mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="#173425" stroke="#43B96B" stroke-width="1.3"/><path d="M5 8.2 L7.1 10.3 L11.2 5.9" fill="none" stroke="#43B96B" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>`))
 
 	providerSVGs = map[string]*mui.SVG{
-		"apimart": mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(1.223 1.26) scale(0.8981)"><path fill="#F4F4F5" d="M2.00 21.40L2.00 2.60L5.70 2.60L12.00 9.76L18.30 2.60L22.00 2.60L22.00 21.40L20.58 21.40L20.58 4.02L19.04 4.02L12.00 12.00L4.96 4.02L3.42 4.02L3.42 21.40ZM4.18 21.40L4.18 4.88L4.46 4.88L12.00 13.44L19.54 4.88L19.82 4.88L19.82 21.40L18.50 21.40L18.50 7.60L12.00 14.98L5.50 7.60L5.50 21.40ZM6.26 21.40L6.26 9.36L6.44 9.36L12.00 15.68L17.56 9.36L17.74 9.36L17.74 21.40L16.42 21.40L16.42 12.20L12.00 17.22L7.58 12.20L7.58 21.40Z"/></g></svg>`)),
-		"kie":     mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(-0.2 -0.512) scale(1.0186)"><g fill="none" stroke="#1EA4FF" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.85" cy="6.25" r="1.45"/><circle cx="3.85" cy="17.85" r="1.45"/><circle cx="20.15" cy="17.85" r="1.45"/><path d="M2.62 17.08L9.62 5.48"/><path d="M10.85 4.80H13.05C13.55 4.80 13.98 5.06 14.24 5.48L21.38 17.08"/><path d="M5.18 18.42H7.95"/><path d="M7.92 12.70H13.68L10.85 7.72L6.36 15.65H8.92L9.52 15.00H14.55L16.45 18.30C16.65 18.62 16.98 18.80 17.35 18.80H18.88"/><path d="M13.62 8.20L15.18 10.95"/><path d="M16.40 13.10L17.68 15.35"/></g></g></svg>`)),
+		"apimart":    mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(1.223 1.26) scale(0.8981)"><path fill="#F4F4F5" d="M2.00 21.40L2.00 2.60L5.70 2.60L12.00 9.76L18.30 2.60L22.00 2.60L22.00 21.40L20.58 21.40L20.58 4.02L19.04 4.02L12.00 12.00L4.96 4.02L3.42 4.02L3.42 21.40ZM4.18 21.40L4.18 4.88L4.46 4.88L12.00 13.44L19.54 4.88L19.82 4.88L19.82 21.40L18.50 21.40L18.50 7.60L12.00 14.98L5.50 7.60L5.50 21.40ZM6.26 21.40L6.26 9.36L6.44 9.36L12.00 15.68L17.56 9.36L17.74 9.36L17.74 21.40L16.42 21.40L16.42 12.20L12.00 17.22L7.58 12.20L7.58 21.40Z"/></g></svg>`)),
+		"kie":        mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(-0.2 -0.512) scale(1.0186)"><g fill="none" stroke="#1EA4FF" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.85" cy="6.25" r="1.45"/><circle cx="3.85" cy="17.85" r="1.45"/><circle cx="20.15" cy="17.85" r="1.45"/><path d="M2.62 17.08L9.62 5.48"/><path d="M10.85 4.80H13.05C13.55 4.80 13.98 5.06 14.24 5.48L21.38 17.08"/><path d="M5.18 18.42H7.95"/><path d="M7.92 12.70H13.68L10.85 7.72L6.36 15.65H8.92L9.52 15.00H14.55L16.45 18.30C16.65 18.62 16.98 18.80 17.35 18.80H18.88"/><path d="M13.62 8.20L15.18 10.95"/><path d="M16.40 13.10L17.68 15.35"/></g></g></svg>`)),
 		"volcengine": mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(1.258 1.12) scale(0.8987)"><path d="M19.44 10.153l-2.936 11.586a.215.215 0 00.214.261h5.87a.215.215 0 00.214-.261l-2.95-11.586a.214.214 0 00-.412 0zM3.28 12.778l-2.275 8.96A.214.214 0 001.22 22h4.532a.212.212 0 00.214-.165.214.214 0 000-.097l-2.276-8.96a.214.214 0 00-.41 0z" fill="#00E5E5"/><path d="M7.29 5.359L3.148 21.738a.215.215 0 00.203.261h8.29a.214.214 0 00.215-.261L7.7 5.358a.214.214 0 00-.41 0z" fill="#006EFF"/><path d="M14.44.15a.214.214 0 00-.41 0L8.366 21.739a.214.214 0 00.214.261H19.9a.216.216 0 00.171-.078.214.214 0 00.044-.183L14.439.15z" fill="#006EFF"/><path d="M10.278 7.741L6.685 21.736a.214.214 0 00.214.264h7.17a.215.215 0 00.214-.264L10.688 7.741a.214.214 0 00-.41 0z" fill="#00E5E5"/></g></svg>`)),
-		"bailian": mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(2.374 1.902) scale(0.825)"><path d="M6.336 8.919v6.162l5.335-3.083L6.337 8.92z" fill="#1C54E3"/><path d="M21.394 5.288s-.006-.006-.01-.006L17.01 2.754 6.336 8.92l5.335 3.082 9.701-5.6.016-.01a.635.635 0 00.006-1.1v-.003z" fill="#AA9AFF"/><path d="M21.71 12.465a.62.62 0 00-.316.085s-.006 0-.009.003l-4.375 2.528 5.05 2.915h.006a2.06 2.06 0 00.28-1.04v-3.855a.637.637 0 00-.636-.636z" fill="#00EAD1"/><path d="M22.06 17.996l-5.05-2.915L6.34 21.242l4.27 2.465s.016.006.022.012a2.102 2.102 0 002.093 0c.006-.003.016-.006.022-.012l8.538-4.93c.003 0 .006-.003.01-.006.321-.183.589-.45.775-.772h-.006l-.004-.003z" fill="#00CEC9"/><path d="M11.672 11.998l-5.336 3.083-1.444.832-3.605 2.083H1.28c.173.303.416.555.709.738l.078.044.016.01.02.012 4.232 2.442 10.671-6.161-5.335-3.082z" fill="#00EAD1"/><path d="M12.74.29c-.1-.06-.208-.107-.315-.148-.02-.006-.038-.016-.057-.022a2.121 2.121 0 00-.7-.12c-.233 0-.457.038-.668.11l-.031.01a2.196 2.196 0 00-.372.17L2.068 5.222s-.003 0-.006.003c-.324.183-.592.451-.781.773h.006l5.049 2.918L17.01 2.758 12.74.29z" fill="#7347FF"/><path d="M1.287 6.001H1.28A2.06 2.06 0 001 7.041v9.915c0 .378.1.735.28 1.043h.007l5.049-2.918V8.919l-5.05-2.918z" fill="#0423DA"/></g></svg>`)),
-		"fal":     mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(2.602 2.592) scale(0.7838)"><path clip-rule="evenodd" d="M15.477 0c.415 0 .749.338.788.752a7.775 7.775 0 006.985 6.984c.413.04.752.373.752.788v6.952c0 .415-.338.748-.752.788a7.775 7.775 0 00-6.985 6.984c-.04.414-.373.752-.788.752H8.525c-.416 0-.749-.338-.789-.752a7.775 7.775 0 00-6.984-6.984c-.414-.04-.752-.373-.752-.788V8.524c0-.415.338-.748.752-.788A7.775 7.775 0 007.736.752C7.776.338 8.11 0 8.526 0h6.95zM4.819 11.98a7.226 7.226 0 007.223 7.23 7.226 7.226 0 007.223-7.23c0-3.994-3.234-7.23-7.223-7.23a7.227 7.227 0 00-7.223 7.23z" fill="#EC0648" fill-rule="evenodd"/></g></svg>`)),
-		"grsai":   mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(0.067 0.068) scale(0.9869)"><path fill="#F4F4F5" d="M7.88 3.15L21.08 3.15L17.56 9.06L15.10 6.80L9.96 6.80L6.92 12.00L4.88 8.50ZM4.04 9.88L8.24 17.21L15.62 17.21L17.70 20.85L6.30 20.85L2.00 13.45ZM10.44 11.03L18.44 11.03L22.00 17.21L19.90 20.85L16.36 14.69L12.56 14.69Z"/></g></svg>`)),
+		"bailian":    mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(2.374 1.902) scale(0.825)"><path d="M6.336 8.919v6.162l5.335-3.083L6.337 8.92z" fill="#1C54E3"/><path d="M21.394 5.288s-.006-.006-.01-.006L17.01 2.754 6.336 8.92l5.335 3.082 9.701-5.6.016-.01a.635.635 0 00.006-1.1v-.003z" fill="#AA9AFF"/><path d="M21.71 12.465a.62.62 0 00-.316.085s-.006 0-.009.003l-4.375 2.528 5.05 2.915h.006a2.06 2.06 0 00.28-1.04v-3.855a.637.637 0 00-.636-.636z" fill="#00EAD1"/><path d="M22.06 17.996l-5.05-2.915L6.34 21.242l4.27 2.465s.016.006.022.012a2.102 2.102 0 002.093 0c.006-.003.016-.006.022-.012l8.538-4.93c.003 0 .006-.003.01-.006.321-.183.589-.45.775-.772h-.006l-.004-.003z" fill="#00CEC9"/><path d="M11.672 11.998l-5.336 3.083-1.444.832-3.605 2.083H1.28c.173.303.416.555.709.738l.078.044.016.01.02.012 4.232 2.442 10.671-6.161-5.335-3.082z" fill="#00EAD1"/><path d="M12.74.29c-.1-.06-.208-.107-.315-.148-.02-.006-.038-.016-.057-.022a2.121 2.121 0 00-.7-.12c-.233 0-.457.038-.668.11l-.031.01a2.196 2.196 0 00-.372.17L2.068 5.222s-.003 0-.006.003c-.324.183-.592.451-.781.773h.006l5.049 2.918L17.01 2.758 12.74.29z" fill="#7347FF"/><path d="M1.287 6.001H1.28A2.06 2.06 0 001 7.041v9.915c0 .378.1.735.28 1.043h.007l5.049-2.918V8.919l-5.05-2.918z" fill="#0423DA"/></g></svg>`)),
+		"fal":        mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(2.602 2.592) scale(0.7838)"><path clip-rule="evenodd" d="M15.477 0c.415 0 .749.338.788.752a7.775 7.775 0 006.985 6.984c.413.04.752.373.752.788v6.952c0 .415-.338.748-.752.788a7.775 7.775 0 00-6.985 6.984c-.04.414-.373.752-.788.752H8.525c-.416 0-.749-.338-.789-.752a7.775 7.775 0 00-6.984-6.984c-.414-.04-.752-.373-.752-.788V8.524c0-.415.338-.748.752-.788A7.775 7.775 0 007.736.752C7.776.338 8.11 0 8.526 0h6.95zM4.819 11.98a7.226 7.226 0 007.223 7.23 7.226 7.226 0 007.223-7.23c0-3.994-3.234-7.23-7.223-7.23a7.227 7.227 0 00-7.223 7.23z" fill="#EC0648" fill-rule="evenodd"/></g></svg>`)),
+		"grsai":      mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(0.067 0.068) scale(0.9869)"><path fill="#F4F4F5" d="M7.88 3.15L21.08 3.15L17.56 9.06L15.10 6.80L9.96 6.80L6.92 12.00L4.88 8.50ZM4.04 9.88L8.24 17.21L15.62 17.21L17.70 20.85L6.30 20.85L2.00 13.45ZM10.44 11.03L18.44 11.03L22.00 17.21L19.90 20.85L16.36 14.69L12.56 14.69Z"/></g></svg>`)),
 		"modelscope": mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g transform="translate(0.87 0.902) scale(0.9275)"><path d="M0 7.967h2.667v2.667H0zM8 10.633h2.667V13.3H8z" fill="#36CED0"/><path d="M0 10.633h2.667V13.3H0zM2.667 13.3h2.666v2.667H8v2.666H2.667V13.3zM2.667 5.3H8v2.667H5.333v2.666H2.667V5.3zM10.667 13.3h2.667v2.667h-2.667z" fill="#624AFF"/><path d="M24 7.967h-2.667v2.667H24zM16 10.633h-2.667V13.3H16z" fill="#36CED0"/><path d="M24 10.633h-2.667V13.3H24zM21.333 13.3h-2.666v2.667H16v2.666h5.333V13.3zM21.333 5.3H16v2.667h2.667v2.666h2.666V5.3z" fill="#624AFF"/></g></svg>`)),
-		"runninghub": mui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#25262B" stroke="#3A3C44" stroke-width="1.2"/><path fill="#F4F4F5" fill-rule="evenodd" d="M7.5 6.2H13C15.1 6.2 16.5 7.6 16.5 9.6C16.5 11.2 15.6 12.4 14.1 12.8L17 17.8H14.6L12 13.2H9.7V17.8H7.5V6.2ZM9.7 8.1V11.2H12.8C13.8 11.2 14.3 10.6 14.3 9.6C14.3 8.7 13.8 8.1 12.8 8.1H9.7Z"/></svg>`)),
+		"runninghub": mui.MustParseSVG(installerAssets.RunningHubDarkSVG),
 	}
 }
 

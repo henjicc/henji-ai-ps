@@ -211,8 +211,10 @@ func TestWhatsNewDialogRendersQQGroupAndDismissesCleanly(t *testing.T) {
 	if !app.WhatsNewOpen.Peek() || app.WhatsNewKind.Peek() != whatsNewKindIntro {
 		t.Fatalf("expected intro WhatsNew dialog open after cross-major SetPostUpdateState, open=%v kind=%q", app.WhatsNewOpen.Peek(), app.WhatsNewKind.Peek())
 	}
-	if !tester.HasText("加入 QQ 交流群") || !tester.HasText(fmt.Sprintf("v%s → v%s", prevMajor, AppVersion)) {
-		t.Fatal("expected WhatsNew dialog to show version transition and QQ group panel")
+	if !tester.HasText("加入 QQ 交流群") ||
+		!tester.HasExactText(fmt.Sprintf("已从 v%s 更新到 v%s", prevMajor, AppVersion)) ||
+		tester.HasText(fmt.Sprintf("v%s → v%s", prevMajor, AppVersion)) {
+		t.Fatal("expected WhatsNew dialog to show two-line update header without version badge and QQ group panel")
 	}
 	if !tester.HasText(whatsNewSlides[0].Title) {
 		t.Fatal("expected slide 1 title on initial open")
@@ -296,8 +298,8 @@ func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
 	if !firstApp.WhatsNewOpen.Peek() {
 		t.Fatal("expected WhatsNew dialog open on first install")
 	}
-	if !tester.HasText("欢迎使用 "+AppTitle) || tester.HasText("已升级至 "+AppTitle) {
-		t.Fatal("expected welcome title on first install")
+	if !tester.HasExactText("欢迎使用 "+AppTitle) || !tester.HasExactText("v"+AppVersion) {
+		t.Fatal("expected welcome title with version badge on first install")
 	}
 	for i, slide := range whatsNewSlides {
 		if slide.JumpLabel != "" && tester.HasText(slide.JumpLabel) {
@@ -312,6 +314,12 @@ func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
 	// Simulate closing via Esc / backdrop (signal set false without DismissWhatsNew).
 	firstApp.WhatsNewOpen.Set(false)
 	tester.Advance(200 * time.Millisecond)
+	firstApp.mu.Lock()
+	animAfterEsc := firstApp.whatsNewAnimStop != nil
+	firstApp.mu.Unlock()
+	if animAfterEsc {
+		t.Fatal("expected phase loop stopped after closing dialog via Esc/backdrop")
+	}
 	if firstApp.ActiveTab.Peek() != "home" {
 		t.Fatalf("expected closing first-install dialog to remain on home tab, got %q", firstApp.ActiveTab.Peek())
 	}
@@ -364,8 +372,9 @@ func TestWhatsNewStartupFirstInstallSecondLaunchAndPostUpdate(t *testing.T) {
 	if !updateApp.WhatsNewOpen.Peek() || updateApp.WhatsNewKind.Peek() != whatsNewKindIntro {
 		t.Fatalf("expected intro WhatsNew dialog open after cross-major update, open=%v kind=%q", updateApp.WhatsNewOpen.Peek(), updateApp.WhatsNewKind.Peek())
 	}
-	if !updateTester.HasText("已升级至 "+AppTitle) || !updateTester.HasText(fmt.Sprintf("v%s → v%s", prevMajor, AppVersion)) {
-		t.Fatal("expected upgrade title and version transition after cross-major update")
+	if !updateTester.HasExactText(fmt.Sprintf("已从 v%s 更新到 v%s", prevMajor, AppVersion)) ||
+		updateTester.HasText(fmt.Sprintf("v%s → v%s", prevMajor, AppVersion)) {
+		t.Fatal("expected two-line update title without version badge after cross-major update")
 	}
 	if !updateTester.HasText(whatsNewSlides[0].JumpLabel) {
 		t.Fatal("expected jump button visible after cross-major update")
@@ -428,43 +437,66 @@ func TestWhatsNewMinorUpdateFallbackAndRunningHubJump(t *testing.T) {
 	otaApp.mu.Lock()
 	animRunning := otaApp.whatsNewAnimStop != nil
 	otaApp.mu.Unlock()
-	if animRunning {
-		t.Fatal("expected intro phase loop stopped when switching to minor update dialog")
+	if !animRunning {
+		t.Fatal("expected phase loop running while minor update dialog is open")
 	}
 
 	otaTester := mui.NewTester(otaApp.View, 960, 640)
 	defer otaTester.Close()
 	otaTester.Advance(200 * time.Millisecond)
 
-	if !otaTester.HasText("已更新至 "+AppTitle) || !otaTester.HasText(fmt.Sprintf("v%s → v%s", sameMajorPrev, AppVersion)) {
-		t.Fatal("expected minor update title and version transition badge")
+	if !otaTester.HasExactText(fmt.Sprintf("已从 v%s 更新到 v%s", sameMajorPrev, AppVersion)) ||
+		otaTester.HasText(fmt.Sprintf("v%s → v%s", sameMajorPrev, AppVersion)) {
+		t.Fatal("expected two-line minor update title without version badge")
 	}
 	if !otaTester.HasText(h.Items[0].Title) || !otaTester.HasText(h.Items[0].Desc) {
 		t.Fatal("expected minor update dialog to render highlight title and description")
 	}
-	if h.Note != "" && !otaTester.HasText(h.Note) {
-		t.Fatal("expected minor update dialog to render optional note")
+	if h.Items[0].Notice != "" && !otaTester.HasText(h.Items[0].Notice) {
+		t.Fatal("expected minor update dialog to render optional item notice")
 	}
-	if otaTester.HasText("加入 QQ 交流群") || otaTester.HasText(whatsNewSlides[0].Title) {
-		t.Fatal("minor update dialog must not render intro slides or QQ QR panel")
+	if !otaTester.HasText("加入 QQ 交流群") || !otaTester.HasText("直接加群") {
+		t.Fatal("expected minor update dialog to reuse the right-side QQ group QR panel")
+	}
+	if otaTester.HasText("加群反馈") || otaTester.HasText(whatsNewSlides[0].Title) {
+		t.Fatal("minor update dialog must not render removed 加群反馈 button or intro slides")
+	}
+	if len(h.Items) == 1 && otaTester.HasText("1 / 1") {
+		t.Fatal("single-page minor dialog must hide 1 / 1 page counter")
 	}
 
-	// Secondary button "加群反馈" opens QQ group without closing the dialog.
-	mustClick(t, otaTester, "加群反馈")
+	// Step animation phases 0..5 to ensure the configured scene renders cleanly across the loop.
+	for phase := 0; phase < 6; phase++ {
+		otaApp.WhatsNewPhase.Set(phase)
+		otaTester.Advance(60 * time.Millisecond)
+	}
+
+	// Right-side "直接加群" opens QQ group without closing the dialog.
+	mustClick(t, otaTester, "直接加群")
 	if len(openedURLs) != 1 || openedURLs[0] != QQGroupURL {
 		t.Fatalf("expected QQGroupURL opened, got %+v", openedURLs)
 	}
 	if !otaApp.WhatsNewOpen.Peek() {
-		t.Fatal("expected clicking 加群反馈 not to close minor dialog")
+		t.Fatal("expected clicking 直接加群 not to close minor dialog")
 	}
 	mustClick(t, otaTester, "查看完整更新日志")
 	if len(openedURLs) != 2 || openedURLs[1] != ChangelogURL {
 		t.Fatalf("expected ChangelogURL opened, got %+v", openedURLs)
 	}
+	for i := 1; i < len(h.Items); i++ {
+		mustClick(t, otaTester, "下一页")
+		otaTester.Advance(100 * time.Millisecond)
+	}
 	mustClick(t, otaTester, "知道了")
 	otaTester.Advance(200 * time.Millisecond)
 	if otaApp.WhatsNewOpen.Peek() {
 		t.Fatal("expected minor dialog closed after clicking 知道了")
+	}
+	otaApp.mu.Lock()
+	animAfterClose := otaApp.whatsNewAnimStop != nil
+	otaApp.mu.Unlock()
+	if animAfterClose {
+		t.Fatal("expected phase loop stopped after dismissing minor dialog")
 	}
 	assertNoUntracked(t, otaTester)
 
@@ -486,8 +518,10 @@ func TestWhatsNewMinorUpdateFallbackAndRunningHubJump(t *testing.T) {
 	if !secondApp.WhatsNewOpen.Peek() || secondApp.WhatsNewKind.Peek() != whatsNewKindMinor {
 		t.Fatalf("expected manual open on same-version relaunch to show minor dialog, open=%v kind=%q", secondApp.WhatsNewOpen.Peek(), secondApp.WhatsNewKind.Peek())
 	}
-	if !secondTester.HasText(h.Items[0].Title) || !secondTester.HasText("v"+AppVersion) {
-		t.Fatal("expected manual minor dialog to show current highlights and version badge")
+	if !secondTester.HasText(h.Items[0].Title) ||
+		!secondTester.HasExactText("已更新到 v"+AppVersion) ||
+		secondTester.HasText("→") {
+		t.Fatal("expected manual minor dialog to show current highlights and same-version two-line update title")
 	}
 	secondApp.DismissWhatsNew()
 	secondTester.Advance(200 * time.Millisecond)
@@ -569,6 +603,38 @@ func TestWhatsNewMinorUpdateFallbackAndRunningHubJump(t *testing.T) {
 			t.Fatalf("expected ServiceSection=%q, got %q", rhSection, jumpApp.ServiceSection.Peek())
 		}
 		assertNoUntracked(t, jt)
+	})
+
+	// 5. Multi-page minor release supports pagination and nil-scene fallback stage.
+	t.Run("multipage_and_nil_scene_fallback", func(t *testing.T) {
+		withReleaseHighlights(t, releaseHighlights{
+			Version: AppVersion,
+			Items: []releaseHighlightItem{
+				{Title: "小更新页一", Desc: "带动画场景", Scene: (*App).renderWhatsNewSceneRunningHub},
+				{Title: "小更新页二", Desc: "无场景兜底"},
+			},
+		})
+		mpApp := newTestApp()
+		defer mpApp.Close()
+		mpApp.SetPostUpdateState(sameMajorPrev)
+		mpt := mui.NewTester(mpApp.View, 960, 640)
+		defer mpt.Close()
+		mpt.Advance(200 * time.Millisecond)
+
+		if !mpt.HasText("1 / 2") || !mpt.HasText("小更新页一") {
+			t.Fatal("expected multi-page minor dialog to show page counter 1 / 2 and first page")
+		}
+		mustClick(t, mpt, "下一页")
+		mpt.Advance(200 * time.Millisecond)
+		if !mpt.HasText("2 / 2") || !mpt.HasText("小更新页二") {
+			t.Fatal("expected second page with nil-scene fallback to render cleanly")
+		}
+		mustClick(t, mpt, "知道了")
+		mpt.Advance(200 * time.Millisecond)
+		if mpApp.WhatsNewOpen.Peek() {
+			t.Fatal("expected clicking 知道了 on last minor page to close dialog")
+		}
+		assertNoUntracked(t, mpt)
 	})
 }
 

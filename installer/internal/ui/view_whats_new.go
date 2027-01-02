@@ -9,6 +9,7 @@ import (
 	s "github.com/egoist/mygo/style"
 	mui "github.com/egoist/mygo/ui"
 
+	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
 	"github.com/henjicc/henji-ai-ps/installer/internal/updater"
 	"github.com/henjicc/henji-ai-ps/installer/internal/userprefs"
 )
@@ -39,10 +40,13 @@ var (
 )
 
 type whatsNewSlide struct {
-	Title     string
-	Desc      string
-	JumpLabel string
-	JumpTab   string
+	Title       string
+	Desc        string
+	Notice      string
+	JumpLabel   string
+	JumpTab     string
+	JumpSection string
+	Scene       func(*App)
 }
 
 var whatsNewSlides = []whatsNewSlide{
@@ -51,19 +55,49 @@ var whatsNewSlides = []whatsNewSlide{
 		Desc:      "双击或拖入 .hjps 扩展包即可安装，支持自定义服务商、MCP 与 Photoshop 扩展工具。",
 		JumpLabel: "去看看扩展",
 		JumpTab:   "services",
+		Scene:     (*App).renderWhatsNewSceneExtensions,
 	},
 	{
 		Title:     "更干净的三页签管理器",
 		Desc:      "顶部居中切换 Photoshop、ComfyUI 与扩展服务，去掉冗余嵌套边框，常用操作一步直达。",
 		JumpLabel: "查看 ComfyUI",
 		JumpTab:   "comfy",
+		Scene:     (*App).renderWhatsNewSceneThreeTabs,
 	},
 	{
 		Title:     "密钥与模型配置直通 PS 悬浮窗",
 		Desc:      "在管理器中配置云端 API Key 与模型开关，与 Photoshop 悬浮窗实时共享凭据。",
 		JumpLabel: "去配置密钥",
 		JumpTab:   "services",
+		Scene:     (*App).renderWhatsNewSceneLiveSync,
 	},
+}
+
+func (a *App) whatsNewSlidesForKind(kind whatsNewKind) []whatsNewSlide {
+	if kind == whatsNewKindMinor && len(currentReleaseHighlights.Items) > 0 {
+		slides := make([]whatsNewSlide, 0, len(currentReleaseHighlights.Items))
+		for _, item := range currentReleaseHighlights.Items {
+			slides = append(slides, whatsNewSlide{
+				Title:       item.Title,
+				Desc:        item.Desc,
+				Notice:      item.Notice,
+				JumpLabel:   item.ActionLabel,
+				JumpTab:     item.ActionTab,
+				JumpSection: item.ActionSection,
+				Scene:       item.Scene,
+			})
+		}
+		return slides
+	}
+	return whatsNewSlides
+}
+
+func (a *App) currentWhatsNewSlides() []whatsNewSlide {
+	kind := whatsNewKindIntro
+	if a.WhatsNewKind != nil {
+		kind = a.WhatsNewKind.Peek()
+	}
+	return a.whatsNewSlidesForKind(kind)
 }
 
 type whatsNewKind string
@@ -108,6 +142,15 @@ func formatWhatsNewVersionBadge(updatedFrom, current string) string {
 		return fmt.Sprintf("v%s → v%s", from, cur)
 	}
 	return "v" + cur
+}
+
+func formatWhatsNewUpdateTitle(from, current string) string {
+	cur := strings.TrimPrefix(strings.TrimSpace(current), "v")
+	src := strings.TrimPrefix(strings.TrimSpace(from), "v")
+	if src == "" || sameVersion(from, current) {
+		return fmt.Sprintf("已更新到 v%s", cur)
+	}
+	return fmt.Sprintf("已从 v%s 更新到 v%s", src, cur)
 }
 
 func (a *App) whatsNewSourceVersion() string {
@@ -166,7 +209,7 @@ func (a *App) isWhatsNewFirstInstall() bool {
 }
 
 // OpenWhatsNew opens the release highlights dialog, resolves intro vs minor kind,
-// records current version seen, and starts or stops the intro phase driver accordingly.
+// records current version seen, and starts the phase driver.
 func (a *App) OpenWhatsNew() {
 	a.markWhatsNewSeen()
 	kind := a.resolveWhatsNewKind()
@@ -179,11 +222,7 @@ func (a *App) OpenWhatsNew() {
 		a.WhatsNewRev.Set(a.WhatsNewRev.Peek() + 1)
 	}
 	a.WhatsNewOpen.Set(true)
-	if kind == whatsNewKindIntro {
-		a.startWhatsNewPhaseLoop()
-	} else {
-		a.stopWhatsNewPhaseLoop()
-	}
+	a.startWhatsNewPhaseLoop()
 }
 
 // DismissWhatsNew closes the release highlights dialog and stops the phase driver.
@@ -194,11 +233,12 @@ func (a *App) DismissWhatsNew() {
 }
 
 func (a *App) setWhatsNewSlide(idx int) {
+	slides := a.currentWhatsNewSlides()
 	if idx < 0 {
 		idx = 0
 	}
-	if idx >= len(whatsNewSlides) {
-		idx = len(whatsNewSlides) - 1
+	if idx >= len(slides) {
+		idx = len(slides) - 1
 	}
 	a.WhatsNewSlide.Set(idx)
 	a.WhatsNewPhase.Set(0)
@@ -285,152 +325,61 @@ func (a *App) jumpFromWhatsNew(tab, section string) {
 }
 
 func (a *App) renderWhatsNewDialog(c *mui.Context) {
+	mui.Dynamic(func() {
+		if !a.WhatsNewOpen.Get() {
+			a.stopWhatsNewPhaseLoop()
+		}
+	})
+
 	AnimatedDialog(a.WhatsNewOpen, func(panel mui.Element) {
-		panel.Style(s.Dynamic(func() s.Attr {
-			if a.WhatsNewKind.Get() == whatsNewKindMinor {
-				return s.Of(
-					s.Width(440),
-					s.Padding(18, 20, 16, 20),
-					s.Gap(14),
-					s.Radius(14),
-					s.Background(s.Hex("#141519")),
-					s.BorderWidth(1),
-					s.BorderColor(s.RGBA(255, 255, 255, 0.09)),
-				)
-			}
-			return s.Of(
-				s.Width(684),
-				s.Padding(20, 24, 18, 24),
-				s.Gap(16),
-				s.Radius(16),
-				s.Background(s.Hex("#141519")),
-				s.BorderWidth(1),
-				s.BorderColor(s.RGBA(255, 255, 255, 0.09)),
-			)
-		}))
+		panel.Style(
+			s.Width(684),
+			s.Padding(20, 24, 18, 24),
+			s.Gap(16),
+			s.Radius(16),
+			s.Background(s.Hex("#141519")),
+			s.BorderWidth(1),
+			s.BorderColor(s.RGBA(255, 255, 255, 0.09)),
+		)
 
 		mui.Dynamic(func() {
 			_ = a.WhatsNewRev.Get()
-			if a.WhatsNewKind.Get() == whatsNewKindMinor {
-				a.renderWhatsNewMinorContent(c)
-				return
-			}
-			a.renderWhatsNewIntroContent(c)
+			a.renderWhatsNewContent(c, a.WhatsNewKind.Get())
 		})
 	})
 }
 
-func (a *App) renderWhatsNewMinorContent(c *mui.Context) {
-	highlights := currentReleaseHighlights
-	verBadge := formatWhatsNewVersionBadge(a.UpdatedFrom, AppVersion)
+func (a *App) renderWhatsNewContent(c *mui.Context, kind whatsNewKind) {
+	isMinor := kind == whatsNewKindMinor
+	firstInstall := !isMinor && a.isWhatsNewFirstInstall()
+	slides := a.whatsNewSlidesForKind(kind)
+	multiPage := len(slides) > 1
 
-	// Header: Brand icon + Updated title + Version pill + Close icon
-	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
-		mui.Row().Style(s.Align(s.Center), s.Gap(8), s.Grow(1), s.Width(0)).Children(func() {
-			if svgBrandTile != nil {
-				mui.Image(svgBrandTile).Style(s.Width(22), s.Height(22), s.NoShrink(true))
-			}
-			mui.Text("已更新至 "+AppTitle).Style(
-				s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
-			)
-			mui.Text(verBadge).Style(
-				s.Padding(2, 8), s.Radius(6), s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true),
-				s.Background(s.RGBA(20, 115, 230, 0.16)), s.TextColor(ColLink),
-			)
-		})
-		renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.DismissWhatsNew() })
-	})
-
-	// Highlights items
-	mui.Column().Style(s.Width(s.Fill), s.Gap(10)).Children(func() {
-		for _, item := range highlights.Items {
-			it := item
-			mui.Column().Style(
-				s.Width(s.Fill),
-				s.Padding(12, 14),
-				s.Gap(6),
-				s.Radius(10),
-				s.Background(ColGroup),
-				s.BorderWidth(1),
-				s.BorderColor(s.RGBA(255, 255, 255, 0.06)),
-			).Children(func() {
-				mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
-					mui.Text(it.Title).Style(s.FontSize(14), s.FontWeight(s.Semibold), s.TextColor(ColText))
-					if it.ActionLabel != "" {
-						mui.Button(it.ActionLabel).
-							Style(StBtnCardAccentSoft, s.Height(26), s.Padding(0, 10), s.NoShrink(true)).
-							OnClick(func() { a.jumpFromWhatsNew(it.ActionTab, it.ActionSection) })
-					}
-				})
-				if it.Desc != "" {
-					mui.Text(it.Desc).Style(s.FontSize(12), s.TextColor(ColTextMuted))
-				}
-			})
-		}
-
-		if note := strings.TrimSpace(highlights.Note); note != "" {
-			mui.Row().Style(
-				s.Width(s.Fill),
-				s.Padding(9, 12),
-				s.Gap(8),
-				s.Radius(9),
-				s.Align(s.Start),
-				s.Background(s.RGBA(242, 187, 85, 0.08)),
-				s.BorderWidth(1),
-				s.BorderColor(s.RGBA(242, 187, 85, 0.18)),
-			).Children(func() {
-				if svgInfo != nil {
-					mui.Icon(svgInfo).Style(s.Width(14), s.Height(14), s.Margin(1, 0, 0, 0), s.TextColor(ColWarning), s.NoShrink(true))
-				}
-				mui.Text(note).Style(s.FontSize(12), s.TextColor(ColTextMuted), s.Grow(1), s.Width(0))
-			})
-		}
-	})
-
-	// Footer: Left changelog link + Right secondary QQ feedback + primary dismiss
-	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8), s.Padding(2, 0, 0, 0)).Children(func() {
-		mui.Button("查看完整更新日志").
-			Style(StBtnGhost, s.Padding(0, 8), s.FontSize(12)).
-			OnClick(func() { a.openExternalURL(c, ChangelogURL) })
-
-		mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-			mui.Button("加群反馈").
-				Style(StBtnPillSecondary, s.Height(32), s.Padding(0, 14)).
-				OnClick(func() { a.openExternalURL(c, QQGroupURL) })
-
-			mui.PrimaryButton("知道了").
-				Style(StBtnPrimary, s.Height(32), s.Padding(0, 18)).
-				OnClick(func() { a.DismissWhatsNew() })
-		})
-	})
-}
-
-func (a *App) renderWhatsNewIntroContent(c *mui.Context) {
-	firstInstall := a.isWhatsNewFirstInstall()
-	headerTitle := "已升级至 " + AppTitle
-	if firstInstall {
-		headerTitle = "欢迎使用 " + AppTitle
-	}
-
-	// Header: Brand icon + Upgrade/Welcome title + Version pill + Close icon
+	// Header: Brand icon + Title (+ Version pill on first install) + Close icon
 	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(12)).Children(func() {
 		mui.Row().Style(s.Align(s.Center), s.Gap(10), s.Grow(1), s.Width(0)).Children(func() {
 			if svgBrandTile != nil {
 				mui.Image(svgBrandTile).Style(s.Width(24), s.Height(24), s.NoShrink(true))
 			}
-			mui.Text(headerTitle).Style(
-				s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
-			)
-			verBadge := formatWhatsNewVersionBadge(a.UpdatedFrom, AppVersion)
-			mui.Text(verBadge).Style(
-				s.Padding(2, 8), s.Radius(6), s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true),
-				s.Background(s.RGBA(20, 115, 230, 0.16)), s.TextColor(ColLink),
-			)
+			if firstInstall {
+				mui.Text("欢迎使用 "+AppTitle).Style(
+					s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
+				)
+				verBadge := formatWhatsNewVersionBadge(a.UpdatedFrom, AppVersion)
+				mui.Text(verBadge).Style(
+					s.Padding(2, 8), s.Radius(6), s.FontSize(11), s.FontWeight(s.Medium), s.NoWrap(true),
+					s.Background(s.RGBA(20, 115, 230, 0.16)), s.TextColor(ColLink),
+				)
+			} else {
+				mui.Text(formatWhatsNewUpdateTitle(a.whatsNewSourceVersion(), AppVersion)).Style(
+					s.FontSize(16), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true),
+				)
+			}
 		})
 		renderIconButton(svgClose, "关闭", StBtnIcon, func() { a.DismissWhatsNew() })
 	})
 
-	// Body: Left 3-page animated showcase + Right seamless persistent QQ Group QR (Style A)
+	// Body: Left animated showcase + Right persistent QQ Group QR (Style A)
 	mui.Row().Style(s.Width(s.Fill), s.Align(s.Stretch), s.Gap(20)).Children(func() {
 		// Left column: Animated illustration stage + concise caption + dots & direct-jump CTA
 		mui.Column().Style(s.Grow(1), s.Width(0), s.Gap(12)).Children(func() {
@@ -447,6 +396,10 @@ func (a *App) renderWhatsNewIntroContent(c *mui.Context) {
 				s.Justify(s.Center),
 			).Children(func() {
 				mui.DynamicOn(a.WhatsNewSlide.Get, func(slideIdx int) {
+					if slideIdx < 0 || slideIdx >= len(slides) {
+						slideIdx = 0
+					}
+					slide := slides[slideIdx]
 					mui.Box().Style(
 						s.Width(s.Fill),
 						s.Height(s.Fill),
@@ -456,40 +409,45 @@ func (a *App) renderWhatsNewIntroContent(c *mui.Context) {
 						mui.Animate(trWhatsNewSlideEnter),
 						s.Enter(s.Opacity(0), s.X(14)),
 					).Children(func() {
-						switch slideIdx {
-						case 0:
-							a.renderWhatsNewSceneExtensions()
-						case 1:
-							a.renderWhatsNewSceneThreeTabs()
-						default:
-							a.renderWhatsNewSceneLiveSync()
+						if slide.Scene != nil {
+							slide.Scene(a)
+						} else {
+							a.renderWhatsNewSceneFallback()
 						}
 					})
 				})
 			})
 
-			// Caption: title + step counter + 1 concise sentence
+			// Caption: title + optional step counter + concise description + optional warning line
 			mui.Dynamic(func() {
 				idx := a.WhatsNewSlide.Get()
-				if idx < 0 || idx >= len(whatsNewSlides) {
+				if idx < 0 || idx >= len(slides) {
 					idx = 0
 				}
-				slide := whatsNewSlides[idx]
+				slide := slides[idx]
 				mui.Column().Style(s.Width(s.Fill), s.Gap(5), s.MinHeight(54)).Children(func() {
 					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
 						mui.Text(slide.Title).Style(s.FontSize(15), s.FontWeight(s.Semibold), s.TextColor(ColText))
-						mui.Text(fmt.Sprintf("%d / %d", idx+1, len(whatsNewSlides))).Style(
-							s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true),
-						)
+						if multiPage {
+							mui.Text(fmt.Sprintf("%d / %d", idx+1, len(slides))).Style(
+								s.FontSize(11), s.TextColor(ColTextSubtle), s.NoWrap(true),
+							)
+						}
 					})
 					mui.Text(slide.Desc).Style(s.FontSize(12), s.TextColor(ColTextMuted))
+					if notice := strings.TrimSpace(slide.Notice); notice != "" {
+						mui.Text(notice).Style(s.FontSize(12), s.TextColor(ColWarningText))
+					}
 				})
 			})
 
-			// Left bottom row: clickable pill dots + contextual quick-jump button
+			// Left bottom row: clickable pill dots (multi-page only) + contextual quick-jump button
 			mui.Row().Style(s.Width(s.Fill), s.MinHeight(28), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
 				mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
-					for i := range whatsNewSlides {
+					if !multiPage {
+						return
+					}
+					for i := range slides {
 						pageIdx := i
 						mui.ButtonBase().Key(fmt.Sprintf("wn-dot-%d", pageIdx)).
 							Label(fmt.Sprintf("第 %d 页", pageIdx+1)).
@@ -518,10 +476,10 @@ func (a *App) renderWhatsNewIntroContent(c *mui.Context) {
 				if !firstInstall {
 					mui.Dynamic(func() {
 						idx := a.WhatsNewSlide.Get()
-						if idx < 0 || idx >= len(whatsNewSlides) {
+						if idx < 0 || idx >= len(slides) {
 							idx = 0
 						}
-						slide := whatsNewSlides[idx]
+						slide := slides[idx]
 						if slide.JumpLabel == "" {
 							return
 						}
@@ -541,7 +499,7 @@ func (a *App) renderWhatsNewIntroContent(c *mui.Context) {
 								s.Pressed(s.Background(s.RGBA(20, 115, 230, 0.34))),
 								mui.Animate(trControl),
 							).
-							OnClick(func() { a.jumpFromWhatsNew(slide.JumpTab, "") }).
+							OnClick(func() { a.jumpFromWhatsNew(slide.JumpTab, slide.JumpSection) }).
 							Children(func() {
 								mui.Text(slide.JumpLabel).Style(s.NoWrap(true))
 								if svgArrowRight != nil {
@@ -621,16 +579,23 @@ func (a *App) renderWhatsNewIntroContent(c *mui.Context) {
 
 		mui.Dynamic(func() {
 			idx := a.WhatsNewSlide.Get()
-			isLast := idx >= len(whatsNewSlides)-1
+			if idx < 0 || idx >= len(slides) {
+				idx = 0
+			}
+			isLast := idx >= len(slides)-1
 			mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
-				if idx > 0 {
+				if multiPage && idx > 0 {
 					mui.Button("上一页").
 						Style(StBtnPillSecondary, s.Height(33), s.Padding(0, 14)).
 						OnClick(func() { a.setWhatsNewSlide(idx - 1) })
 				}
 				nextLabel := "下一页"
 				if isLast {
-					nextLabel = "开始使用"
+					if isMinor {
+						nextLabel = "知道了"
+					} else {
+						nextLabel = "开始使用"
+					}
 				}
 				mui.PrimaryButton(nextLabel).
 					Style(StBtnPrimary, s.Height(33), s.Padding(0, 20)).
@@ -641,6 +606,367 @@ func (a *App) renderWhatsNewIntroContent(c *mui.Context) {
 							a.setWhatsNewSlide(idx + 1)
 						}
 					})
+			})
+		})
+	})
+}
+
+func (a *App) renderWhatsNewSceneFallback() {
+	mui.Column().Style(
+		s.Align(s.Center),
+		s.Justify(s.Center),
+		s.Gap(10),
+	).Children(func() {
+		mui.Box().Style(
+			s.Width(72),
+			s.Height(72),
+			s.Radius(18),
+			s.Background(s.Hex("#14151C")),
+			s.BorderWidth(1),
+			s.BorderColor(s.RGBA(255, 255, 255, 0.085)),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+		).Children(func() {
+			if svgBrandTile != nil {
+				mui.Image(svgBrandTile).Style(s.Width(44), s.Height(44))
+			}
+		})
+		mui.Text(AppTitle).Style(
+			s.FontSize(12),
+			s.FontWeight(s.Semibold),
+			s.TextColor(ColTextMuted),
+			s.NoWrap(true),
+		)
+	})
+}
+
+// Scene: RunningHub mini window with site switch -> app link glides into input ->
+// app card appears -> morphs into Create-tab model option with parameters -> holds and loops cleanly.
+func (a *App) renderWhatsNewSceneRunningHub() {
+	rhIcon := providerIconSVG(companionsync.RunningHubProviderID)
+
+	mui.Column().Style(
+		s.Width(392), s.Height(184), s.Radius(11),
+		s.Background(s.Hex("#13141A")),
+		s.BorderWidth(1), s.BorderColor(s.RGBA(255, 255, 255, 0.09)),
+		s.Overflow(s.Clip),
+	).Children(func() {
+		// Mini title bar: RunningHub icon + title + 国内站/国际站 switch
+		mui.Row().Style(
+			s.Width(s.Fill), s.Height(30), s.Padding(0, 10),
+			s.Background(s.Hex("#101116")),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.RGBA(255, 255, 255, 0.06)),
+			s.Align(s.Center), s.Justify(s.SpaceBetween),
+		).Children(func() {
+			mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+				if rhIcon != nil {
+					mui.Image(rhIcon).Style(s.Width(15), s.Height(15), s.NoShrink(true))
+				}
+				mui.Text("RunningHub").Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
+			})
+
+			// Domestic / International site switch capsule
+			mui.Box().Style(
+				s.Width(96), s.Height(20), s.Padding(2), s.Radius(6),
+				s.Background(s.Hex("#191A22")),
+			).Children(func() {
+				mui.Box().Style(s.Dynamic(func() s.Attr {
+					dx := float32(0)
+					if a.WhatsNewPhase.Get() >= 4 {
+						dx = 46
+					}
+					return s.Of(
+						s.Position(s.Absolute),
+						s.Left(2), s.Top(2),
+						s.Width(46), s.Height(16), s.Radius(4),
+						s.Background(s.Hex("#2C2E3A")),
+						s.X(dx),
+						mui.Animate(trWhatsNewScene),
+					)
+				}))
+				mui.Row().Style(s.Width(s.Fill), s.Height(s.Fill), s.Align(s.Center)).Children(func() {
+					sites := []string{"国内站", "国际站"}
+					for i, lbl := range sites {
+						idx := i
+						mui.Box().Style(s.Grow(1), s.Width(0), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+							mui.Text(lbl).Style(s.FontSize(8), s.NoWrap(true), s.TextColor(func() s.Color {
+								activeIdx := 0
+								if a.WhatsNewPhase.Get() >= 4 {
+									activeIdx = 1
+								}
+								if activeIdx == idx {
+									return ColText
+								}
+								return ColTextMuted
+							}))
+						})
+					}
+				})
+			})
+		})
+
+		// Mini window body: link input row + stacked stage card (idle -> app card -> Create model option)
+		mui.Column().Style(s.Width(s.Fill), s.Grow(1), s.Height(0), s.Padding(10, 12), s.Gap(8)).Children(func() {
+			// Top: App link input box
+			mui.Row().Style(s.Dynamic(func() s.Attr {
+				p := a.WhatsNewPhase.Get()
+				bc := s.RGBA(255, 255, 255, 0.085)
+				bg := s.Hex("#0D0E13")
+				if p == 1 || p == 2 {
+					bc = s.RGBA(20, 115, 230, 0.72)
+					bg = s.Hex("#0F131C")
+				}
+				return s.Of(
+					s.Width(s.Fill), s.Height(28), s.Padding(0, 8), s.Radius(7),
+					s.Background(bg),
+					s.BorderWidth(1), s.BorderColor(bc),
+					s.Align(s.Center), s.Gap(6),
+					mui.Animate(trWhatsNewScene),
+				)
+			})).Children(func() {
+				if svgLink != nil {
+					mui.Icon(svgLink).Style(s.Width(11), s.Height(11), s.NoShrink(true), s.TextColor(func() s.Color {
+						p := a.WhatsNewPhase.Get()
+						if p == 1 || p == 2 {
+							return ColLink
+						}
+						return ColTextSubtle
+					}))
+				}
+
+				// Clipped link lane: placeholder vs gliding link text (resets off-screen while transparent at phase 5->0)
+				mui.Box().Style(s.Grow(1), s.Width(0), s.Height(18), s.Overflow(s.Clip), s.Align(s.Center)).Children(func() {
+					mui.Text("粘贴应用或工作流链接").Style(s.Dynamic(func() s.Attr {
+						op := float32(0)
+						if a.WhatsNewPhase.Get() == 0 {
+							op = 0.85
+						}
+						return s.Of(
+							s.Position(s.Absolute), s.Left(0),
+							s.FontSize(9), s.TextColor(ColTextSubtle), s.NoWrap(true),
+							s.Opacity(op),
+							mui.Animate(trWhatsNewScene),
+						)
+					}))
+
+					mui.Text("runninghub.cn/ai-detail/198…").Style(s.Dynamic(func() s.Attr {
+						p := a.WhatsNewPhase.Get()
+						dx := float32(20)
+						op := float32(0)
+						switch p {
+						case 0:
+							dx, op = 20, 0
+						case 1, 2:
+							dx, op = 0, 1
+						case 3:
+							dx, op = 0, 0.42
+						case 4:
+							dx, op = 0, 0.24
+						default:
+							dx, op = 0, 0
+						}
+						return s.Of(
+							s.Position(s.Absolute), s.Left(0),
+							s.FontSize(9), s.FontWeight(s.Medium), s.TextColor(ColLink), s.NoWrap(true),
+							s.X(dx), s.Opacity(op),
+							mui.Animate(trWhatsNewScene),
+						)
+					}))
+				})
+
+				// Parsed pill badge
+				mui.Row().Style(s.Dynamic(func() s.Attr {
+					p := a.WhatsNewPhase.Get()
+					op := float32(0)
+					if p == 1 || p == 2 {
+						op = 1
+					}
+					return s.Of(
+						s.Padding(2, 6), s.Radius(5), s.NoShrink(true),
+						s.Align(s.Center), s.Gap(4),
+						s.Background(s.RGBA(61, 214, 140, 0.14)),
+						s.Opacity(op),
+						mui.Animate(trWhatsNewScene),
+					)
+				})).Children(func() {
+					mui.Box().Style(s.Width(4), s.Height(4), s.Radius(2), s.Background(ColSuccess))
+					mui.Text("已识别").Style(s.FontSize(8), s.FontWeight(s.Medium), s.TextColor(ColSuccess), s.NoWrap(true))
+				})
+			})
+
+			// Bottom: Morphing container (idle prompt -> imported app card -> Create-tab model option)
+			mui.Box().Style(s.Dynamic(func() s.Attr {
+				p := a.WhatsNewPhase.Get()
+				bg := s.Hex("#16171F")
+				bc := s.RGBA(255, 255, 255, 0.065)
+				if p == 2 {
+					bg = s.Hex("#1A1C25")
+					bc = s.RGBA(61, 214, 140, 0.40)
+				} else if p >= 3 {
+					bg = s.Hex("#181A24")
+					bc = s.RGBA(20, 115, 230, 0.52)
+				}
+				return s.Of(
+					s.Width(s.Fill), s.Grow(1), s.Height(0), s.Radius(9),
+					s.Background(bg),
+					s.BorderWidth(1), s.BorderColor(bc),
+					s.Overflow(s.Clip),
+					mui.Animate(trWhatsNewScene),
+				)
+			})).Children(func() {
+				// Layer 1: Idle hint (phases 0-1)
+				mui.Row().Style(s.Dynamic(func() s.Attr {
+					p := a.WhatsNewPhase.Get()
+					op := float32(0)
+					dy := float32(-4)
+					if p == 0 {
+						op, dy = 1, 0
+					} else if p == 1 {
+						op, dy = 0.35, 0
+					}
+					return s.Of(
+						s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+						s.Align(s.Center), s.Justify(s.Center), s.Gap(7),
+						s.Opacity(op), s.Y(dy),
+						mui.Animate(trWhatsNewScene),
+					)
+				})).Children(func() {
+					if rhIcon != nil {
+						mui.Image(rhIcon).Style(s.Width(18), s.Height(18), s.Opacity(0.85))
+					}
+					mui.Text("粘贴链接导入应用").Style(s.FontSize(10), s.TextColor(ColTextSubtle), s.NoWrap(true))
+				})
+
+				// Layer 2: Imported App Card (phase 2)
+				mui.Column().Style(s.Dynamic(func() s.Attr {
+					p := a.WhatsNewPhase.Get()
+					op := float32(0)
+					dy := float32(6)
+					sc := float32(0.97)
+					if p == 2 {
+						op, dy, sc = 1, 0, 1
+					} else if p >= 3 {
+						op, dy, sc = 0, -5, 0.98
+					}
+					return s.Of(
+						s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+						s.Padding(10, 12), s.Justify(s.SpaceBetween),
+						s.Opacity(op), s.Y(dy), s.Scale(sc),
+						mui.Animate(trWhatsNewScene),
+					)
+				})).Children(func() {
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8)).Children(func() {
+						mui.Row().Style(s.Align(s.Center), s.Gap(8)).Children(func() {
+							if rhIcon != nil {
+								mui.Image(rhIcon).Style(s.Width(22), s.Height(22), s.NoShrink(true))
+							}
+							mui.Column().Style(s.Gap(2)).Children(func() {
+								mui.Text("人像精修").Style(s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
+								mui.Text("AI 应用 · 自动解析参数").Style(s.FontSize(8), s.TextColor(ColTextMuted), s.NoWrap(true))
+							})
+						})
+						mui.Row().Style(
+							s.Padding(3, 7), s.Radius(8), s.NoShrink(true),
+							s.Align(s.Center), s.Gap(4),
+							s.Background(s.RGBA(61, 214, 140, 0.14)),
+						).Children(func() {
+							if svgCheckMark != nil {
+								mui.Icon(svgCheckMark).Style(s.Width(8), s.Height(8), s.TextColor(ColSuccess))
+							}
+							mui.Text("已添加").Style(s.FontSize(8), s.FontWeight(s.Medium), s.TextColor(ColSuccess), s.NoWrap(true))
+						})
+					})
+
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(6)).Children(func() {
+						for _, tag := range []string{"图像输入", "重绘幅度", "画面比例"} {
+							mui.Text(tag).Style(
+								s.Padding(2, 7), s.Radius(5), s.FontSize(8), s.NoWrap(true),
+								s.Background(s.RGBA(255, 255, 255, 0.055)), s.TextColor(ColTextMuted),
+							)
+						}
+					})
+				})
+
+				// Layer 3: Create-tab Model Option + Parameters (phases 3-5)
+				mui.Column().Style(s.Dynamic(func() s.Attr {
+					p := a.WhatsNewPhase.Get()
+					op := float32(0)
+					dy := float32(6)
+					sc := float32(0.97)
+					if p >= 3 {
+						op, dy, sc = 1, 0, 1
+					}
+					return s.Of(
+						s.Position(s.Absolute), s.Top(0), s.Right(0), s.Bottom(0), s.Left(0),
+						s.Padding(9, 12), s.Justify(s.SpaceBetween),
+						s.Opacity(op), s.Y(dy), s.Scale(sc),
+						mui.Animate(trWhatsNewScene),
+					)
+				})).Children(func() {
+					// Selected model row in Create tab
+					mui.Row().Style(
+						s.Width(s.Fill), s.Height(24), s.Padding(0, 8), s.Radius(6),
+						s.Background(s.RGBA(20, 115, 230, 0.16)),
+						s.BorderWidth(1), s.BorderColor(s.RGBA(20, 115, 230, 0.42)),
+						s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(8),
+					).Children(func() {
+						mui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+							if rhIcon != nil {
+								mui.Image(rhIcon).Style(s.Width(13), s.Height(13), s.NoShrink(true))
+							}
+							mui.Text("人像精修").Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(ColText), s.NoWrap(true))
+						})
+						mui.Row().Style(s.Align(s.Center), s.Gap(4), s.NoShrink(true)).Children(func() {
+							mui.Text("创作页").Style(s.FontSize(8), s.FontWeight(s.Medium), s.TextColor(ColLink), s.NoWrap(true))
+							if svgChevronDown != nil {
+								mui.Icon(svgChevronDown).Style(s.Width(10), s.Height(10), s.TextColor(ColLink))
+							}
+						})
+					})
+
+					// Parameter row 1: slider bar
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						mui.Text("重绘幅度").Style(s.Width(48), s.FontSize(9), s.TextColor(ColTextMuted), s.NoWrap(true))
+						mui.Box().Style(
+							s.Grow(1), s.Width(0), s.Height(5), s.Radius(3),
+							s.Background(s.RGBA(255, 255, 255, 0.09)),
+							s.Overflow(s.Clip),
+						).Children(func() {
+							mui.Box().Style(s.Dynamic(func() s.Attr {
+								w := float32(126)
+								if a.WhatsNewPhase.Get() >= 4 {
+									w = 166
+								}
+								return s.Of(
+									s.Width(w), s.Height(5), s.Radius(3),
+									s.Background(ColAccent),
+									mui.Animate(trWhatsNewScene),
+								)
+							}))
+						})
+						mui.Text("0.7").Style(s.Width(24), s.FontSize(9), s.TextColor(ColTextMuted), s.NoWrap(true))
+					})
+
+					// Parameter row 2: aspect ratio pills
+					mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
+						mui.Text("画面比例").Style(s.Width(48), s.FontSize(9), s.TextColor(ColTextMuted), s.NoWrap(true))
+						mui.Row().Style(s.Align(s.Center), s.Gap(5)).Children(func() {
+							ratios := []string{"1:1", "3:4", "16:9"}
+							for i, r := range ratios {
+								bg := s.RGBA(255, 255, 255, 0.05)
+								fg := ColTextMuted
+								if i == 1 {
+									bg = s.RGBA(20, 115, 230, 0.22)
+									fg = ColLink
+								}
+								mui.Text(r).Style(
+									s.Padding(2, 7), s.Radius(4), s.FontSize(8), s.NoWrap(true),
+									s.Background(bg), s.TextColor(fg),
+								)
+							}
+						})
+					})
+				})
 			})
 		})
 	})

@@ -28,7 +28,7 @@
 
 ## 管理器更新弹窗
 
-- 大版本指 `MAJOR.MINOR`：新安装或跨大版本升级显示大版本介绍（含交流群二维码），整个大版本期间不变；同一大版本内的更新显示小更新说明。
+- 大版本指 `MAJOR.MINOR`：新安装或跨大版本升级显示大版本介绍（含交流群二维码），整个大版本期间不变；同一大版本内的更新显示小更新说明。两种弹窗共用同一布局（左侧动画、右侧群二维码），只换内容。
 - 每次发布小版本（`PATCH > 0`）必须更新 [`release_highlights.go`](../../installer/internal/ui/release_highlights.go) 的版本与内容，由 `verify-release-version.mjs` 校验；发布新的大版本时改写 `view_whats_new.go` 的介绍页。
 
 ## 构建模式与产物规范
