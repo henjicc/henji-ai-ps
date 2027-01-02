@@ -332,6 +332,22 @@ func (a *AppState) PostUI(fn func()) {
 	fn()
 }
 
+// PostUIOnly schedules fn strictly onto MyGo's UI thread and returns false if no UI
+// context is attached, never falling back to inline execution on a background goroutine.
+func (a *AppState) PostUIOnly(fn func()) bool {
+	if fn == nil {
+		return false
+	}
+	a.uiCtxMu.RLock()
+	c := a.uiCtx
+	a.uiCtxMu.RUnlock()
+	if c == nil {
+		return false
+	}
+	c.Post(fn)
+	return true
+}
+
 // HydrateCatalogAndIcons fetches the full i18n dictionary and official provider SVG brand icons
 // once from the headless TS host (single source of truth, zero duplicated copy or icons).
 func (a *AppState) HydrateCatalogAndIcons() {

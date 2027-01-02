@@ -7,7 +7,6 @@ package main
 
 import (
 	"context"
-	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -51,9 +50,35 @@ func clampInt(v, lo, hi, fallback int) int {
 }
 
 func main() {
-	if !claimInstance() {
-		return
+	if code := run(); code != 0 {
+		os.Exit(code)
 	}
+}
+
+func run() int {
+	claimRes := claimInstance()
+	if !claimRes.Claimed {
+		return 0
+	}
+	defer releaseInstance()
+
+	// Open file logger and Go runtime crash output as early as possible so any
+	// startup error or crash leaves a trace on disk.
+	logDir := defaultCompanionLogDir()
+	_ = os.MkdirAll(logDir, 0o700)
+	logger, logErr := applog.Init(logDir)
+	if logErr == nil {
+		defer logger.Close()
+		applog.Info("boot", "companion started pid=%d log=%s", os.Getpid(), logger.Path())
+	}
+	if crashFile, cerr := os.OpenFile(filepath.Join(logDir, "crash.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); cerr == nil {
+		_ = debug.SetCrashOutput(crashFile, debug.CrashOptions{})
+		defer crashFile.Close()
+	}
+	if claimRes.TookOverPID > 0 {
+		applog.Warn("boot", "took over unresponsive previous instance pid=%d (%s)", claimRes.TookOverPID, claimRes.Detail)
+	}
+
 	registerPath()
 	// Declare supported UI languages so mygo.App.Locale() resolves Chinese on Chinese OS
 	// instead of falling back to English-only default, and native dialogs match the OS language.
@@ -65,7 +90,9 @@ func main() {
 
 	payload, err := resolveCompanionPayload()
 	if err != nil {
-		log.Fatalf("load companion payload: %v", err)
+		applog.Error("boot", "load companion payload failed: %v", err)
+		showStartupError(startupErrPayload)
+		return 1
 	}
 
 	sharedHTTP := companion.NewSharedHTTPClient()
@@ -86,19 +113,9 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatalf("init companion host service: %v", err)
-	}
-	defer hostSvc.Cleanup()
-
-	logDir := filepath.Join(hostSvc.ConfigDir(), "logs")
-	logger, logErr := applog.Init(logDir)
-	if logErr == nil {
-		defer logger.Close()
-		applog.Info("boot", "companion started pid=%d log=%s", os.Getpid(), logger.Path())
-	}
-	if crashFile, cerr := os.OpenFile(filepath.Join(logDir, "crash.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); cerr == nil {
-		_ = debug.SetCrashOutput(crashFile, debug.CrashOptions{})
-		defer crashFile.Close()
+		applog.Error("boot", "init companion host service failed: %v", err)
+		showStartupError(startupErrHostInit)
+		return 1
 	}
 
 	gutter := int(2 * nativeui.FloatingMargin)
@@ -123,50 +140,53 @@ func main() {
 	})
 
 	stopCh := make(chan struct{})
-	var stopOnce sync.Once
 	var rtMu sync.Mutex
 	var jsRT *jsruntime.Runtime
 	var extMgr *exthost.Manager
+	var openGuardPtr atomic.Pointer[openWatchdog]
+	guard := newShutdownGuard(defaultShutdownTimeout, os.Exit)
 
-	shutdown := func() {
-		stopOnce.Do(func() {
-			flushCtx, flushCancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
-			appState.FlushSettingsSync(flushCtx)
-			flushCancel()
+	shutdown := func(reason string) {
+		if !guard.Begin(reason) {
+			return
+		}
+		if og := openGuardPtr.Load(); og != nil {
+			og.Stop()
+		}
+		// Flush settings and persistence first before any step that could block.
+		flushCtx, flushCancel := context.WithTimeout(context.Background(), shutdownFlushTimeout)
+		appState.FlushSettingsSync(flushCtx)
+		flushCancel()
 
-			// Cancel active extension calls and background refreshes before closing engines.
-			hostSvc.CancelAllExtensionCalls()
-			close(stopCh)
+		rtMu.Lock()
+		rt := jsRT
+		jsRT = nil
+		mgr := extMgr
+		extMgr = nil
+		rtMu.Unlock()
 
-			rtMu.Lock()
-			rt := jsRT
-			jsRT = nil
-			mgr := extMgr
-			extMgr = nil
-			rtMu.Unlock()
+		if rt != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), shutdownFlushTimeout)
+			_ = rt.FlushPersistence(ctx)
+			cancel()
+		}
 
-			if rt != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
-				_ = rt.FlushPersistence(ctx)
-				cancel()
+		// Cancel active extension calls and background refreshes before closing engines.
+		hostSvc.CancelAllExtensionCalls()
+		close(stopCh)
+
+		if rt != nil {
+			runBoundedStep("jsruntime.Close", shutdownCloseTimeout, func() {
 				_ = rt.Close()
-			}
-			if mgr != nil {
-				hostSvc.SetExtensionRunner(nil)
-				done := make(chan struct{})
-				go func() {
-					_ = mgr.Close()
-					close(done)
-				}()
-				select {
-				case <-done:
-				case <-time.After(3 * time.Second):
-					applog.Warn("shutdown", "exthost.Manager.Close timed out after 3s")
-				}
-			}
-		})
+			})
+		}
+		if mgr != nil {
+			hostSvc.SetExtensionRunner(nil)
+			runBoundedStep("exthost.Manager.Close", shutdownCloseTimeout, func() {
+				_ = mgr.Close()
+			})
+		}
 	}
-	defer shutdown()
 
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
@@ -230,36 +250,58 @@ func main() {
 			}
 			win.ShowInactive()
 
-			present := func() {
-				wasCollapsed := appState.Collapsed.Peek()
-				appState.ExpandFromBall()
-				win.ShowInactive()
-				follower.Present()
-				if !wasCollapsed {
-					appState.TriggerComfyAutoSync(nil)
+			openGuard := newOpenWatchdog(defaultOpenUITimeout, defaultOpenRelaunchCooldown, appState.PostUIOnly, relaunchSelfExecutable)
+			openGuardPtr.Store(openGuard)
+
+			present := func(ack func()) {
+				posted := appState.PostUIOnly(func() {
+					if win == nil || win.IsDestroyed() {
+						return
+					}
+					openGuard.CancelPending()
+					wasCollapsed := appState.Collapsed.Peek()
+					appState.ExpandFromBall()
+					win.ShowInactive()
+					follower.Present()
+					if !wasCollapsed {
+						appState.TriggerComfyAutoSync(nil)
+					}
+					if ack != nil {
+						ack()
+					}
+				})
+				if !posted {
+					applog.Warn("instance", "wake skipped: UI context unavailable")
 				}
 			}
 			onMenuToggle := func() {
-				if appState.Collapsed.Peek() {
-					present()
-					return
-				}
-				appState.ToggleCollapse()
+				openGuard.Trigger(func() {
+					if win == nil || win.IsDestroyed() {
+						return
+					}
+					if appState.Collapsed.Peek() {
+						appState.ExpandFromBall()
+						win.ShowInactive()
+						follower.Present()
+						return
+					}
+					appState.ToggleCollapse()
+				})
 			}
-			closeGracefully := func() {
-				shutdown()
+			closeGracefully := func(reason string) {
+				shutdown(reason)
 				appState.PostUI(func() {
 					if win != nil && !win.IsDestroyed() {
 						win.Close()
 					}
 				})
 			}
-			hostSvc.SetOnPhotoshopExit(closeGracefully)
+			hostSvc.SetOnPhotoshopExit(func() { closeGracefully("photoshop_exit") })
 			watchInstanceWake(present)
-			watchInstanceClose(closeGracefully)
+			watchInstanceClose(func() { closeGracefully("installer_close") })
 
 			win.OnClosed(func() {
-				shutdown()
+				shutdown("window_closed")
 				follower.Stop()
 			})
 
@@ -358,8 +400,18 @@ func main() {
 	})
 
 	if err := mygo.App.Run(); err != nil {
-		log.Fatal(err)
+		applog.Error("boot", "mygo.App.Run failed: %v", err)
+		shutdown("app_run_error")
+		hostSvc.Cleanup()
+		guard.MarkDone("app_run_error")
+		showStartupError(startupErrAppRun)
+		return 1
 	}
+
+	shutdown("app_exit")
+	hostSvc.Cleanup()
+	guard.MarkDone("app_exit")
+	return 0
 }
 
 // registerPath tells the bridge's menu command what to start using an atomic rename.

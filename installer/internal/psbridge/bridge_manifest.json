@@ -2,17 +2,17 @@
   "repository": "https://github.com/henjicc/henji-ps-bridge",
   "license": "MPL-2.0",
   "protocol": 1,
-  "version": "0.5.2",
+  "version": "0.5.3",
   "minVersion": "0.2.0",
-  "commit": "f2b47d8c1382433b20b72173a0b3dab78c4defe5",
+  "commit": "a5849aee1ccefbe4802f13271f32fe020543f3b9",
   "assets": {
     "windows-amd64": {
       "filename": "HenjiBridge.8li",
-      "sha256": "b34b8a22036f45e03fc9c9b295a70fc6111861a9a6ee2a7c9bdd5fb944c37a1f"
+      "sha256": "92bf271192e94e55737d9216757c5c2c4fa6ae3fe3f289fb8984146108fb48e3"
     },
     "darwin-universal": {
       "filename": "HenjiBridge.plugin.zip",
-      "sha256": "340838ef7ff053c77606934ffec12f6890dbcfe785ccf92420176012f7aa0932"
+      "sha256": "2c8f021083a73924860b021373bdd604bc91e1f43a011675eea7a0f26beb1635"
     }
   }
 }

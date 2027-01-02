@@ -2,6 +2,7 @@
 
 package main
 
-func claimInstance() bool       { return true }
-func watchInstanceWake(func())  {}
-func watchInstanceClose(func()) {}
+func claimInstance() claimResult          { return claimResult{Claimed: true} }
+func releaseInstance()                    {}
+func watchInstanceWake(func(ack func()))  {}
+func watchInstanceClose(func())           {}
