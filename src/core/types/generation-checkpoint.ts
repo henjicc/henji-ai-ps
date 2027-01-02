@@ -1,6 +1,6 @@
 import type { GenerationClientContinuePollingRequest } from "@henjicc/ai-sdk/generation/core";
 
-export type GenerationEngine = "sdk" | "comfyui";
+export type GenerationEngine = "sdk" | "comfyui" | "runninghub";
 
 /** Engine-owned polling parameters. Never contains credentials or a request to resubmit. */
 export interface GenerationCheckpoint {

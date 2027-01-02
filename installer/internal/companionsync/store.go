@@ -312,18 +312,61 @@ func (s *Store) LoadProviderSnapshots() map[string]ProviderSnapshot {
 	prefs := s.readPrefsLocked()
 	s.mu.Unlock()
 
+	rhSite := NormalizeRunningHubSite(prefs[RunningHubSitePrefKey])
 	for _, p := range builtInProviders {
 		enabled := p.DefaultEnabled
 		if raw, ok := prefs["provider_enabled_"+p.ID]; ok {
 			enabled = raw == "true"
 		}
-		hasKey := s.GetAPIKey(p.ID) != ""
+		keyID := p.ID
+		if p.ID == RunningHubProviderID {
+			keyID = RunningHubKeyProviderID(rhSite)
+		}
+		hasKey := s.GetAPIKey(keyID) != ""
 		out[p.ID] = ProviderSnapshot{
 			Enabled: enabled,
 			HasKey:  hasKey,
 		}
 	}
 	return out
+}
+
+// GetRunningHubSite returns the persisted RunningHub site ("cn" or "intl", default "cn").
+func (s *Store) GetRunningHubSite() string {
+	if s == nil {
+		return RunningHubSiteCN
+	}
+	s.mu.Lock()
+	prefs := s.readPrefsLocked()
+	s.mu.Unlock()
+	return NormalizeRunningHubSite(prefs[RunningHubSitePrefKey])
+}
+
+// SetRunningHubSite updates runninghub_site in companion prefs.json without touching other keys.
+func (s *Store) SetRunningHubSite(site string) error {
+	if s == nil {
+		return nil
+	}
+	val := NormalizeRunningHubSite(site)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.updatePrefsLocked(func(prefs map[string]string) (bool, error) {
+		if cur, ok := prefs[RunningHubSitePrefKey]; ok && cur == val {
+			return false, nil
+		}
+		prefs[RunningHubSitePrefKey] = val
+		return true, nil
+	})
+}
+
+// GetRunningHubAPIKey returns the stored API key for the given RunningHub site ("cn" or "intl").
+func (s *Store) GetRunningHubAPIKey(site string) string {
+	return s.GetAPIKey(RunningHubKeyProviderID(site))
+}
+
+// SaveRunningHubAPIKey stores or clears the API key for the given RunningHub site ("cn" or "intl").
+func (s *Store) SaveRunningHubAPIKey(site, key string) error {
+	return s.SaveAPIKey(RunningHubKeyProviderID(site), key)
 }
 
 // IsProviderEnabled reports whether a built-in cloud provider is currently enabled.

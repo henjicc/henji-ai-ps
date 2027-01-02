@@ -249,6 +249,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_apimart: "APIMart",
     label_bailian: "阿里云百炼",
     label_volcengine: "火山引擎",
+    label_runninghub: "RunningHub",
     label_google_search: "Google 搜索",
     label_mj_version: "模型版本",
     label_mj_stylize: "风格化",
@@ -379,6 +380,53 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_selection_for_erase:
       "当前没有选区。你可以使用「开始绘制遮罩」，也可以自行创建一个选区后再点击此按钮。",
     error_erase_failed: "擦除失败",
+
+    // RunningHub
+    rh_error_missing_key: "请先在设置中配置当前站点的 RunningHub API Key",
+    rh_error_invalid_key:
+      "RunningHub API Key 无效，请检查密钥及国内站/国际站设置是否匹配",
+    rh_error_free_user:
+      "RunningHub 免费用户不支持 API 调用，请升级账号等级或使用企业密钥",
+    rh_error_insufficient_balance: "RunningHub 余额不足，请充值后重试",
+    rh_error_concurrency_limit: "RunningHub 并发已满，请稍后重试",
+    rh_error_instance_not_found:
+      "未找到对应的运行机器实例，请在高级选项中切换运行机器（标准 24G / 48G / 84G）或检查独占实例配置",
+    rh_error_workflow_not_ready:
+      "该工作流尚未在 RunningHub 保存并运行过，请先在网页端保存并手动运行一次",
+    rh_error_app_not_found: "RunningHub AI 应用不存在，请检查链接或编号",
+    rh_error_workflow_not_found: "RunningHub 工作流不存在，请检查链接或编号",
+    rh_error_params_mismatch:
+      "参数与当前 RunningHub 应用或工作流不匹配，请在设置中刷新后重试",
+    rh_error_content_moderation: "内容审核未通过，请修改提示词或图片",
+    rh_error_real_people_prohibited:
+      "不支持生成或处理写实真人图像，请修改提示词或参考图",
+    rh_error_unknown_code: "RunningHub 请求失败（错误码 {code}：{detail}）",
+    rh_error_submit_uncertain:
+      "提交状态不明，可能已提交并扣费，请到 RunningHub 任务记录查看",
+    rh_error_poll_timeout:
+      "等待超时，RunningHub 任务可能仍在运行，请稍后恢复或到 RunningHub 任务记录查看",
+    rh_error_poll_interrupted:
+      "查询状态持续异常，RunningHub 任务可能仍在运行，请稍后恢复或到 RunningHub 任务记录查看",
+    rh_error_non_image_output:
+      "该 RunningHub 任务仅返回了视频或音频等非图片结果，当前仅支持图片",
+    rh_error_image_required:
+      "该 RunningHub 应用或工作流需要输入图片，请附加画布或添加参考图",
+    rh_error_download_failed:
+      "结果图片下载失败，任务已完成，可点击恢复重试下载而不会重新提交",
+    rh_error_entry_not_found:
+      "未找到该 RunningHub 应用或工作流，请在设置中添加或刷新",
+    rh_error_invalid_input: "未识别到有效的 RunningHub 链接或编号",
+    rh_error_resume_missing_key:
+      "恢复失败：请先配置提交时站点（{site}）对应的 RunningHub API Key",
+    rh_error_resume_key_mismatch:
+      "无法确认原提交账号，请恢复原站点与 API Key 后再查询",
+    rh_site_cn: "国内站",
+    rh_site_intl: "国际站",
+    rh_add_partial_failed: "部分条目添加失败：{detail}",
+    rh_label_instance_type: "运行机器",
+    rh_instance_default: "标准 24G",
+    rh_instance_plus: "48G",
+    rh_instance_ultra: "84G",
 
     // ComfyUI
     comfy_enable: "启用 ComfyUI",
@@ -1022,6 +1070,7 @@ export const translations: Record<LangCode, Record<string, string>> = {
     label_apimart: "APIMart",
     label_bailian: "Alibaba Cloud Model Studio",
     label_volcengine: "Volcengine Ark",
+    label_runninghub: "RunningHub",
     label_google_search: "Google Search",
     label_mj_version: "Model Version",
     label_mj_stylize: "Stylize",
@@ -1169,6 +1218,61 @@ export const translations: Record<LangCode, Record<string, string>> = {
     error_no_selection_for_erase:
       'There\'s no active selection. You can use "Start Drawing Mask", or make a selection yourself and click this again.',
     error_erase_failed: "Erase failed",
+
+    // RunningHub
+    rh_error_missing_key:
+      "Please configure the RunningHub API key for the current site in Settings",
+    rh_error_invalid_key:
+      "Invalid RunningHub API key. Check your key and whether CN/Intl site matches.",
+    rh_error_free_user:
+      "Free RunningHub accounts do not support API access. Upgrade your plan or use an enterprise key.",
+    rh_error_insufficient_balance:
+      "Insufficient RunningHub balance. Please top up and retry.",
+    rh_error_concurrency_limit:
+      "RunningHub concurrency limit reached. Please retry later.",
+    rh_error_instance_not_found:
+      "Matching RunningHub compute instance not found. Switch Instance in Advanced (24G / 48G / 84G) or check your dedicated instance configuration.",
+    rh_error_workflow_not_ready:
+      "This workflow has not been saved and run on RunningHub. Save and run it once on the web first.",
+    rh_error_app_not_found:
+      "RunningHub AI app not found. Check the link or ID.",
+    rh_error_workflow_not_found:
+      "RunningHub workflow not found. Check the link or ID.",
+    rh_error_params_mismatch:
+      "Parameters do not match this RunningHub app or workflow. Refresh it in Settings and retry.",
+    rh_error_content_moderation:
+      "Content moderation failed. Please adjust your prompt or images.",
+    rh_error_real_people_prohibited:
+      "Photorealistic real people are prohibited. Please adjust your prompt or reference images.",
+    rh_error_unknown_code:
+      "RunningHub request failed (code {code}: {detail})",
+    rh_error_submit_uncertain:
+      "Submission status is unclear. The task may have been submitted and billed; check your RunningHub task history.",
+    rh_error_poll_timeout:
+      "Polling timed out. The RunningHub task may still be running; resume later or check RunningHub task history.",
+    rh_error_poll_interrupted:
+      "Repeated status check failures. The RunningHub task may still be running; resume later or check RunningHub task history.",
+    rh_error_non_image_output:
+      "This RunningHub task only returned non-image outputs (video/audio). Only images are supported.",
+    rh_error_image_required:
+      "This RunningHub app or workflow requires at least one input image. Attach the canvas or add a reference image.",
+    rh_error_download_failed:
+      "Failed to download result image. The task already completed; resume to retry download without resubmitting.",
+    rh_error_entry_not_found:
+      "RunningHub app or workflow not found. Add or refresh it in Settings.",
+    rh_error_invalid_input:
+      "No valid RunningHub link or ID found in the input.",
+    rh_error_resume_missing_key:
+      "Resume failed: configure the RunningHub API key for the submission site ({site}).",
+    rh_error_resume_key_mismatch:
+      "Cannot verify the original submission account. Restore the original site key before checking status.",
+    rh_site_cn: "CN",
+    rh_site_intl: "Intl",
+    rh_add_partial_failed: "Some entries failed to add: {detail}",
+    rh_label_instance_type: "Instance",
+    rh_instance_default: "Standard 24G",
+    rh_instance_plus: "48G",
+    rh_instance_ultra: "84G",
 
     // ComfyUI
     comfy_enable: "Enable ComfyUI",

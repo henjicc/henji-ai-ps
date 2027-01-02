@@ -9,8 +9,31 @@ import (
 	"testing"
 
 	"github.com/henjicc/henji-ai-ps/installer/internal/appinstall"
+	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 )
+
+type testResetSecrets struct {
+	vals map[string][]byte
+}
+
+func (m *testResetSecrets) Get(key string) ([]byte, error) {
+	v, ok := m.vals[key]
+	if !ok {
+		return nil, os.ErrNotExist
+	}
+	return append([]byte(nil), v...), nil
+}
+
+func (m *testResetSecrets) Set(key string, val []byte) error {
+	m.vals[key] = append([]byte(nil), val...)
+	return nil
+}
+
+func (m *testResetSecrets) Delete(key string) error {
+	delete(m.vals, key)
+	return nil
+}
 
 func mustWriteFile(t *testing.T, path string, data []byte) {
 	t.Helper()
@@ -31,12 +54,13 @@ func makeTestEnv(t *testing.T, fixedNow *int64) (execEnv, string) {
 	t.Helper()
 	root := t.TempDir()
 	env := execEnv{
-		prefsDir:         filepath.Join(root, appinstall.PrefsDirName),
-		updateCacheDir:   filepath.Join(root, appinstall.UpdateCacheDirName),
-		uxpStorageDir:    filepath.Join(root, "Adobe", "UXP", uxpStorageDirName),
-		companionDataDir: filepath.Join(root, "HenjiAI", "companion", "data"),
-		selfExe:          filepath.Join(root, appinstall.InstallDirName, appinstall.ExeName),
-		systemDirs:       appinstall.DefaultSystemDirs(),
+		prefsDir:           filepath.Join(root, appinstall.PrefsDirName),
+		updateCacheDir:     filepath.Join(root, appinstall.UpdateCacheDirName),
+		uxpStorageDir:      filepath.Join(root, "Adobe", "UXP", uxpStorageDirName),
+		companionConfigDir: filepath.Join(root, "HenjiAI", "companion"),
+		companionDataDir:   filepath.Join(root, "HenjiAI", "companion", "data"),
+		selfExe:            filepath.Join(root, appinstall.InstallDirName, appinstall.ExeName),
+		systemDirs:         appinstall.DefaultSystemDirs(),
 		nowMs: func() int64 {
 			if fixedNow != nil {
 				return *fixedNow
@@ -313,5 +337,46 @@ func TestSecurityGuardsRejectUnsafePathsAndSymlinks(t *testing.T) {
 		if !pathExists(victimFile) {
 			t.Fatal("symlink inside updateCacheDir must NEVER delete external target")
 		}
+	}
+}
+
+func TestDataResetClearsBothRunningHubAPIKeys(t *testing.T) {
+	now := int64(1766245959000)
+	env, _ := makeTestEnv(t, &now)
+
+	sec := &testResetSecrets{vals: map[string][]byte{
+		"api_key_runninghub":      []byte("cn-key"),
+		"api_key_runninghub-intl": []byte("intl-key"),
+	}}
+	env.openCompanionSecrets = func(_ string) companion.SecretBackend { return sec }
+	mustWriteFile(t, filepath.Join(env.companionConfigDir, "secret-keys.json"), []byte(`["api_key_runninghub","api_key_runninghub-intl"]`))
+
+	// Settings-only reset must preserve both RunningHub keys.
+	if _, err := executeWithEnv(Options{
+		ResetPluginSettings: true,
+		ResetPluginAPIKeys:  false,
+		CompanionRunning:    false,
+	}, env); err != nil {
+		t.Fatalf("settings-only reset failed: %v", err)
+	}
+	if _, err := sec.Get("api_key_runninghub"); err != nil {
+		t.Fatal("settings-only reset must not delete api_key_runninghub")
+	}
+	if _, err := sec.Get("api_key_runninghub-intl"); err != nil {
+		t.Fatal("settings-only reset must not delete api_key_runninghub-intl")
+	}
+
+	// API-keys reset clears both RunningHub keys immediately when Companion is offline.
+	if _, err := executeWithEnv(Options{
+		ResetPluginAPIKeys: true,
+		CompanionRunning:   false,
+	}, env); err != nil {
+		t.Fatalf("api-keys reset failed: %v", err)
+	}
+	if _, err := sec.Get("api_key_runninghub"); err == nil {
+		t.Fatal("expected api_key_runninghub cleared on API-keys reset")
+	}
+	if _, err := sec.Get("api_key_runninghub-intl"); err == nil {
+		t.Fatal("expected api_key_runninghub-intl cleared on API-keys reset")
 	}
 }

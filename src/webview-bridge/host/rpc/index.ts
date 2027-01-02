@@ -6,6 +6,7 @@ import { layerDecompositionRpcHandlers } from "./layer-decomposition";
 import { modelsRpcHandlers } from "./models";
 import { outpaintRpcHandlers } from "./outpaint";
 import { promptOptimizationRpcHandlers } from "./prompt-optimization";
+import { runningHubRpcHandlers } from "./runninghub";
 import { settingsRpcHandlers } from "./settings";
 import { tasksRpcHandlers } from "./tasks";
 import { toolsRpcHandlers } from "./tools";
@@ -20,6 +21,7 @@ export const rpcHandlers: ReadonlyMap<string, RpcHandlers[string]> = new Map(
     settingsRpcHandlers,
     promptOptimizationRpcHandlers,
     comfyRpcHandlers,
+    runningHubRpcHandlers,
     tasksRpcHandlers,
     toolsRpcHandlers,
     upscaleRpcHandlers,

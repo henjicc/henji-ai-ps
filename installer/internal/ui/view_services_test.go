@@ -1189,3 +1189,79 @@ func TestExtensionDetailDefaultHiddenGroupAndBulkScope(t *testing.T) {
 	}
 	assertNoUntracked(t, tester)
 }
+
+func TestRunningHubManagerSiteSwitchDualKeysAndNoEmptyModels(t *testing.T) {
+	tmp := t.TempDir()
+	sec := &testMemSecrets{data: map[string][]byte{}}
+	store := companionsync.NewStore(filepath.Join(tmp, "companion"), filepath.Join(tmp, "extensions"), sec)
+
+	app := newTestApp()
+	app.SyncStore = store
+	var openedURLs []string
+	app.openURL = func(u string) { openedURLs = append(openedURLs, u) }
+	app.RefreshServices()
+	app.ActiveTab.Set("services")
+
+	tester := mui.NewTester(app.View, 960, 640)
+	defer tester.Close()
+
+	mustClick(t, tester, "RunningHub")
+	if app.ServiceSection.Peek() != "prov:runninghub" {
+		t.Fatalf("expected prov:runninghub selected, got %q", app.ServiceSection.Peek())
+	}
+
+	// Must not render empty model sections or "0 个模型" when provider has no built-in models.
+	for _, forbidden := range []string{"图像模型", "润色模型", "0 个模型", "暂无模型", "全开", "全关"} {
+		if tester.HasText(forbidden) {
+			t.Fatalf("RunningHub detail must not render %q", forbidden)
+		}
+	}
+
+	// CN site portal URL.
+	mustClick(t, tester, "获取 API KEY")
+	if len(openedURLs) != 1 || openedURLs[0] != companionsync.RunningHubPortalURLCN {
+		t.Fatalf("expected CN portal URL, got %+v", openedURLs)
+	}
+
+	// Unsaved CN draft must flush to CN and never leak to Intl when switching sites.
+	app.ServiceAPIKeyDraft.Set("sk-rh-cn-1")
+	mustClick(t, tester, "国际站")
+	tester.Advance(50 * time.Millisecond)
+
+	if app.ServiceRunningHubSite.Peek() != companionsync.RunningHubSiteIntl {
+		t.Fatalf("expected site=intl, got %q", app.ServiceRunningHubSite.Peek())
+	}
+	if store.GetRunningHubSite() != companionsync.RunningHubSiteIntl {
+		t.Fatalf("expected persisted site=intl, got %q", store.GetRunningHubSite())
+	}
+	if got := store.GetRunningHubAPIKey(companionsync.RunningHubSiteCN); got != "sk-rh-cn-1" {
+		t.Fatalf("expected CN key saved before switch, got %q", got)
+	}
+	if got := store.GetRunningHubAPIKey(companionsync.RunningHubSiteIntl); got != "" {
+		t.Fatalf("expected Intl key empty (no leakage), got %q", got)
+	}
+	if app.ServiceAPIKeyDraft.Peek() != "" {
+		t.Fatalf("expected empty draft on intl site, got %q", app.ServiceAPIKeyDraft.Peek())
+	}
+
+	// Intl site portal URL.
+	mustClick(t, tester, "获取 API KEY")
+	if len(openedURLs) != 2 || openedURLs[1] != companionsync.RunningHubPortalURLIntl {
+		t.Fatalf("expected Intl portal URL, got %+v", openedURLs)
+	}
+
+	// Save Intl key, switch back to CN, verify CN key restored cleanly.
+	app.ServiceAPIKeyDraft.Set("sk-rh-intl-2")
+	app.saveCurrentProviderAPIKey(nil, companionsync.RunningHubProviderID)
+	mustClick(t, tester, "国内站")
+	tester.Advance(50 * time.Millisecond)
+
+	if store.GetRunningHubAPIKey(companionsync.RunningHubSiteIntl) != "sk-rh-intl-2" {
+		t.Fatalf("expected intl key persisted, got %q", store.GetRunningHubAPIKey(companionsync.RunningHubSiteIntl))
+	}
+	if app.ServiceAPIKeyDraft.Peek() != "sk-rh-cn-1" {
+		t.Fatalf("expected CN key restored on switch back, got %q", app.ServiceAPIKeyDraft.Peek())
+	}
+
+	assertNoUntracked(t, tester)
+}

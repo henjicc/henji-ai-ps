@@ -8,6 +8,7 @@ import { photoshop } from "../globals";
 import { initLanguageFromHost } from "../i18n";
 import { warmConfiguredProviderEndpoints } from "../infrastructure/ai-sdk";
 import { hydrateComfyUiWorkflows } from "../infrastructure/comfyui";
+import { hydrateRunningHubEntries } from "../infrastructure/runninghub";
 import {
   hydrateExtensions,
   startExtensionHotReload,
@@ -159,6 +160,7 @@ async function bootHeadlessHost(): Promise<void> {
   useAppStore.getState().setLanguage(initialLang);
 
   void hydrateComfyUiWorkflows();
+  void hydrateRunningHubEntries();
   void hydrateExtensions(bridge);
   startExtensionHotReload(bridge, 2500, async ({ extensionsReloaded }) => {
     const res = await uxpCtrl.syncExternalPrefs();

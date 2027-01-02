@@ -146,6 +146,10 @@ export function isOutpaintEligibleEditModel(model: Model): boolean {
   if (OUTPAINT_EXCLUDED_VECTOR_MODEL_IDS.has(model.id)) {
     return false;
   }
+  const providerId = (model.providerId || model.provider).toLowerCase();
+  if (providerId === "runninghub" || model.id.startsWith("runninghub:")) {
+    return false;
+  }
   return model.capabilities?.edit !== false;
 }
 

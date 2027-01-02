@@ -165,34 +165,42 @@ async function resolveModelUiStateRpc(
       };
     });
 
+  const caps = settings.capabilities;
+  const ratioDisabled =
+    caps.aspect_ratio === false ||
+    (Array.isArray(settings.supportedRatios) &&
+      settings.supportedRatios.length === 0);
+
   let supportedRatios: string[] = [];
-  if (model.resolveSupportedRatios) {
-    try {
-      const dynamic = await resolveEffectiveRatios(
-        model,
-        { ...args.controls, modelParams: normalizedModelParams },
-        args.isEditMode,
-        args.hasImageInputs,
-      );
-      if (dynamic && dynamic.length > 0) {
-        supportedRatios = [...dynamic];
+  if (!ratioDisabled) {
+    if (model.resolveSupportedRatios) {
+      try {
+        const dynamic = await resolveEffectiveRatios(
+          model,
+          { ...args.controls, modelParams: normalizedModelParams },
+          args.isEditMode,
+          args.hasImageInputs,
+        );
+        if (dynamic && dynamic.length > 0) {
+          supportedRatios = [...dynamic];
+        }
+      } catch {
+        // Fall through to static ratios.
       }
-    } catch {
-      // Fall through to static ratios.
     }
-  }
-  if (supportedRatios.length === 0) {
-    if (settings.supportedRatios && settings.supportedRatios.length > 0) {
-      supportedRatios = [...settings.supportedRatios];
-    } else if (
-      !args.isEditMode ||
-      (model.providerId || model.provider).toLowerCase() === "comfyui"
-    ) {
-      supportedRatios = getRatioPresets();
+    if (supportedRatios.length === 0) {
+      if (settings.supportedRatios && settings.supportedRatios.length > 0) {
+        supportedRatios = [...settings.supportedRatios];
+      } else if (
+        !args.isEditMode ||
+        caps.aspect_ratio === true ||
+        (model.providerId || model.provider).toLowerCase() === "comfyui"
+      ) {
+        supportedRatios = getRatioPresets();
+      }
     }
   }
 
-  const caps = settings.capabilities;
   const supportsBatchCount = resolveModelSupportsBatchCount(model);
   const effectiveCapabilities = {
     ...caps,

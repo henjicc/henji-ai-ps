@@ -1947,7 +1947,8 @@ export async function loadPersistedTaskHistory(
               Array.isArray(value.params) ||
               (value.engine !== undefined &&
                 value.engine !== "sdk" &&
-                value.engine !== "comfyui") ||
+                value.engine !== "comfyui" &&
+                value.engine !== "runninghub") ||
               (value.providerId !== undefined &&
                 typeof value.providerId !== "string") ||
               (value.credentialFingerprint !== undefined &&

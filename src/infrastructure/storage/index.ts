@@ -139,6 +139,15 @@ const PROVIDERS: Record<string, ProviderConfig> = {
     defaultEnabled: true,
     userVisible: true,
   },
+  runninghub: {
+    id: "runninghub",
+    name: "RunningHub",
+    labelKey: "label_runninghub",
+    endpoint: "https://www.runninghub.cn",
+    apiKeyUrl: "https://www.runninghub.cn/enterprise-api/consumerApi",
+    defaultEnabled: true,
+    userVisible: true,
+  },
 };
 
 export function getProviders(): ProviderConfig[] {
@@ -150,6 +159,7 @@ export function getProviders(): ProviderConfig[] {
     "fal",
     "grsai",
     "modelscope",
+    "runninghub",
   ].map((providerId) => PROVIDERS[providerId]);
 }
 
@@ -584,6 +594,35 @@ export async function saveComfyUiToken(token: string): Promise<void> {
   await saveApiKey("comfyui", token);
 }
 
+const RUNNINGHUB_SITE_KEY = "runninghub_site";
+
+export function getRunningHubSite(): "cn" | "intl" {
+  const saved = local().getItem(RUNNINGHUB_SITE_KEY);
+  return saved === "intl" ? "intl" : "cn";
+}
+
+export function setRunningHubSite(site: "cn" | "intl" | string): "cn" | "intl" {
+  const normalized: "cn" | "intl" = site === "intl" ? "intl" : "cn";
+  local().setItem(RUNNINGHUB_SITE_KEY, normalized);
+  return normalized;
+}
+
+export async function getRunningHubApiKey(
+  site?: "cn" | "intl",
+): Promise<string> {
+  const target = site ?? getRunningHubSite();
+  const providerKey = target === "intl" ? "runninghub-intl" : "runninghub";
+  return (await getApiKey(providerKey)) ?? "";
+}
+
+export async function saveRunningHubApiKey(
+  site: "cn" | "intl",
+  key: string,
+): Promise<void> {
+  const providerKey = site === "intl" ? "runninghub-intl" : "runninghub";
+  await saveApiKey(providerKey, key);
+}
+
 const SHOW_PRICE_ESTIMATE_KEY = "show_price_estimate";
 
 export function getShowPriceEstimate(): boolean {
@@ -829,6 +868,9 @@ export async function getUnifiedProviderApiKey(
 ): Promise<string> {
   const pid = providerId.trim().toLowerCase();
   if (!pid) return "";
+  if (pid === "runninghub") {
+    return (await getRunningHubApiKey()).trim();
+  }
   if (KEY_REUSABLE_LLM_PROVIDERS.has(pid as ConcreteLlmProviderId)) {
     const main = (await getApiKey(pid))?.trim();
     if (main) return main;
@@ -851,6 +893,10 @@ export async function saveUnifiedProviderApiKey(
 ): Promise<void> {
   const pid = providerId.trim().toLowerCase();
   if (!pid) return;
+  if (pid === "runninghub") {
+    await saveRunningHubApiKey(getRunningHubSite(), key);
+    return;
+  }
   if (KEY_REUSABLE_LLM_PROVIDERS.has(pid as ConcreteLlmProviderId)) {
     await saveApiKey(pid, key);
     await saveLlmApiKey(pid, "");

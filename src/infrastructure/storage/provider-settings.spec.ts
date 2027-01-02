@@ -81,6 +81,7 @@ describe("provider settings", () => {
       "fal",
       "grsai",
       "modelscope",
+      "runninghub",
     ]);
   });
 

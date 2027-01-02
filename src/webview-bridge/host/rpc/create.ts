@@ -207,6 +207,11 @@ export const createRpcHandlers: RpcHandlers = {
       };
     });
 
+    const effectiveOutputAspectRatio =
+      settings.capabilities.aspect_ratio === false
+        ? undefined
+        : input.outputAspectRatio;
+
     const detachedTask = runGenerationTask({
       tabType: TAB_CREATE,
       attachCanvas: effectiveIsEditMode,
@@ -217,7 +222,7 @@ export const createRpcHandlers: RpcHandlers = {
       maskMode: resolvedMaskMode,
       targetCount,
       outputDestination: effectiveOutputDestination,
-      outputAspectRatio: input.outputAspectRatio,
+      outputAspectRatio: effectiveOutputAspectRatio,
       sourceArtboardId: artboardCtx?.activeArtboard?.id ?? null,
       includeFullCanvasRef: effectiveIsEditMode
         ? Boolean(input.includeFullCanvasRef)
@@ -264,7 +269,7 @@ export const createRpcHandlers: RpcHandlers = {
             ? false
             : Boolean(input.followSelection),
           outputDestination: input.outputDestination,
-          outputAspectRatio: input.outputAspectRatio,
+          outputAspectRatio: effectiveOutputAspectRatio,
           requestId: context.taskId,
           onPrepared,
           onSelectionSnapshot: context.onSelectionSnapshot,

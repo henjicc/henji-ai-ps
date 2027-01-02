@@ -359,9 +359,15 @@ func TestPrefPollChangesExternalSyncNoSelfLoopAndPrefClear(t *testing.T) {
 		t.Fatalf("expected recovered_key persisted, got %+v err=%v", diskAfterWrite, err)
 	}
 
-	// 6. SecretClear reads disk keys too so externally added secrets are cleaned.
+	// 6. SecretClear reads disk keys too and always clears both RunningHub site keys.
 	secPath := filepath.Join(cfgDir, "secret-keys.json")
 	if err := sec.Set("api_key_ext", []byte("val")); err != nil {
+		t.Fatal(err)
+	}
+	if err := sec.Set("api_key_runninghub", []byte("rh-cn")); err != nil {
+		t.Fatal(err)
+	}
+	if err := sec.Set("api_key_runninghub-intl", []byte("rh-intl")); err != nil {
 		t.Fatal(err)
 	}
 	_, err = jsonstore.UpdateStringSet(secPath, jsonstore.DefaultLockTimeout, func(keys map[string]bool) (bool, error) {
@@ -376,6 +382,12 @@ func TestPrefPollChangesExternalSyncNoSelfLoopAndPrefClear(t *testing.T) {
 	}
 	if _, gerr := sec.Get("api_key_ext"); gerr == nil {
 		t.Fatal("expected externally indexed secret to be cleared by SecretClear")
+	}
+	if _, gerr := sec.Get("api_key_runninghub"); gerr == nil {
+		t.Fatal("expected api_key_runninghub to be cleared by SecretClear")
+	}
+	if _, gerr := sec.Get("api_key_runninghub-intl"); gerr == nil {
+		t.Fatal("expected api_key_runninghub-intl to be cleared by SecretClear")
 	}
 }
 

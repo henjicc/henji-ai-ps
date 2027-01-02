@@ -51,6 +51,7 @@ export const KNOWN_LOCAL_STORAGE_STATIC_KEYS = [
   "task_history_retention_hours",
   "erase_model_id",
   "comfyui_config",
+  "runninghub_site",
   "show_price_estimate",
   "prompt_preset_click_action",
   "show_comfy_telemetry",
@@ -230,7 +231,7 @@ export function collectKnownLocalStorageKeys(): string[] {
  * including cloud providers + `comfyui`, and `llm_api_key_*` for all LLM providers).
  */
 export function collectKnownSecureStorageKeys(): string[] {
-  const apiKeyProviders = new Set<string>(["comfyui"]);
+  const apiKeyProviders = new Set<string>(["comfyui", "runninghub-intl"]);
   for (const provider of getProviders()) {
     apiKeyProviders.add(provider.id.toLowerCase());
   }

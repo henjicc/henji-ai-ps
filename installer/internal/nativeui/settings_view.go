@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	s "github.com/egoist/mygo/style"
@@ -40,6 +41,19 @@ type SettingsController struct {
 	ComfyPreflightRes *ui.Signal[*ComfyPreflightResult]
 	ComfyOverrides    *ui.Signal[map[string]string]
 
+	// RunningHub Detail
+	RunningHubState       *ui.Signal[*RunningHubState]
+	RunningHubSite        *ui.Signal[string]
+	RunningHubKeyDraft    *ui.Signal[string]
+	RunningHubInputDraft  *ui.Signal[string]
+	RunningHubAdding      *ui.Signal[bool]
+	RunningHubRefreshing  *ui.Signal[bool]
+	RunningHubBalanceBusy *ui.Signal[bool]
+	RunningHubBalance     *ui.Signal[*RunningHubBalance]
+	RunningHubBalanceErr  *ui.Signal[string]
+	RunningHubFeedback    *ui.Signal[string]
+	RunningHubFeedbackErr *ui.Signal[bool]
+
 	// General tab
 	NewRatioDraft     *ui.Signal[string]
 	CheckingUpdate    *ui.Signal[bool]
@@ -50,51 +64,78 @@ type SettingsController struct {
 	lastLoadedNonce int
 	lastDetailProv  string
 
-	autoSaveMu      sync.Mutex
-	debounceDelay   time.Duration
-	savedAPIKey     string
-	savedBaseURL    string
-	savedComfyURL   string
-	savedComfyToken string
-	apiKeySeq       uint64
-	baseURLSeq      uint64
-	comfyURLSeq     uint64
-	comfyTokenSeq   uint64
-	apiKeyTimer     *time.Timer
-	baseURLTimer    *time.Timer
-	comfyURLTimer   *time.Timer
-	comfyTokenTimer *time.Timer
+	autoSaveMu          sync.Mutex
+	debounceDelay       time.Duration
+	savedAPIKey         string
+	savedBaseURL        string
+	savedComfyURL       string
+	savedComfyToken     string
+	apiKeySeq           uint64
+	baseURLSeq          uint64
+	comfyURLSeq         uint64
+	comfyTokenSeq       uint64
+	apiKeyTimer         *time.Timer
+	baseURLTimer        *time.Timer
+	comfyURLTimer       *time.Timer
+	comfyTokenTimer     *time.Timer
+	rhLoadedSnap        *HostSnapshot
+	rhLoadedNonce       int
+	rhCurrentSite       string
+	rhSavedKeys         map[string]string
+	rhPendingKeys       map[string]string
+	rhKeySeqBySite      map[string]uint64
+	rhKeyTimer          *time.Timer
+	rhKeyTimerSite      string
+	rhSiteSeq           uint64
+	rhEntriesSeq        uint64
+	rhBalanceSeq        uint64
+	rhSuppressKeyChange atomic.Bool
 }
 
 // NewSettingsController creates a SettingsController.
 func NewSettingsController() *SettingsController {
 	return &SettingsController{
-		Unified:           ui.NewSignalFunc[*UnifiedSettingsState](nil, nil),
-		ProviderSearch:    ui.NewSignal(""),
-		CollapsedGroups:   ui.NewSignalFunc(map[string]bool{}, nil),
-		DetailSubTab:      ui.NewSignal("image"),
-		DetailModelSearch: ui.NewSignal(""),
-		OtherModelsOpen:   ui.NewSignal(false),
-		APIKeyDraft:       ui.NewSignal(""),
-		BaseURLDraft:      ui.NewSignal(""),
-		CustomModelDraft:  ui.NewSignal(""),
-		FetchingModels:    ui.NewSignal(false),
-		DetailFeedback:    ui.NewSignal(""),
-		DetailFeedbackErr: ui.NewSignal(false),
-		ComfyURLDraft:     ui.NewSignal(""),
-		ComfyTokenDraft:   ui.NewSignal(""),
-		ComfyBusy:         ui.NewSignal(false),
-		ComfyFeedback:     ui.NewSignal(""),
-		ComfyFeedbackErr:  ui.NewSignal(false),
-		ComfyPreflightID:  ui.NewSignal(""),
-		ComfyPreflightRes: ui.NewSignalFunc[*ComfyPreflightResult](nil, nil),
-		ComfyOverrides:    ui.NewSignalFunc[map[string]string](nil, nil),
-		NewRatioDraft:     ui.NewSignal(""),
-		CheckingUpdate:    ui.NewSignal(false),
-		CopyingDiag:       ui.NewSignal(false),
-		UpdateFeedback:    ui.NewSignal(""),
-		UpdateFeedbackErr: ui.NewSignal(false),
-		debounceDelay:     settingsAutoSaveDebounce,
+		Unified:               ui.NewSignalFunc[*UnifiedSettingsState](nil, nil),
+		ProviderSearch:        ui.NewSignal(""),
+		CollapsedGroups:       ui.NewSignalFunc(map[string]bool{}, nil),
+		DetailSubTab:          ui.NewSignal("image"),
+		DetailModelSearch:     ui.NewSignal(""),
+		OtherModelsOpen:       ui.NewSignal(false),
+		APIKeyDraft:           ui.NewSignal(""),
+		BaseURLDraft:          ui.NewSignal(""),
+		CustomModelDraft:      ui.NewSignal(""),
+		FetchingModels:        ui.NewSignal(false),
+		DetailFeedback:        ui.NewSignal(""),
+		DetailFeedbackErr:     ui.NewSignal(false),
+		ComfyURLDraft:         ui.NewSignal(""),
+		ComfyTokenDraft:       ui.NewSignal(""),
+		ComfyBusy:             ui.NewSignal(false),
+		ComfyFeedback:         ui.NewSignal(""),
+		ComfyFeedbackErr:      ui.NewSignal(false),
+		ComfyPreflightID:      ui.NewSignal(""),
+		ComfyPreflightRes:     ui.NewSignalFunc[*ComfyPreflightResult](nil, nil),
+		ComfyOverrides:        ui.NewSignalFunc[map[string]string](nil, nil),
+		RunningHubState:       ui.NewSignalFunc[*RunningHubState](nil, nil),
+		RunningHubSite:        ui.NewSignal(RunningHubSiteCN),
+		RunningHubKeyDraft:    ui.NewSignal(""),
+		RunningHubInputDraft:  ui.NewSignal(""),
+		RunningHubAdding:      ui.NewSignal(false),
+		RunningHubRefreshing:  ui.NewSignal(false),
+		RunningHubBalanceBusy: ui.NewSignal(false),
+		RunningHubBalance:     ui.NewSignalFunc[*RunningHubBalance](nil, nil),
+		RunningHubBalanceErr:  ui.NewSignal(""),
+		RunningHubFeedback:    ui.NewSignal(""),
+		RunningHubFeedbackErr: ui.NewSignal(false),
+		NewRatioDraft:         ui.NewSignal(""),
+		CheckingUpdate:        ui.NewSignal(false),
+		CopyingDiag:           ui.NewSignal(false),
+		UpdateFeedback:        ui.NewSignal(""),
+		UpdateFeedbackErr:     ui.NewSignal(false),
+		debounceDelay:         settingsAutoSaveDebounce,
+		rhCurrentSite:         RunningHubSiteCN,
+		rhSavedKeys:           map[string]string{},
+		rhPendingKeys:         map[string]string{},
+		rhKeySeqBySite:        map[string]uint64{},
 	}
 }
 
@@ -371,12 +412,499 @@ func (sc *SettingsController) persistComfyToken(a *AppState, tok string, seq uin
 	})
 }
 
+func (sc *SettingsController) rhActiveSiteLocked() string {
+	return NormalizeRunningHubSite(sc.rhCurrentSite)
+}
+
+func (sc *SettingsController) rhEffectiveKeyLocked(site string) string {
+	norm := NormalizeRunningHubSite(site)
+	if sc.rhPendingKeys != nil {
+		if v, ok := sc.rhPendingKeys[norm]; ok {
+			return v
+		}
+	}
+	if sc.rhSavedKeys != nil {
+		return sc.rhSavedKeys[norm]
+	}
+	return ""
+}
+
+func (sc *SettingsController) setRunningHubKeyDraftQuiet(val string) {
+	sc.rhSuppressKeyChange.Store(true)
+	defer sc.rhSuppressKeyChange.Store(false)
+	sc.RunningHubKeyDraft.Set(val)
+}
+
+func (sc *SettingsController) scheduleSaveRunningHubKey(a *AppState, val string) {
+	if sc.rhSuppressKeyChange.Load() {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	site := sc.rhActiveSiteLocked()
+	if sc.rhKeyTimer != nil {
+		sc.rhKeyTimer.Stop()
+	}
+	if sc.rhKeySeqBySite == nil {
+		sc.rhKeySeqBySite = map[string]uint64{}
+	}
+	sc.rhKeySeqBySite[site]++
+	seq := sc.rhKeySeqBySite[site]
+	delay := sc.autoSaveDelay()
+	sc.rhKeyTimerSite = site
+	sc.rhKeyTimer = time.AfterFunc(delay, func() {
+		a.PostUI(func() {
+			sc.persistRunningHubKey(a, site, val, seq, nil)
+		})
+	})
+	sc.autoSaveMu.Unlock()
+}
+
+func (sc *SettingsController) flushRunningHubKey(a *AppState) {
+	sc.autoSaveMu.Lock()
+	site := sc.rhActiveSiteLocked()
+	if sc.rhKeyTimer != nil {
+		sc.rhKeyTimer.Stop()
+		sc.rhKeyTimer = nil
+		sc.rhKeyTimerSite = ""
+	}
+	if sc.rhKeySeqBySite == nil {
+		sc.rhKeySeqBySite = map[string]uint64{}
+	}
+	sc.rhKeySeqBySite[site]++
+	seq := sc.rhKeySeqBySite[site]
+	sc.autoSaveMu.Unlock()
+	sc.persistRunningHubKey(a, site, sc.RunningHubKeyDraft.Peek(), seq, nil)
+}
+
+func (sc *SettingsController) persistRunningHubKey(a *AppState, site, key string, seq uint64, onDone func(error)) {
+	normSite := NormalizeRunningHubSite(site)
+	trimmed := strings.TrimSpace(key)
+	sc.autoSaveMu.Lock()
+	if seq != sc.rhKeySeqBySite[normSite] {
+		sc.autoSaveMu.Unlock()
+		if onDone != nil {
+			onDone(nil)
+		}
+		return
+	}
+	if sc.rhKeyTimerSite == normSite {
+		sc.rhKeyTimer = nil
+		sc.rhKeyTimerSite = ""
+	}
+	if trimmed == strings.TrimSpace(sc.rhEffectiveKeyLocked(normSite)) {
+		sc.autoSaveMu.Unlock()
+		if onDone != nil {
+			onDone(nil)
+		}
+		return
+	}
+	if sc.rhPendingKeys == nil {
+		sc.rhPendingKeys = map[string]string{}
+	}
+	sc.rhPendingKeys[normSite] = key
+	siteSeq := sc.rhSiteSeq
+	entriesSeq := sc.rhEntriesSeq
+	sc.autoSaveMu.Unlock()
+
+	var res RunningHubState
+	a.RPC("runninghub.saveKey", map[string]any{"site": normSite, "key": key}, &res, func(err error) {
+		sc.autoSaveMu.Lock()
+		isLatestForSite := seq == sc.rhKeySeqBySite[normSite]
+		isActiveSite := sc.rhActiveSiteLocked() == normSite
+		if isLatestForSite {
+			delete(sc.rhPendingKeys, normSite)
+			if err == nil {
+				if sc.rhSavedKeys == nil {
+					sc.rhSavedKeys = map[string]string{}
+				}
+				sc.rhSavedKeys[normSite] = key
+			}
+		}
+		sc.autoSaveMu.Unlock()
+
+		if err == nil {
+			sc.applyRunningHubState(res, siteSeq, entriesSeq, map[string]uint64{normSite: seq}, false, false)
+			sc.reloadUnified(a)
+		}
+		if isLatestForSite && isActiveSite {
+			if err != nil {
+				sc.RunningHubFeedback.Set(a.T("error_save_failed"))
+				sc.RunningHubFeedbackErr.Set(true)
+			} else {
+				sc.RunningHubFeedback.Set("")
+				sc.RunningHubFeedbackErr.Set(false)
+			}
+		}
+		if onDone != nil {
+			onDone(err)
+		}
+	})
+}
+
+func (sc *SettingsController) switchRunningHubSite(a *AppState, nextSite string) {
+	target := NormalizeRunningHubSite(nextSite)
+	sc.autoSaveMu.Lock()
+	prev := sc.rhActiveSiteLocked()
+	if target == prev {
+		sc.autoSaveMu.Unlock()
+		return
+	}
+	if sc.rhKeyTimer != nil {
+		sc.rhKeyTimer.Stop()
+		sc.rhKeyTimer = nil
+		sc.rhKeyTimerSite = ""
+	}
+	prevDraft := sc.RunningHubKeyDraft.Peek()
+	if sc.rhKeySeqBySite == nil {
+		sc.rhKeySeqBySite = map[string]uint64{}
+	}
+	sc.rhKeySeqBySite[prev]++
+	prevSeq := sc.rhKeySeqBySite[prev]
+
+	sc.rhCurrentSite = target
+	sc.rhSiteSeq++
+	siteSeq := sc.rhSiteSeq
+	entriesSeq := sc.rhEntriesSeq
+	sc.rhBalanceSeq++
+	targetKey := sc.rhEffectiveKeyLocked(target)
+	targetKeySeq := sc.rhKeySeqBySite[target]
+	sc.autoSaveMu.Unlock()
+
+	// Switch visible site & draft immediately so any subsequent OnBlur or input event
+	// operates on the target site and can never write prevDraft into target.
+	sc.RunningHubSite.Set(target)
+	sc.setRunningHubKeyDraftQuiet(targetKey)
+	sc.RunningHubBalance.Set(nil)
+	sc.RunningHubBalanceErr.Set("")
+	sc.RunningHubBalanceBusy.Set(false)
+	sc.RunningHubFeedback.Set("")
+	sc.RunningHubFeedbackErr.Set(false)
+
+	// Flush dirty draft strictly to the previous site before saving the new site.
+	sc.persistRunningHubKey(a, prev, prevDraft, prevSeq, nil)
+
+	var res RunningHubState
+	a.RPC("runninghub.saveSite", map[string]any{"site": target}, &res, func(err error) {
+		if err != nil {
+			sc.autoSaveMu.Lock()
+			stillCurrent := siteSeq == sc.rhSiteSeq
+			sc.autoSaveMu.Unlock()
+			if stillCurrent {
+				sc.RunningHubFeedback.Set(a.T("error_save_failed"))
+				sc.RunningHubFeedbackErr.Set(true)
+			}
+			return
+		}
+		sc.applyRunningHubState(res, siteSeq, entriesSeq, map[string]uint64{
+			prev:   prevSeq,
+			target: targetKeySeq,
+		}, true, false)
+		sc.reloadUnified(a)
+	})
+}
+
+func (sc *SettingsController) applyRunningHubState(res RunningHubState, reqSiteSeq, reqEntriesSeq uint64, reqKeySeq map[string]uint64, adoptSite, forceEntries bool) {
+	sc.autoSaveMu.Lock()
+	if sc.rhSavedKeys == nil {
+		sc.rhSavedKeys = map[string]string{}
+	}
+	if sc.rhKeySeqBySite == nil {
+		sc.rhKeySeqBySite = map[string]uint64{}
+	}
+
+	siteAdopted := false
+	if adoptSite && reqSiteSeq == sc.rhSiteSeq && strings.TrimSpace(res.Site) != "" {
+		nextSite := NormalizeRunningHubSite(res.Site)
+		if nextSite != sc.rhCurrentSite {
+			sc.rhCurrentSite = nextSite
+			siteAdopted = true
+		}
+	}
+	activeSite := sc.rhActiveSiteLocked()
+
+	updateSiteKey := func(site, val string) bool {
+		if sc.rhKeyTimer != nil && sc.rhKeyTimerSite == site {
+			return false
+		}
+		if sc.rhPendingKeys != nil {
+			if _, pending := sc.rhPendingKeys[site]; pending {
+				return false
+			}
+		}
+		if reqSeq, hasReq := reqKeySeq[site]; hasReq && sc.rhKeySeqBySite[site] != reqSeq {
+			return false
+		}
+		prevSaved := sc.rhSavedKeys[site]
+		sc.rhSavedKeys[site] = val
+		return prevSaved != val
+	}
+
+	cnChanged := updateSiteKey(RunningHubSiteCN, res.Keys.CN)
+	intlChanged := updateSiteKey(RunningHubSiteIntl, res.Keys.Intl)
+
+	activeKey := sc.rhEffectiveKeyLocked(activeSite)
+	activeTimer := sc.rhKeyTimer != nil && sc.rhKeyTimerSite == activeSite
+	_, activePending := sc.rhPendingKeys[activeSite]
+	activeSeqOK := true
+	if reqSeq, hasReq := reqKeySeq[activeSite]; hasReq && sc.rhKeySeqBySite[activeSite] != reqSeq {
+		activeSeqOK = false
+	}
+
+	prevState := sc.RunningHubState.Peek()
+	merged := RunningHubState{
+		Site: activeSite,
+		Keys: RunningHubKeys{
+			CN:   sc.rhEffectiveKeyLocked(RunningHubSiteCN),
+			Intl: sc.rhEffectiveKeyLocked(RunningHubSiteIntl),
+		},
+	}
+	if forceEntries || reqEntriesSeq == sc.rhEntriesSeq {
+		merged.Entries = append([]RunningHubEntry(nil), res.Entries...)
+	} else if prevState != nil {
+		merged.Entries = append([]RunningHubEntry(nil), prevState.Entries...)
+	}
+	merged.Message = res.Message
+	sc.autoSaveMu.Unlock()
+
+	if prevState == nil || !reflect.DeepEqual(*prevState, merged) {
+		cp := merged
+		sc.RunningHubState.Set(&cp)
+	}
+	if siteAdopted || sc.RunningHubSite.Peek() != activeSite {
+		sc.RunningHubSite.Set(activeSite)
+	}
+	shouldSyncDraft := siteAdopted || (activeSite == RunningHubSiteCN && cnChanged) || (activeSite == RunningHubSiteIntl && intlChanged)
+	if !activeTimer && !activePending && activeSeqOK && (shouldSyncDraft || (prevState == nil && sc.RunningHubKeyDraft.Peek() == "")) {
+		if sc.RunningHubKeyDraft.Peek() != activeKey {
+			sc.setRunningHubKeyDraftQuiet(activeKey)
+		}
+	}
+}
+
+func (sc *SettingsController) reloadRunningHubState(a *AppState) {
+	sc.autoSaveMu.Lock()
+	if sc.rhKeySeqBySite == nil {
+		sc.rhKeySeqBySite = map[string]uint64{}
+	}
+	siteSeq := sc.rhSiteSeq
+	entriesSeq := sc.rhEntriesSeq
+	reqKeySeq := map[string]uint64{
+		RunningHubSiteCN:   sc.rhKeySeqBySite[RunningHubSiteCN],
+		RunningHubSiteIntl: sc.rhKeySeqBySite[RunningHubSiteIntl],
+	}
+	sc.autoSaveMu.Unlock()
+
+	var res RunningHubState
+	a.RPC("runninghub.getState", nil, &res, func(err error) {
+		if err != nil {
+			// Gracefully tolerate missing TS RPC handler (when TS side is not yet merged).
+			return
+		}
+		sc.applyRunningHubState(res, siteSeq, entriesSeq, reqKeySeq, true, false)
+	})
+}
+
+func (sc *SettingsController) refreshRunningHubBalance(a *AppState) {
+	if sc.RunningHubBalanceBusy.Peek() {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	site := sc.rhActiveSiteLocked()
+	sc.rhBalanceSeq++
+	balSeq := sc.rhBalanceSeq
+	draft := sc.RunningHubKeyDraft.Peek()
+	dirty := strings.TrimSpace(draft) != strings.TrimSpace(sc.rhEffectiveKeyLocked(site))
+	var keySeq uint64
+	if dirty {
+		if sc.rhKeyTimer != nil {
+			sc.rhKeyTimer.Stop()
+			sc.rhKeyTimer = nil
+			sc.rhKeyTimerSite = ""
+		}
+		if sc.rhKeySeqBySite == nil {
+			sc.rhKeySeqBySite = map[string]uint64{}
+		}
+		sc.rhKeySeqBySite[site]++
+		keySeq = sc.rhKeySeqBySite[site]
+	}
+	sc.autoSaveMu.Unlock()
+
+	sc.RunningHubBalanceBusy.Set(true)
+	sc.RunningHubBalanceErr.Set("")
+
+	fetch := func() {
+		var bal RunningHubBalance
+		a.RPC("runninghub.getBalance", nil, &bal, func(err error) {
+			sc.autoSaveMu.Lock()
+			stillLatest := balSeq == sc.rhBalanceSeq
+			sc.autoSaveMu.Unlock()
+			if !stillLatest {
+				return
+			}
+			sc.RunningHubBalanceBusy.Set(false)
+			if err != nil {
+				sc.RunningHubBalance.Set(nil)
+				sc.RunningHubBalanceErr.Set(err.Error())
+				return
+			}
+			cp := bal
+			sc.RunningHubBalance.Set(&cp)
+			sc.RunningHubBalanceErr.Set("")
+		})
+	}
+
+	if dirty {
+		sc.persistRunningHubKey(a, site, draft, keySeq, func(err error) {
+			sc.autoSaveMu.Lock()
+			stillLatest := balSeq == sc.rhBalanceSeq
+			sc.autoSaveMu.Unlock()
+			if !stillLatest {
+				return
+			}
+			if err != nil {
+				sc.RunningHubBalanceBusy.Set(false)
+				sc.RunningHubBalanceErr.Set(a.T("error_save_failed"))
+				return
+			}
+			fetch()
+		})
+		return
+	}
+	fetch()
+}
+
+func (sc *SettingsController) addRunningHubEntries(a *AppState) {
+	input := strings.TrimSpace(sc.RunningHubInputDraft.Peek())
+	if input == "" || sc.RunningHubAdding.Peek() {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	siteSeq := sc.rhSiteSeq
+	sc.rhEntriesSeq++
+	entriesSeq := sc.rhEntriesSeq
+	reqKeySeq := map[string]uint64{
+		RunningHubSiteCN:   sc.rhKeySeqBySite[RunningHubSiteCN],
+		RunningHubSiteIntl: sc.rhKeySeqBySite[RunningHubSiteIntl],
+	}
+	sc.autoSaveMu.Unlock()
+
+	sc.RunningHubAdding.Set(true)
+	sc.RunningHubFeedback.Set("")
+	sc.RunningHubFeedbackErr.Set(false)
+
+	var res RunningHubState
+	a.RPC("runninghub.addEntries", map[string]any{"input": input}, &res, func(err error) {
+		sc.RunningHubAdding.Set(false)
+		if err != nil {
+			sc.RunningHubFeedback.Set(err.Error())
+			sc.RunningHubFeedbackErr.Set(true)
+			return
+		}
+		sc.RunningHubInputDraft.Set("")
+		sc.applyRunningHubState(res, siteSeq, entriesSeq, reqKeySeq, false, true)
+		if msg := strings.TrimSpace(res.Message); msg != "" {
+			sc.RunningHubFeedback.Set(msg)
+			sc.RunningHubFeedbackErr.Set(true)
+		}
+		sc.reloadUnified(a)
+	})
+}
+
+func (sc *SettingsController) removeRunningHubEntry(a *AppState, key string) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	siteSeq := sc.rhSiteSeq
+	sc.rhEntriesSeq++
+	entriesSeq := sc.rhEntriesSeq
+	reqKeySeq := map[string]uint64{
+		RunningHubSiteCN:   sc.rhKeySeqBySite[RunningHubSiteCN],
+		RunningHubSiteIntl: sc.rhKeySeqBySite[RunningHubSiteIntl],
+	}
+	sc.autoSaveMu.Unlock()
+
+	var res RunningHubState
+	a.RPC("runninghub.removeEntry", map[string]any{"key": key}, &res, func(err error) {
+		if err != nil {
+			sc.RunningHubFeedback.Set(err.Error())
+			sc.RunningHubFeedbackErr.Set(true)
+			return
+		}
+		sc.applyRunningHubState(res, siteSeq, entriesSeq, reqKeySeq, false, true)
+		sc.reloadUnified(a)
+	})
+}
+
+func (sc *SettingsController) toggleRunningHubEntry(a *AppState, key string, enabled bool) {
+	if strings.TrimSpace(key) == "" {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	siteSeq := sc.rhSiteSeq
+	sc.rhEntriesSeq++
+	entriesSeq := sc.rhEntriesSeq
+	reqKeySeq := map[string]uint64{
+		RunningHubSiteCN:   sc.rhKeySeqBySite[RunningHubSiteCN],
+		RunningHubSiteIntl: sc.rhKeySeqBySite[RunningHubSiteIntl],
+	}
+	sc.autoSaveMu.Unlock()
+
+	var res RunningHubState
+	a.RPC("runninghub.toggleEntry", map[string]any{"key": key, "enabled": enabled}, &res, func(err error) {
+		if err != nil {
+			sc.RunningHubFeedback.Set(err.Error())
+			sc.RunningHubFeedbackErr.Set(true)
+			return
+		}
+		sc.applyRunningHubState(res, siteSeq, entriesSeq, reqKeySeq, false, true)
+		sc.reloadUnified(a)
+	})
+}
+
+func (sc *SettingsController) refreshRunningHubEntries(a *AppState) {
+	if sc.RunningHubRefreshing.Peek() {
+		return
+	}
+	sc.autoSaveMu.Lock()
+	siteSeq := sc.rhSiteSeq
+	sc.rhEntriesSeq++
+	entriesSeq := sc.rhEntriesSeq
+	reqKeySeq := map[string]uint64{
+		RunningHubSiteCN:   sc.rhKeySeqBySite[RunningHubSiteCN],
+		RunningHubSiteIntl: sc.rhKeySeqBySite[RunningHubSiteIntl],
+	}
+	sc.autoSaveMu.Unlock()
+
+	sc.RunningHubRefreshing.Set(true)
+	sc.RunningHubFeedback.Set("")
+	sc.RunningHubFeedbackErr.Set(false)
+
+	var res RunningHubState
+	a.RPC("runninghub.refresh", map[string]any{}, &res, func(err error) {
+		sc.RunningHubRefreshing.Set(false)
+		if err != nil {
+			sc.RunningHubFeedback.Set(err.Error())
+			sc.RunningHubFeedbackErr.Set(true)
+			return
+		}
+		sc.applyRunningHubState(res, siteSeq, entriesSeq, reqKeySeq, false, true)
+		if msg := strings.TrimSpace(res.Message); msg != "" {
+			sc.RunningHubFeedback.Set(msg)
+			sc.RunningHubFeedbackErr.Set(true)
+		}
+		sc.reloadUnified(a)
+	})
+}
+
 // FlushPending immediately persists any dirty debounced settings inputs asynchronously before leaving a view.
 func (sc *SettingsController) FlushPending(a *AppState) {
 	provID := a.SettingsProviderID.Peek()
 	if provID == "comfyui" {
 		sc.flushComfyURL(a)
 		sc.flushComfyToken(a)
+	} else if provID == "runninghub" {
+		sc.flushRunningHubKey(a)
 	} else if provID != "" {
 		sc.flushAPIKey(a, provID)
 		sc.flushBaseURL(a, provID)
@@ -422,6 +950,35 @@ func (sc *SettingsController) FlushPendingSync(a *AppState, ctx context.Context)
 			if err := a.RPCSync(ctx, "comfy.saveToken", map[string]any{"token": tokDraft}, nil); err == nil {
 				sc.autoSaveMu.Lock()
 				sc.savedComfyToken = tokDraft
+				sc.autoSaveMu.Unlock()
+			}
+		}
+		return
+	}
+	if provID == "runninghub" {
+		keyDraft := sc.RunningHubKeyDraft.Peek()
+		sc.autoSaveMu.Lock()
+		site := sc.rhActiveSiteLocked()
+		if sc.rhKeyTimer != nil {
+			sc.rhKeyTimer.Stop()
+			sc.rhKeyTimer = nil
+			sc.rhKeyTimerSite = ""
+		}
+		if sc.rhKeySeqBySite == nil {
+			sc.rhKeySeqBySite = map[string]uint64{}
+		}
+		sc.rhKeySeqBySite[site]++
+		dirtyKey := strings.TrimSpace(keyDraft) != strings.TrimSpace(sc.rhEffectiveKeyLocked(site))
+		sc.autoSaveMu.Unlock()
+
+		if dirtyKey {
+			if err := a.RPCSync(ctx, "runninghub.saveKey", map[string]any{"site": site, "key": keyDraft}, nil); err == nil {
+				sc.autoSaveMu.Lock()
+				if sc.rhSavedKeys == nil {
+					sc.rhSavedKeys = map[string]string{}
+				}
+				sc.rhSavedKeys[site] = keyDraft
+				delete(sc.rhPendingKeys, site)
 				sc.autoSaveMu.Unlock()
 			}
 		}
@@ -541,6 +1098,8 @@ func RenderSettingsView(a *AppState, sc *SettingsController) {
 				).Children(func() {
 					if provID == "comfyui" {
 						renderComfyDetailSubpage(a, sc)
+					} else if provID == "runninghub" {
+						renderRunningHubDetailSubpage(a, sc)
 					} else {
 						renderProviderDetailSubpage(a, sc, provID)
 					}
@@ -799,7 +1358,7 @@ type providerEntry struct {
 	imageModels []SerializedModelSummary
 }
 
-func buildProviderEntries(a *AppState, snap *HostSnapshot, uni *UnifiedSettingsState) []providerEntry {
+func buildProviderEntries(a *AppState, snap *HostSnapshot, uni *UnifiedSettingsState, rh *RunningHubState) []providerEntry {
 	llmByID := map[string]*ManagedLlmProvider{}
 	if uni != nil {
 		for i := range uni.LlmProviders {
@@ -830,24 +1389,54 @@ func buildProviderEntries(a *AppState, snap *HostSnapshot, uni *UnifiedSettingsS
 		lp := llmByID[pid]
 		cp := pr
 		hasKey := pr.HasKey || (lp != nil && lp.HasKey)
-		if uni != nil {
+		name := a.T(pr.LabelKey)
+		apiKeyURL := pr.APIKeyURL
+		if pid == "runninghub" {
+			if name == "" || name == pr.LabelKey {
+				name = "RunningHub"
+			}
+			if rh != nil {
+				apiKeyURL = RunningHubAPIKeyURL(rh.NormalizedSite())
+			} else if apiKeyURL == "" {
+				apiKeyURL = RunningHubAPIKeyURL(RunningHubSiteCN)
+			}
+		} else if uni != nil {
 			if k, ok := uni.ProviderKeys[pid]; ok {
 				hasKey = strings.TrimSpace(k) != ""
 			}
 		}
 		entries = append(entries, providerEntry{
 			id:          pid,
-			name:        a.T(pr.LabelKey),
+			name:        name,
 			group:       "cloud",
 			hasImage:    true,
 			hasLlm:      lp != nil,
 			enabled:     hasKey && (pr.Enabled || (lp != nil && lp.Enabled)),
 			hasKey:      hasKey,
-			apiKeyURL:   pr.APIKeyURL,
+			apiKeyURL:   apiKeyURL,
 			imgProv:     &cp,
 			llmProv:     lp,
 			imageModels: imgModelsByProv[pid],
 		})
+	}
+	if !seen["runninghub"] {
+		site := RunningHubSiteCN
+		hasKey := false
+		if rh != nil {
+			site = rh.NormalizedSite()
+			hasKey = strings.TrimSpace(rh.KeyForSite(site)) != ""
+		}
+		entries = append(entries, providerEntry{
+			id:          "runninghub",
+			name:        "RunningHub",
+			group:       "cloud",
+			hasImage:    true,
+			enabled:     hasKey,
+			hasKey:      hasKey,
+			apiKeyURL:   RunningHubAPIKeyURL(site),
+			imageModels: imgModelsByProv["runninghub"],
+		})
+		seen["runninghub"] = true
 	}
 	// Local ComfyUI entry
 	entries = append(entries, providerEntry{
@@ -887,7 +1476,7 @@ func buildProviderEntries(a *AppState, snap *HostSnapshot, uni *UnifiedSettingsS
 	return entries
 }
 
-func providerMatchesQuery(ent providerEntry, uni *UnifiedSettingsState, q string) bool {
+func providerMatchesQuery(ent providerEntry, uni *UnifiedSettingsState, rh *RunningHubState, q string) bool {
 	if q == "" {
 		return true
 	}
@@ -909,6 +1498,13 @@ func providerMatchesQuery(ent providerEntry, uni *UnifiedSettingsState, q string
 	if ent.id == "comfyui" && uni != nil {
 		for _, r := range uni.ComfyRecords {
 			if strings.Contains(strings.ToLower(r.Name), q) {
+				return true
+			}
+		}
+	}
+	if ent.id == "runninghub" && rh != nil {
+		for _, r := range rh.Entries {
+			if strings.Contains(strings.ToLower(r.Name), q) || strings.Contains(strings.ToLower(r.ID), q) {
 				return true
 			}
 		}
@@ -977,7 +1573,7 @@ func renderProvidersListTab(a *AppState, sc *SettingsController) {
 					if snap == nil {
 						return
 					}
-					for _, e := range buildProviderEntries(a, snap, sc.Unified.Peek()) {
+					for _, e := range buildProviderEntries(a, snap, sc.Unified.Peek(), sc.RunningHubState.Peek()) {
 						if e.id == "custom" {
 							openDetail(e)
 							return
@@ -997,7 +1593,8 @@ func renderProvidersListTab(a *AppState, sc *SettingsController) {
 			c := ui.Current()
 			reduce := c != nil && c.Preferences().ReduceMotion
 			uni := sc.Unified.Get()
-			entries := buildProviderEntries(a, snap, uni)
+			rh := sc.RunningHubState.Get()
+			entries := buildProviderEntries(a, snap, uni, rh)
 			filter := a.SettingsFilter.Get()
 			collapsed := sc.CollapsedGroups.Get()
 			q := strings.ToLower(strings.TrimSpace(sc.ProviderSearch.Get()))
@@ -1034,7 +1631,7 @@ func renderProvidersListTab(a *AppState, sc *SettingsController) {
 							if filter == FilterLocal && e.group != "local" {
 								continue
 							}
-							if !providerMatchesQuery(e, uni, q) {
+							if !providerMatchesQuery(e, uni, rh, q) {
 								continue
 							}
 							matched = append(matched, e)
@@ -1132,7 +1729,7 @@ func renderProviderDetailSubpage(a *AppState, sc *SettingsController, provID str
 		if snap == nil {
 			return nil
 		}
-		for _, e := range buildProviderEntries(a, snap, uni) {
+		for _, e := range buildProviderEntries(a, snap, uni, sc.RunningHubState.Peek()) {
 			if e.id == provID {
 				cp := e
 				return &cp
@@ -1654,6 +2251,372 @@ func splitProviderImageModels(all []SerializedModelSummary, mq string) (primary,
 		}
 	}
 	return primary, other
+}
+
+// =========================================================================
+// RunningHub Detail Subpage
+// =========================================================================
+
+type runningHubBalanceItem struct {
+	Label string
+	Value string
+}
+
+func collectRunningHubBalanceItems(a *AppState, bal *RunningHubBalance) []runningHubBalanceItem {
+	if bal == nil {
+		return nil
+	}
+	var items []runningHubBalanceItem
+	if v, ok := bal.Points.Value(); ok {
+		items = append(items, runningHubBalanceItem{Label: a.T("runninghub_balance_points"), Value: v})
+	}
+	if v, ok := bal.Coins.Value(); ok {
+		items = append(items, runningHubBalanceItem{Label: a.T("runninghub_balance_coins"), Value: v})
+	}
+	if v, ok := bal.Money.Value(); ok {
+		if cur := strings.TrimSpace(bal.Currency); cur != "" {
+			v = v + " " + cur
+		}
+		items = append(items, runningHubBalanceItem{Label: a.T("runninghub_balance_money"), Value: v})
+	}
+	if v, ok := bal.RunningTasks.Value(); ok {
+		items = append(items, runningHubBalanceItem{Label: a.T("runninghub_balance_running_tasks"), Value: v})
+	}
+	return items
+}
+
+func renderRunningHubDetailSubpage(a *AppState, sc *SettingsController) {
+	ui.Effect(func() {
+		snap := a.Snapshot.Get()
+		navNonce := a.SettingsNavNonce.Get()
+		if snap == nil {
+			return
+		}
+		sc.autoSaveMu.Lock()
+		needsReload := sc.rhLoadedSnap != snap || sc.rhLoadedNonce != navNonce
+		if needsReload {
+			sc.rhLoadedSnap = snap
+			sc.rhLoadedNonce = navNonce
+		}
+		sc.autoSaveMu.Unlock()
+		if needsReload {
+			sc.reloadRunningHubState(a)
+		}
+	})
+
+	findRunningHubEntry := func(snap *HostSnapshot, uni *UnifiedSettingsState, rh *RunningHubState) *providerEntry {
+		if snap == nil {
+			return nil
+		}
+		for _, e := range buildProviderEntries(a, snap, uni, rh) {
+			if e.id == "runninghub" {
+				cp := e
+				return &cp
+			}
+		}
+		return nil
+	}
+
+	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
+		// Detail Header Bar (.ps-detail-bar)
+		ui.Dynamic(func() {
+			snap := a.Snapshot.Get()
+			if snap == nil {
+				return
+			}
+			uni := sc.Unified.Get()
+			rh := sc.RunningHubState.Get()
+			ent := findRunningHubEntry(snap, uni, rh)
+			enabled := ent != nil && ent.enabled
+			hasKey := ent != nil && ent.hasKey
+			p := a.Palette()
+
+			ui.Row().Style(
+				s.Width(s.Fill), s.Height(34), s.Padding(0, 10, 0, 6),
+				s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6),
+				s.Background(p.SectionHeaderBg),
+				s.BorderWidth(0, 0, 1, 0), s.BorderColor(p.Divider), s.Shrink(0),
+			).Children(func() {
+				ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(6)).Children(func() {
+					PsIconButton(a, IconChevronLeft, a.T("settings_back"), 24, false, a.CloseProviderDetail)
+					if svg := a.Icons.ProviderIcon("runninghub", p.Dark); svg != nil {
+						ui.Image(svg).Style(s.Width(15), s.Height(15), s.Shrink(0))
+					}
+					ui.Text("RunningHub").Style(s.Grow(1), s.MinWidth(0), s.SingleLine(true), s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(p.Text))
+				})
+				PsSwitch(a, enabled, false, func(next bool) {
+					if !hasKey && next {
+						return
+					}
+					a.RPC("models.setProviderEnabled", map[string]any{"providerId": "runninghub", "enabled": next}, nil, func(error) {
+						sc.reloadUnified(a)
+					})
+				})
+			})
+		})
+
+		c := ui.Current()
+		reduce := c != nil && c.Preferences().ReduceMotion
+		detailScroll := ui.ScrollView().Style(
+			s.Width(s.Fill), s.Grow(1), s.MinHeight(0),
+			s.Padding(0), s.Gap(0),
+		)
+		AttachSmoothScroll(detailScroll, "settings-runninghub-detail", reduce)
+		detailScroll.Children(func() {
+			// 1. Site + API Key + Balance Inspector Block
+			ui.Column().Style(
+				s.Width(s.Fill),
+				s.Padding(10, 10, 12, 10),
+				s.Gap(9),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(func() s.Color { return a.Palette().Divider }),
+				s.Shrink(0),
+			).Children(func() {
+				// Site switch
+				ui.Dynamic(func() {
+					p := a.Palette()
+					site := NormalizeRunningHubSite(sc.RunningHubSite.Get())
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Text(a.T("runninghub_site_label")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(p.Text))
+						PsRadioButtons(a, []RadioOption{
+							{Value: RunningHubSiteCN, Label: a.T("runninghub_site_cn")},
+							{Value: RunningHubSiteIntl, Label: a.T("runninghub_site_intl")},
+						}, site, false, func(next string) {
+							sc.switchRunningHubSite(a, next)
+						})
+					})
+				})
+
+				// API Key label + site-specific external link + stably mounted auto-saving input
+				ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+					ui.Dynamic(func() {
+						p := a.Palette()
+						url := RunningHubAPIKeyURL(sc.RunningHubSite.Get())
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(4)).Children(func() {
+							ui.Text(a.T("prompt_opt_label_api_key")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(p.Text))
+							PsIconButton(a, IconExternalLink, url, 18, false, func() {
+								a.RPC("app.openExternal", map[string]any{"url": url}, nil, nil)
+							})
+						})
+					})
+					PsTextField(a, TextFieldOptions{
+						Key:           "runninghub-api-key-input",
+						Value:         sc.RunningHubKeyDraft,
+						PlaceholderFn: func() string { return a.T("placeholder_api_key") },
+						Password:      true,
+						OnChange:      func(v string) { sc.scheduleSaveRunningHubKey(a, v) },
+						OnBlur:        func(string) { sc.flushRunningHubKey(a) },
+						OnSubmit:      func(string) { sc.flushRunningHubKey(a) },
+					})
+				})
+
+				// Balance (manual refresh; only shows fields with values)
+				ui.Dynamic(func() {
+					p := a.Palette()
+					busy := sc.RunningHubBalanceBusy.Get()
+					bal := sc.RunningHubBalance.Get()
+					balErr := sc.RunningHubBalanceErr.Get()
+					items := collectRunningHubBalanceItems(a, bal)
+
+					ui.Column().Style(s.Width(s.Fill), s.Gap(4)).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+							ui.Text(a.T("runninghub_balance_label")).Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(p.TextMuted))
+							if busy {
+								ui.Box().Style(s.Width(20), s.Height(20), s.Align(s.Center), s.Justify(s.Center), s.Shrink(0)).Children(func() {
+									PsSpinner(12, p.TextMuted)
+								})
+							} else {
+								PsIconButton(a, IconRefresh, a.T("runninghub_balance_refresh"), 20, false, func() {
+									sc.refreshRunningHubBalance(a)
+								})
+							}
+						})
+						if len(items) > 0 {
+							ui.Row().Style(s.Width(s.Fill), s.Wrap(true), s.Gap(8)).Children(func() {
+								for _, it := range items {
+									ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Shrink(0)).Children(func() {
+										ui.Text(it.Label).Style(s.FontSize(11), s.TextColor(p.TextSubtle), s.SingleLine(true))
+										ui.Text(it.Value).Style(s.FontSize(11), s.FontWeight(s.Medium), s.TextColor(p.Text), s.SingleLine(true))
+									})
+								}
+							})
+						}
+						if balErr != "" {
+							ui.Text(balErr).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.DangerText))
+						}
+					})
+				})
+
+				// Feedback status line
+				ui.Dynamic(func() {
+					fb := sc.RunningHubFeedback.Get()
+					if fb == "" {
+						return
+					}
+					p := a.Palette()
+					col := p.Success
+					if sc.RunningHubFeedbackErr.Get() {
+						col = p.DangerText
+					}
+					ui.Text(fb).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(col))
+				})
+			})
+
+			// 2. Apps & Workflows Section Header with Refresh Icon
+			ui.Dynamic(func() {
+				p := a.Palette()
+				rh := sc.RunningHubState.Get()
+				var entries []RunningHubEntry
+				if rh != nil {
+					entries = rh.Entries
+				}
+				enabledCount := 0
+				for _, ent := range entries {
+					if ent.Enabled {
+						enabledCount++
+					}
+				}
+				refreshing := sc.RunningHubRefreshing.Get()
+				ui.Row().Style(
+					s.Width(s.Fill),
+					s.MinHeight(25),
+					s.Padding(4, 10),
+					s.Align(s.Center),
+					s.Justify(s.SpaceBetween),
+					s.Gap(6),
+					s.Background(p.SectionHeaderBg),
+					s.BorderWidth(0, 0, 1, 0),
+					s.BorderColor(p.Border),
+					s.Shrink(0),
+				).Children(func() {
+					ui.Text(a.T("runninghub_entries_title")).Style(
+						s.Grow(1), s.MinWidth(0), s.FontSize(11), s.FontWeight(s.Semibold), s.TextColor(p.Text), s.SingleLine(true),
+					)
+					ui.Row().Style(s.Align(s.Center), s.Gap(6), s.Shrink(0)).Children(func() {
+						ui.Text(fmt.Sprintf("%d/%d", enabledCount, len(entries))).Style(s.FontSize(11), s.TextColor(p.TextSubtle), s.SingleLine(true))
+						if refreshing {
+							ui.Box().Style(s.Width(18), s.Height(18), s.Align(s.Center), s.Justify(s.Center), s.Shrink(0)).Children(func() {
+								PsSpinner(11, p.TextMuted)
+							})
+						} else {
+							PsIconButton(a, IconRefresh, a.T("runninghub_entries_refresh"), 18, false, func() {
+								sc.refreshRunningHubEntries(a)
+							})
+						}
+					})
+				})
+			})
+
+			// 3. Add App or Workflow Input Bar (stably mounted so typing never loses focus)
+			ui.Row().Style(
+				s.Width(s.Fill),
+				s.Padding(8, 10, 6, 10),
+				s.Gap(6),
+				s.Align(s.Center),
+				s.BorderWidth(0, 0, 1, 0),
+				s.BorderColor(func() s.Color { return a.Palette().Divider }),
+				s.Shrink(0),
+			).Children(func() {
+				ui.Box().Style(s.Grow(1), s.MinWidth(0)).Children(func() {
+					PsTextField(a, TextFieldOptions{
+						Key:           "runninghub-add-entry-input",
+						Value:         sc.RunningHubInputDraft,
+						PlaceholderFn: func() string { return a.T("runninghub_input_placeholder") },
+						Compact:       true,
+						OnSubmit:      func(string) { sc.addRunningHubEntries(a) },
+					})
+				})
+				ui.Dynamic(func() {
+					adding := sc.RunningHubAdding.Get()
+					PsButton(a, ButtonOptions{
+						Label:    a.T("btn_add"),
+						Small:    true,
+						Variant:  BtnPrimary,
+						Loading:  adding,
+						Disabled: adding || strings.TrimSpace(sc.RunningHubInputDraft.Get()) == "",
+						OnClick:  func() { sc.addRunningHubEntries(a) },
+					})
+				})
+			})
+
+			// 4. Added Entries List
+			ui.Dynamic(func() {
+				p := a.Palette()
+				rh := sc.RunningHubState.Get()
+				var entries []RunningHubEntry
+				if rh != nil {
+					entries = rh.Entries
+				}
+				if len(entries) == 0 {
+					ui.Box().Style(s.Width(s.Fill), s.Padding(18, 12), s.Align(s.Center), s.Justify(s.Center)).Children(func() {
+						ui.Text(a.T("runninghub_entries_empty")).Style(s.FontSize(11), s.TextColor(p.TextSubtle))
+					})
+					return
+				}
+				for _, item := range entries {
+					ent := item
+					rowKey := ent.Key
+					if rowKey == "" {
+						rowKey = ent.Kind + ":" + ent.ID
+					}
+					displayName := strings.TrimSpace(ent.Name)
+					if displayName == "" {
+						displayName = strings.TrimSpace(ent.ID)
+					}
+					if displayName == "" {
+						displayName = rowKey
+					}
+					kindLabel := ""
+					switch strings.ToLower(strings.TrimSpace(ent.Kind)) {
+					case "app":
+						kindLabel = a.T("runninghub_kind_app")
+					case "workflow":
+						kindLabel = a.T("runninghub_kind_workflow")
+					}
+					ui.Column().Key("rh-ent-"+rowKey).Style(
+						s.Width(s.Fill),
+						s.Padding(7, 10),
+						s.Gap(4),
+						s.BorderWidth(0, 0, 1, 0),
+						s.BorderColor(p.Divider),
+						s.Hover(s.Background(p.CardBgHover)),
+						ColorTransition(reduce),
+						s.Shrink(0),
+					).Children(func() {
+						ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(6)).Children(func() {
+							ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(5)).Children(func() {
+								ui.Text(displayName).Style(
+									s.Grow(1), s.MinWidth(0), s.SingleLine(true),
+									s.FontSize(12), s.TextColor(p.Text),
+								)
+								if kindLabel != "" {
+									ui.Box().Style(
+										s.Padding(1, 5), s.Radius(3),
+										s.Background(p.Surface),
+										s.BorderWidth(1), s.BorderColor(p.Border),
+										s.Shrink(0),
+									).Children(func() {
+										ui.Text(kindLabel).Style(s.FontSize(10), s.TextColor(p.TextSubtle), s.SingleLine(true))
+									})
+								}
+							})
+							ui.Row().Style(s.Align(s.Center), s.Gap(4), s.Shrink(0)).Children(func() {
+								PsIconButton(a, IconTrash, a.T("btn_delete"), 20, false, func() {
+									sc.removeRunningHubEntry(a, ent.Key)
+								})
+								PsSwitch(a, ent.Enabled, false, func(next bool) {
+									sc.toggleRunningHubEntry(a, ent.Key, next)
+								})
+							})
+						})
+						if errMsg := strings.TrimSpace(ent.Error); errMsg != "" {
+							ui.Text(errMsg).Style(s.Width(s.Fill), s.FontSize(11), s.TextColor(p.DangerText))
+						}
+					})
+				}
+			})
+		})
+	})
 }
 
 // =========================================================================

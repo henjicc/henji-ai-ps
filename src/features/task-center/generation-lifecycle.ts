@@ -15,6 +15,8 @@ import {
   getComfyWorkflowPackage,
   getDefaultComfyUiGenerationBridge,
 } from "../../infrastructure/comfyui";
+import { getDefaultRunningHubGenerationBridge } from "../../infrastructure/runninghub";
+import * as storage from "../../infrastructure/storage";
 import { sanitizeLogValue } from "../../infrastructure/ai-sdk/logger";
 import { persistTaskCheckpointImmediately } from "../../store/task-persistence";
 import { useTaskLiveStore } from "../../store/task-live-store";
@@ -148,6 +150,35 @@ export async function resumeGenerationTask(taskId: string): Promise<void> {
           .completeTask(
             taskId,
             comfyResult.resultUrls,
+            current.selectionBounds,
+            current.registrationReference,
+          );
+        return;
+      }
+
+      if (task.checkpoint.engine === "runninghub") {
+        const rhResult = await getDefaultRunningHubGenerationBridge().resume({
+          checkpoint: task.checkpoint,
+          readApiKeyForSite: (site) => storage.getRunningHubApiKey(site),
+          requestId: taskId,
+          isCancelled: () => isTaskCancellationRequested(taskId),
+          onLiveUpdate: (patch) => {
+            useTaskLiveStore.getState().setLiveState(taskId, patch);
+          },
+        });
+        const current = useTaskStore.getState().tasks[taskId];
+        if (
+          !current ||
+          current.status !== TASK_STATUS_RUNNING ||
+          isTaskCancellationRequested(taskId)
+        ) {
+          return;
+        }
+        useTaskStore
+          .getState()
+          .completeTask(
+            taskId,
+            rhResult.resultUrls,
             current.selectionBounds,
             current.registrationReference,
           );

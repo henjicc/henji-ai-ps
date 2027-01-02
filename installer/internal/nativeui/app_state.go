@@ -445,7 +445,7 @@ func (a *AppState) T(key string, vars ...string) string {
 	}
 	a.catalogMu.RUnlock()
 	if txt == "" {
-		txt = fallbackText(key)
+		txt = fallbackText(lang, key)
 	}
 	for i := 0; i+1 < len(vars); i += 2 {
 		txt = strings.ReplaceAll(txt, "{"+vars[i]+"}", vars[i+1])
@@ -453,8 +453,98 @@ func (a *AppState) T(key string, vars ...string) string {
 	return txt
 }
 
-func fallbackText(key string) string {
+func fallbackText(lang, key string) string {
+	if lang == "en" {
+		switch key {
+		case "provider_runninghub":
+			return "RunningHub"
+		case "runninghub_site_label":
+			return "Site"
+		case "runninghub_site_cn":
+			return "China"
+		case "runninghub_site_intl":
+			return "Global"
+		case "runninghub_balance_label":
+			return "Balance"
+		case "runninghub_balance_refresh":
+			return "Refresh balance"
+		case "runninghub_balance_points":
+			return "Points"
+		case "runninghub_balance_coins":
+			return "RH Coins"
+		case "runninghub_balance_money":
+			return "Wallet"
+		case "runninghub_balance_running_tasks":
+			return "Running"
+		case "runninghub_entries_title":
+			return "Apps & Workflows"
+		case "runninghub_entries_refresh":
+			return "Refresh"
+		case "runninghub_input_placeholder":
+			return "Paste app or workflow link"
+		case "runninghub_entries_empty":
+			return "No apps or workflows"
+		case "runninghub_kind_app":
+			return "App"
+		case "runninghub_kind_workflow":
+			return "Workflow"
+		case "btn_add":
+			return "Add"
+		case "btn_delete":
+			return "Delete"
+		case "settings_back":
+			return "Back"
+		case "prompt_opt_label_api_key":
+			return "API Key"
+		case "placeholder_api_key":
+			return "Enter API Key"
+		case "error_save_failed":
+			return "Save failed"
+		}
+	}
 	switch key {
+	case "provider_runninghub":
+		return "RunningHub"
+	case "runninghub_site_label":
+		return "站点"
+	case "runninghub_site_cn":
+		return "国内站"
+	case "runninghub_site_intl":
+		return "国际站"
+	case "runninghub_balance_label":
+		return "余额"
+	case "runninghub_balance_refresh":
+		return "刷新余额"
+	case "runninghub_balance_points":
+		return "积分"
+	case "runninghub_balance_coins":
+		return "RH 币"
+	case "runninghub_balance_money":
+		return "钱包"
+	case "runninghub_balance_running_tasks":
+		return "运行中"
+	case "runninghub_entries_title":
+		return "应用与工作流"
+	case "runninghub_entries_refresh":
+		return "刷新"
+	case "runninghub_input_placeholder":
+		return "粘贴应用或工作流链接"
+	case "runninghub_entries_empty":
+		return "暂无应用或工作流"
+	case "runninghub_kind_app":
+		return "应用"
+	case "runninghub_kind_workflow":
+		return "工作流"
+	case "btn_add":
+		return "添加"
+	case "settings_back":
+		return "返回"
+	case "prompt_opt_label_api_key":
+		return "API Key"
+	case "placeholder_api_key":
+		return "输入 API Key"
+	case "error_save_failed":
+		return "保存失败"
 	case "tab_create":
 		return "创作"
 	case "tab_tools":

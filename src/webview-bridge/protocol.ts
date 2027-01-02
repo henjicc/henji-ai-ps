@@ -15,6 +15,12 @@ import type {
   PromptOptimizationConfig,
 } from "../core/prompt-optimization";
 import type { PromptPresetClickAction } from "../infrastructure/storage";
+import type {
+  RunningHubBalanceResult,
+  RunningHubEntrySummary,
+  RunningHubSite,
+  RunningHubStateResult,
+} from "../infrastructure/runninghub";
 import type { LangCode } from "../i18n";
 import type { MaskMode } from "../photoshop/commands/layer";
 import type { UpscaleDestination } from "../photoshop/commands/upscale-result";
@@ -62,6 +68,10 @@ export type {
   OutpaintPresetId,
   OutpaintRect,
   OutpaintSizingMode,
+  RunningHubBalanceResult,
+  RunningHubEntrySummary,
+  RunningHubSite,
+  RunningHubStateResult,
 };
 
 export type PanelId = "ai-gen-panel";
@@ -835,7 +845,7 @@ export interface TaskDiagnosticContextResult {
   completedAt: number | null;
   interrupted?: boolean;
   hasCheckpoint: boolean;
-  checkpointEngine?: "sdk" | "comfyui";
+  checkpointEngine?: "sdk" | "comfyui" | "runninghub";
   targetCount: number;
   failedSubtasks: number;
   resultCount: number;

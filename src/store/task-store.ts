@@ -321,6 +321,7 @@ function inferProviderIdFromModelId(modelId: string): string {
   const trimmed = (modelId || "").trim().toLowerCase();
   if (!trimmed) return "unknown";
   if (trimmed.startsWith("comfyui:")) return "comfyui";
+  if (trimmed.startsWith("runninghub:")) return "runninghub";
   if (trimmed.startsWith("ext:")) {
     const parts = trimmed.split(":");
     return parts.length >= 2 ? `ext:${parts[1]}` : "ext";
@@ -794,8 +795,14 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   checkpointTask: (taskId, checkpoint) => {
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
+    const rhSite =
+      checkpoint.engine === "runninghub" &&
+      (checkpoint.params?.site === "cn" || checkpoint.params?.site === "intl")
+        ? checkpoint.params.site
+        : undefined;
     const diagPatch: TaskDiagnosticPatch = {
       ...(checkpoint.providerId ? { providerId: checkpoint.providerId } : {}),
+      ...(rhSite ? { providerSite: rhSite } : {}),
       providerTaskId: checkpoint.taskId,
       ...(checkpoint.engine === "comfyui"
         ? {
@@ -806,11 +813,18 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           }
         : {}),
     };
+    const submitDetail =
+      checkpoint.engine === "comfyui"
+        ? "comfy_accepted"
+        : checkpoint.engine === "runninghub"
+          ? "runninghub_accepted"
+          : "accepted";
     const nextDiag = appendBoundedTraceEvent(
       task.diagnostics,
       {
         stage: "submit",
-        detail: checkpoint.engine === "comfyui" ? "comfy_accepted" : "accepted",
+        detail: submitDetail,
+        ...(rhSite ? { meta: { site: rhSite } } : {}),
       },
       { dedupeSameStage: true, patch: diagPatch },
     );
@@ -821,11 +835,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       },
     });
     if (nextDiag.totalEvents !== (task.diagnostics?.totalEvents ?? 0)) {
-      emitNativeTaskTraceLog(
-        taskId,
-        "submit",
-        checkpoint.engine === "comfyui" ? "comfy_accepted" : "accepted",
-      );
+      emitNativeTaskTraceLog(taskId, "submit", submitDetail);
     }
     scheduleTaskHistoryMaintenance(get().tasks);
   },
@@ -838,9 +848,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     )
       return;
     cancelledTaskIds.delete(taskId);
+    const engineLabel = task.checkpoint.engine ?? "sdk";
     const nextDiag = appendBoundedTraceEvent(task.diagnostics, {
       stage: "resume",
-      detail: task.checkpoint.engine === "comfyui" ? "comfyui" : "sdk",
+      detail: engineLabel,
     });
     const tasks: Record<string, Task> = {
       ...get().tasks,
@@ -854,11 +865,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       },
     };
     set({ tasks, sessions: buildSessions(tasks, get().sessions) });
-    emitNativeTaskTraceLog(
-      taskId,
-      "resume",
-      task.checkpoint.engine === "comfyui" ? "comfyui" : "sdk",
-    );
+    emitNativeTaskTraceLog(taskId, "resume", engineLabel);
     scheduleTaskHistoryMaintenance(tasks);
   },
 
@@ -1320,7 +1327,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       sessions[task.documentId] = { ...session };
     }
     const nextCheckpoint =
-      task.checkpoint?.engine === "comfyui" ? undefined : task.checkpoint;
+      task.checkpoint?.engine === "comfyui" ||
+      task.checkpoint?.engine === "runninghub"
+        ? undefined
+        : task.checkpoint;
     const completedAt = Date.now();
     const nextDiag = appendBoundedTraceEvent(task.diagnostics, {
       ts: completedAt,

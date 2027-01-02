@@ -15,6 +15,9 @@ import {
 import { getUpscaleModels } from "../../infrastructure/ai-sdk/upscale-models";
 import { getComfyCatalogRevision } from "../../infrastructure/comfyui/workflow-cache";
 import {
+  getRunningHubSiteMeta,
+} from "../../infrastructure/runninghub";
+import {
   getAutoAlignmentEnabled,
   getColorCorrectionEnabled,
   getComfyUiConfig,
@@ -27,6 +30,7 @@ import {
   getPromptPresetClickAction,
   getProviders,
   getRatioPresets,
+  getRunningHubSite,
   getShowComfyTelemetry,
   getShowPriceEstimate,
   getTaskHistoryCacheLimitMb,
@@ -161,12 +165,14 @@ export async function buildHostSnapshot(): Promise<HostSnapshot> {
     }),
   );
   const providerHasKey = new Map<string, boolean>(providerHasKeyEntries);
+  const runningHubSite = getRunningHubSite();
+  const runningHubApiKeyUrl = getRunningHubSiteMeta(runningHubSite).apiKeyUrl;
   const providers = rawProviders.map((p) => {
     const hasKey = providerHasKey.get(p.id) ?? false;
     return {
       id: p.id,
       labelKey: p.labelKey,
-      apiKeyUrl: p.apiKeyUrl,
+      apiKeyUrl: p.id === "runninghub" ? runningHubApiKeyUrl : p.apiKeyUrl,
       hasKey,
       enabled: hasKey && isProviderEnabled(p.id),
     };

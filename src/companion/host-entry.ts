@@ -6,6 +6,7 @@ import { ModelManager } from "../core/models/model-manager";
 import { initLanguageFromHost, setLanguage } from "../i18n";
 import { warmConfiguredProviderEndpoints } from "../infrastructure/ai-sdk";
 import { hydrateComfyUiWorkflows } from "../infrastructure/comfyui";
+import { hydrateRunningHubEntries } from "../infrastructure/runninghub";
 import {
   hydrateExtensions,
   startExtensionHotReload,
@@ -291,6 +292,7 @@ export async function startCompanionHostRuntime(
   useAppStore.getState().setLanguage(initialLang);
 
   void hydrateComfyUiWorkflows();
+  void hydrateRunningHubEntries();
   const bridge = (
     globalThis as typeof globalThis & { mygo?: MyGoBridge }
   ).mygo;

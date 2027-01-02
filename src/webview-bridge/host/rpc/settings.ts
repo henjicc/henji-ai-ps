@@ -106,7 +106,10 @@ export const settingsRpcHandlers: RpcHandlers = {
     );
 
     const allImageModels = ModelManager.getAllModels()
-      .filter((m) => (m.providerId || m.provider).toLowerCase() !== "comfyui")
+      .filter((m) => {
+        const pid = (m.providerId || m.provider).toLowerCase();
+        return pid !== "comfyui" && pid !== "runninghub";
+      })
       .map((m) => serializeModelSummary(m, providerLabelById, true));
 
     const promptOptConfig = getPromptOptimizationConfig();

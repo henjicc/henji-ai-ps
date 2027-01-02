@@ -935,3 +935,117 @@ type PendingAddRefImage struct {
 	URL  string
 	Name string
 }
+
+const (
+	RunningHubSiteCN        = "cn"
+	RunningHubSiteIntl      = "intl"
+	RunningHubAPIKeyURLCN   = "https://www.runninghub.cn/enterprise-api/consumerApi"
+	RunningHubAPIKeyURLIntl = "https://www.runninghub.ai/enterprise-api/consumerApi"
+)
+
+// NormalizeRunningHubSite normalizes site values to "cn" (default) or "intl".
+func NormalizeRunningHubSite(site string) string {
+	if strings.EqualFold(strings.TrimSpace(site), RunningHubSiteIntl) {
+		return RunningHubSiteIntl
+	}
+	return RunningHubSiteCN
+}
+
+// RunningHubAPIKeyURL returns the API key console URL for the given site.
+func RunningHubAPIKeyURL(site string) string {
+	if NormalizeRunningHubSite(site) == RunningHubSiteIntl {
+		return RunningHubAPIKeyURLIntl
+	}
+	return RunningHubAPIKeyURLCN
+}
+
+// RunningHubKeys mirrors the keys object returned by runninghub.* RPCs.
+type RunningHubKeys struct {
+	CN   string `json:"cn"`
+	Intl string `json:"intl"`
+}
+
+// RunningHubEntry mirrors one AI App or Workflow entry returned by runninghub.* RPCs.
+type RunningHubEntry struct {
+	Key     string `json:"key"`
+	Kind    string `json:"kind"` // "app" | "workflow"
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Enabled bool   `json:"enabled"`
+	Error   string `json:"error,omitempty"`
+}
+
+// RunningHubState mirrors runninghub.getState and mutation RPC results.
+type RunningHubState struct {
+	Site    string            `json:"site"`
+	Keys    RunningHubKeys    `json:"keys"`
+	Entries []RunningHubEntry `json:"entries"`
+	Message string            `json:"message,omitempty"`
+}
+
+// NormalizedSite returns the normalized site ("cn" or "intl").
+func (s *RunningHubState) NormalizedSite() string {
+	if s == nil {
+		return RunningHubSiteCN
+	}
+	return NormalizeRunningHubSite(s.Site)
+}
+
+// KeyForSite returns the stored key string for the requested site.
+func (s *RunningHubState) KeyForSite(site string) string {
+	if s == nil {
+		return ""
+	}
+	if NormalizeRunningHubSite(site) == RunningHubSiteIntl {
+		return s.Keys.Intl
+	}
+	return s.Keys.CN
+}
+
+// RunningHubScalar unmarshals either a JSON string or JSON number into a trimmed string
+// without losing numeric precision or failing on string/number type differences.
+type RunningHubScalar string
+
+func (v *RunningHubScalar) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*v = ""
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*v = RunningHubScalar(strings.TrimSpace(s))
+		return nil
+	}
+	var num json.Number
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	if err := dec.Decode(&num); err == nil {
+		*v = RunningHubScalar(strings.TrimSpace(num.String()))
+		return nil
+	}
+	*v = ""
+	return nil
+}
+
+// Value returns the trimmed string value and whether a non-empty value is present.
+func (v *RunningHubScalar) Value() (string, bool) {
+	if v == nil {
+		return "", false
+	}
+	s := strings.TrimSpace(string(*v))
+	return s, s != ""
+}
+
+// RunningHubBalance mirrors runninghub.getBalance RPC result (missing fields omitted).
+type RunningHubBalance struct {
+	Site         string            `json:"site"`
+	Points       *RunningHubScalar `json:"points,omitempty"`
+	Coins        *RunningHubScalar `json:"coins,omitempty"`
+	Money        *RunningHubScalar `json:"money,omitempty"`
+	Currency     string            `json:"currency,omitempty"`
+	RunningTasks *RunningHubScalar `json:"runningTasks,omitempty"`
+}

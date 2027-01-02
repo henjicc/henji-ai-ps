@@ -290,8 +290,13 @@ func computeCreateDerived(a *AppState, cc *CreateController, active bool, track 
 		}
 	}
 
+	if d.uiMatchesModel {
+		d.ratioOptions = d.uiState.SupportedRatios
+	} else if d.uiState == nil && !d.effectiveIsEdit {
+		d.ratioOptions = snap.Settings.RatioPresets
+	}
 	d.hasDocument = snap.ActiveDocumentID != nil
-	d.isExplicitRatio = d.outputRatio != createAutoRatio
+	d.isExplicitRatio = len(d.ratioOptions) > 0 && d.outputRatio != "" && d.outputRatio != createAutoRatio
 	d.effectiveFollowSel = !d.isCanvasAttached && !d.isExplicitRatio && d.hasSelection
 	d.effectiveDest = "current"
 	if !d.hasDocument {
@@ -331,15 +336,6 @@ func computeCreateDerived(a *AppState, cc *CreateController, active bool, track 
 	d.showTelemetry = active && snap.Settings.ShowComfyTelemetry && snap.Settings.ComfyConfig.Enabled &&
 		(strings.HasPrefix(d.curModelID, "comfyui:") || hasRunningComfy)
 
-	if d.effectiveIsEdit {
-		if d.uiState != nil {
-			d.ratioOptions = d.uiState.SupportedRatios
-		}
-	} else if d.uiState != nil && len(d.uiState.SupportedRatios) > 0 {
-		d.ratioOptions = d.uiState.SupportedRatios
-	} else {
-		d.ratioOptions = snap.Settings.RatioPresets
-	}
 	if track {
 		d.firstRatioLabel = a.T("option_ratio_same")
 		if !d.isCanvasAttached && d.hasSelection {
@@ -1190,10 +1186,14 @@ func RenderCreateView(a *AppState, cc *CreateController, active bool, miniDock f
 					})
 				}
 
-				if d.uiState != nil {
-					renderModelControls(a, cc, d.uiState, controlsVal, patchControls, renderRatioField)
-				} else {
-					renderRatioField()
+				var ratioFn func()
+				if len(d.ratioOptions) > 0 {
+					ratioFn = renderRatioField
+				}
+				if d.uiMatchesModel {
+					renderModelControls(a, cc, d.uiState, controlsVal, patchControls, ratioFn)
+				} else if ratioFn != nil {
+					ratioFn()
 				}
 
 				if d.showMaskControls {

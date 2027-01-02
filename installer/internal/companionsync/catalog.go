@@ -1,7 +1,43 @@
 package companionsync
 
+import "strings"
+
 // HiddenModelsPresetVersion must stay aligned with src/infrastructure/storage/index.ts.
 const HiddenModelsPresetVersion = "2026-12-18"
+
+const (
+	RunningHubProviderID    = "runninghub"
+	RunningHubIntlKeyID     = "runninghub-intl"
+	RunningHubSitePrefKey   = "runninghub_site"
+	RunningHubSiteCN        = "cn"
+	RunningHubSiteIntl      = "intl"
+	RunningHubPortalURLCN   = "https://www.runninghub.cn/enterprise-api/consumerApi"
+	RunningHubPortalURLIntl = "https://www.runninghub.ai/enterprise-api/consumerApi"
+)
+
+// NormalizeRunningHubSite normalizes any site string to "cn" (default) or "intl".
+func NormalizeRunningHubSite(site string) string {
+	if strings.EqualFold(strings.TrimSpace(site), RunningHubSiteIntl) {
+		return RunningHubSiteIntl
+	}
+	return RunningHubSiteCN
+}
+
+// RunningHubKeyProviderID returns the credential storage provider key ("runninghub" or "runninghub-intl").
+func RunningHubKeyProviderID(site string) string {
+	if NormalizeRunningHubSite(site) == RunningHubSiteIntl {
+		return RunningHubIntlKeyID
+	}
+	return RunningHubProviderID
+}
+
+// RunningHubPortalURL returns the API key portal URL for the given RunningHub site.
+func RunningHubPortalURL(site string) string {
+	if NormalizeRunningHubSite(site) == RunningHubSiteIntl {
+		return RunningHubPortalURLIntl
+	}
+	return RunningHubPortalURLCN
+}
 
 // ImageModelSpec describes a built-in cloud image model synced via prefs.json (hidden_models).
 type ImageModelSpec struct {
@@ -228,6 +264,13 @@ var builtInProviders = []CloudProviderSpec{
 			{ID: "MiniMax/MiniMax-M3", Label: "MiniMax-M3"},
 			{ID: "moonshotai/Kimi-K3.1-Pro", Label: "Kimi K3.1 Pro"},
 		},
+	},
+	{
+		ID:             RunningHubProviderID,
+		Name:           "RunningHub",
+		ShortBadge:     "R",
+		PortalURL:      RunningHubPortalURLCN,
+		DefaultEnabled: true,
 	},
 }
 

@@ -10,7 +10,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"github.com/henjicc/henji-ai-ps/installer/internal/appinstall"
+	"github.com/henjicc/henji-ai-ps/installer/internal/companion"
+	"github.com/henjicc/henji-ai-ps/installer/internal/companionsync"
+	"github.com/henjicc/henji-ai-ps/installer/internal/jsonstore"
 	"github.com/henjicc/henji-ai-ps/installer/internal/psdetect"
 )
 
@@ -61,13 +66,15 @@ type Result struct {
 }
 
 type execEnv struct {
-	prefsDir         string
-	updateCacheDir   string
-	uxpStorageDir    string
-	companionDataDir string
-	selfExe          string
-	systemDirs       []string
-	nowMs            func() int64
+	prefsDir             string
+	updateCacheDir       string
+	uxpStorageDir        string
+	companionConfigDir   string
+	companionDataDir     string
+	openCompanionSecrets func(configDir string) companion.SecretBackend
+	selfExe              string
+	systemDirs           []string
+	nowMs                func() int64
 }
 
 func defaultExecEnv() execEnv {
@@ -75,18 +82,25 @@ func defaultExecEnv() execEnv {
 	if err != nil {
 		selfExe = ""
 	}
+	compCfgDir := defaultCompanionConfigDir()
+	compDataDir := ""
+	if compCfgDir != "" {
+		compDataDir = filepath.Join(compCfgDir, "data")
+	}
 	return execEnv{
-		prefsDir:         appinstall.UserPrefsDir(),
-		updateCacheDir:   appinstall.UpdateCacheDir(),
-		uxpStorageDir:    defaultUXPPluginsStorageDir(),
-		companionDataDir: defaultCompanionDataDir(),
-		selfExe:          selfExe,
-		systemDirs:       appinstall.DefaultSystemDirs(),
-		nowMs:            func() int64 { return time.Now().UnixMilli() },
+		prefsDir:             appinstall.UserPrefsDir(),
+		updateCacheDir:       appinstall.UpdateCacheDir(),
+		uxpStorageDir:        defaultUXPPluginsStorageDir(),
+		companionConfigDir:   compCfgDir,
+		companionDataDir:     compDataDir,
+		openCompanionSecrets: companion.OpenSecretBackend,
+		selfExe:              selfExe,
+		systemDirs:           appinstall.DefaultSystemDirs(),
+		nowMs:                func() int64 { return time.Now().UnixMilli() },
 	}
 }
 
-func defaultCompanionDataDir() string {
+func defaultCompanionConfigDir() string {
 	cfgRoot, err := os.UserConfigDir()
 	if (err != nil || strings.TrimSpace(cfgRoot) == "") && runtime.GOOS == "windows" {
 		cfgRoot = strings.TrimSpace(os.Getenv("APPDATA"))
@@ -94,7 +108,7 @@ func defaultCompanionDataDir() string {
 	if strings.TrimSpace(cfgRoot) == "" {
 		return ""
 	}
-	return filepath.Join(cfgRoot, "HenjiAI", "companion", "data")
+	return filepath.Join(cfgRoot, "HenjiAI", "companion")
 }
 
 func defaultUXPPluginsStorageDir() string {
@@ -166,6 +180,12 @@ func executeWithEnv(opts Options, env execEnv) (Result, error) {
 			if !opts.PhotoshopRunning && !companionRunning {
 				res.ClearedTaskCacheDirs = append(res.ClearedTaskCacheDirs, cleanCompanionTaskHistoryCaches(env)...)
 			}
+		}
+		// Immediately clear Companion OS credential keys when Companion is offline so Manager
+		// reflects cleared keys right away (including both RunningHub site keys); startup reset
+		// remains authoritative if Companion was still running.
+		if opts.ResetPluginAPIKeys && !companionRunning {
+			cleanCompanionAPIKeys(env)
 		}
 	}
 
@@ -343,6 +363,73 @@ func readPluginResetRequest(path string) (PluginResetRequest, bool) {
 		return PluginResetRequest{}, false
 	}
 	return req, true
+}
+
+func cleanCompanionAPIKeys(env execEnv) {
+	if env.openCompanionSecrets == nil || strings.TrimSpace(env.companionConfigDir) == "" {
+		return
+	}
+	cleanCfg, err := checkSafeManagedDir(env.companionConfigDir, "companion", env.systemDirs)
+	if err != nil {
+		return
+	}
+	parentBrand := filepath.Dir(cleanCfg)
+	if !strings.EqualFold(filepath.Base(parentBrand), "HenjiAI") {
+		return
+	}
+	if !isRealDirNoSymlink(parentBrand) || !isRealDirNoSymlink(cleanCfg) {
+		return
+	}
+
+	secrets := env.openCompanionSecrets(cleanCfg)
+	if secrets == nil {
+		return
+	}
+
+	keysToDelete := map[string]bool{
+		"api_key_comfyui":             true,
+		"api_key_runninghub":          true,
+		"api_key_runninghub-intl":     true,
+		"llm_api_key_runninghub":      true,
+		"llm_api_key_runninghub-intl": true,
+	}
+	for _, prov := range companionsync.CloudProviders() {
+		pid := strings.ToLower(strings.TrimSpace(prov.ID))
+		if pid == "" {
+			continue
+		}
+		keysToDelete["api_key_"+pid] = true
+		keysToDelete["llm_api_key_"+pid] = true
+	}
+
+	secretKeysPath := filepath.Join(cleanCfg, "secret-keys.json")
+	if diskKeys, rerr := jsonstore.ReadStringSet(secretKeysPath); rerr == nil {
+		for k := range diskKeys {
+			if strings.TrimSpace(k) != "" {
+				keysToDelete[k] = true
+			}
+		}
+	}
+
+	deleted := map[string]bool{}
+	for k := range keysToDelete {
+		if err := secrets.Delete(k); err == nil || os.IsNotExist(err) || errors.Is(err, mygo.ErrSecretNotFound) {
+			deleted[k] = true
+		}
+	}
+
+	if len(deleted) > 0 {
+		_, _ = jsonstore.UpdateStringSet(secretKeysPath, jsonstore.DefaultLockTimeout, func(keys map[string]bool) (bool, error) {
+			changed := false
+			for k := range deleted {
+				if keys[k] {
+					delete(keys, k)
+					changed = true
+				}
+			}
+			return changed, nil
+		})
+	}
 }
 
 func cleanCompanionTaskHistoryCaches(env execEnv) []string {

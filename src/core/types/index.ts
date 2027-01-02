@@ -85,6 +85,8 @@ export interface ModelCapabilities {
   negative_prompt?: boolean;
   steps?: boolean;
   max_size_input?: boolean;
+  /** Explicit `false` hides built-in aspect ratio selector when the model has no mappable size/ratio. */
+  aspect_ratio?: boolean;
   forceRatioLimit?: boolean;
   useModelRatios?: boolean;
   google_search?: boolean;

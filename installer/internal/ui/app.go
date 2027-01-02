@@ -95,6 +95,7 @@ type App struct {
 	ServiceSection         *mui.Signal[string] // "prov:<id>" | "ext:<id>"
 	ServiceSubTab          *mui.Signal[string] // "image" | "llm"
 	ServiceOtherModelsOpen *mui.Signal[bool]
+	ServiceRunningHubSite  *mui.Signal[string] // "cn" | "intl"
 	ServiceAPIKeyDraft     *mui.Signal[string]
 	ServiceAPIKeyReveal    *mui.Signal[bool]
 	ServiceProvidersSnap   *mui.Signal[map[string]companionsync.ProviderSnapshot]
@@ -116,6 +117,9 @@ type App struct {
 	ExtLoginExtID          *mui.Signal[string]
 	ExtWebLoginRev         *mui.Signal[int]
 	lastLoadedServiceProv  string
+	runningHubMemKeys      map[string]string
+	runningHubLoadedKey    string
+	suppressServiceKeySave bool
 	extLoginMu             sync.Mutex
 	extLoginCancel         func()
 	extSettingsMu          sync.Mutex
@@ -296,8 +300,10 @@ func NewApp(devCfg devsource.Config, payload psdeploy.PayloadSource, skipAutoSca
 		ServiceSection:         mui.NewSignal("prov:apimart"),
 		ServiceSubTab:          mui.NewSignal("image"),
 		ServiceOtherModelsOpen: mui.NewSignal(false),
+		ServiceRunningHubSite:  mui.NewSignal(companionsync.RunningHubSiteCN),
 		ServiceAPIKeyDraft:     mui.NewSignal(""),
 		ServiceAPIKeyReveal:    mui.NewSignal(false),
+		runningHubMemKeys:      map[string]string{},
 		ServiceProvidersSnap:   mui.NewSignalFunc[map[string]companionsync.ProviderSnapshot](map[string]companionsync.ProviderSnapshot{}, nil),
 		ServiceHiddenImages:    mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),
 		ServiceShownExtModels:  mui.NewSignalFunc[map[string]bool](map[string]bool{}, nil),

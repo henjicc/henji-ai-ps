@@ -36,6 +36,7 @@ import {
   type OutputDestination,
   NO_DOCUMENT_BASE_SIZE,
   NO_DOCUMENT_ID,
+  parseAspectRatioValue,
 } from "../types/artboard";
 import {
   appendFullCanvasContextPrompt,
@@ -95,6 +96,16 @@ import {
   isExtensionModelId,
   isExtensionProviderEnabled,
 } from "../../infrastructure/extensions/runtime";
+import {
+  buildRunningHubSubmitPlan,
+  getDefaultRunningHubGenerationBridge,
+  isRunningHubModelId,
+  resolveRunningHubEntryByModelId,
+  RunningHubError,
+  type RunningHubGenerationBridge,
+  type RunningHubSite,
+} from "../../infrastructure/runninghub";
+import * as storage from "../../infrastructure/storage";
 import {
   collectModelOptions,
   type GenControls,
@@ -203,6 +214,8 @@ export interface RunGenerationInput {
   sdkGenerationBridge?: SdkGenerationBridge;
   /** Test/host lifecycle seam; production uses the module-level ComfyUI bridge. */
   comfyUiGenerationBridge?: ComfyUiGenerationBridge;
+  /** Test/host lifecycle seam; production uses the module-level RunningHub bridge. */
+  runningHubGenerationBridge?: RunningHubGenerationBridge;
 }
 
 export interface GenerationResult {
@@ -403,6 +416,10 @@ export async function runGeneration(
 
   if (model.providerId === "comfyui" || isComfyModelId(model.id)) {
     return runComfyUiGeneration(input, prompt, refImages, controls, providerKey);
+  }
+
+  if (model.providerId === "runninghub" || isRunningHubModelId(model.id)) {
+    return runRunningHubGeneration(input, prompt, refImages, controls, providerKey);
   }
 
   const isExtensionModel = isExtensionModelId(model.id);
@@ -1659,6 +1676,457 @@ async function runComfyUiGeneration(
     registrationReference,
     comfyToolResult,
     revealMask,
+    selectionSnapshot,
+  };
+}
+
+async function runRunningHubGeneration(
+  input: RunGenerationInput,
+  prompt: string,
+  refImages: string[],
+  controls: GenControls,
+  providerKey: string,
+): Promise<GenerationResult> {
+  const { model, isEditMode, isCancelled } = input;
+  throwIfCancelled(isCancelled);
+
+  const isDetachedTarget =
+    input.outputDestination === "new-artboard" ||
+    input.outputDestination === "new-document";
+  const hasNoDocument = input.targetDocumentId === NO_DOCUMENT_ID;
+  if (hasNoDocument && isEditMode) throw new Error(t("error_no_doc"));
+
+  const entry = await resolveRunningHubEntryByModelId(model.id);
+  throwIfCancelled(isCancelled);
+  if (!entry) {
+    throw new RunningHubError("entry_not_found", t("rh_error_entry_not_found"));
+  }
+
+  const site: RunningHubSite = storage.getRunningHubSite();
+  const apiKey = (await storage.getRunningHubApiKey(site)).trim();
+  throwIfCancelled(isCancelled);
+  if (!apiKey) {
+    throw new RunningHubError("missing_key", t("rh_error_missing_key"), {
+      site,
+    });
+  }
+
+  const targetDocumentId = input.targetDocumentId;
+  const targetDocumentSize = input.targetDocumentSize;
+  const captureLock = input.captureMutex ?? psCaptureMutex;
+  const captured = await captureLock.runExclusive(async () => {
+    throwIfCancelled(isCancelled);
+    if (hasNoDocument) {
+      return {
+        bounds: { ...NO_DOCUMENT_BOUNDS },
+        hasUserSelection: false,
+        activeArtboardBounds: null,
+        selectionSnapshot: {
+          hadUserSelection: false,
+          isPartialSelection: false,
+          originalSelectionBounds: null,
+          selectionMask: null,
+        } satisfies SelectionSnapshot,
+        width: NO_DOCUMENT_BOUNDS.width,
+        height: NO_DOCUMENT_BOUNDS.height,
+        selectionImage: null,
+        registrationReference: null,
+        effectivePrompt: prompt,
+        effectiveRefImages: refImages,
+      };
+    }
+
+    const readBounds = () =>
+      targetDocumentSize
+        ? getSelectionBounds(targetDocumentId, targetDocumentSize)
+        : getSelectionBounds(targetDocumentId);
+    let bounds = await readBounds();
+    throwIfCancelled(isCancelled);
+    const hasUserSelection = bounds !== null;
+    const originalSelectionBounds =
+      hasUserSelection && bounds ? { ...bounds } : null;
+    const selectionMask: SelectionMask | null =
+      isEditMode && hasUserSelection && bounds
+        ? await tryCaptureSelectionMaskSnapshot(
+            bounds,
+            targetDocumentId,
+            targetDocumentSize,
+          )
+        : null;
+    throwIfCancelled(isCancelled);
+
+    const scopeInfo = await (
+      hasUserSelection
+        ? resolveScopeBoundsForSelection(targetDocumentId, bounds)
+        : resolveActiveScopeBounds(targetDocumentId)
+    ).catch(() => null);
+    throwIfCancelled(isCancelled);
+    const activeArtboardBounds =
+      scopeInfo?.isArtboardDocument && scopeInfo.activeArtboard
+        ? scopeInfo.bounds
+        : null;
+
+    let docSizeForScope: { width: number; height: number } | null = null;
+    if (!bounds) {
+      const docSize = getDocumentSize(targetDocumentId);
+      if (!docSize) {
+        throw new Error(
+          targetDocumentId ? "Target document is not open" : t("error_no_doc"),
+        );
+      }
+      if (
+        targetDocumentSize &&
+        (docSize.width !== targetDocumentSize.width ||
+          docSize.height !== targetDocumentSize.height)
+      ) {
+        throw new Error("Target document dimensions changed");
+      }
+      docSizeForScope = docSize;
+      bounds = activeArtboardBounds ?? {
+        left: 0,
+        top: 0,
+        right: docSize.width,
+        bottom: docSize.height,
+        width: docSize.width,
+        height: docSize.height,
+      };
+    } else if (!activeArtboardBounds) {
+      docSizeForScope =
+        getDocumentSize(targetDocumentId) ?? targetDocumentSize ?? null;
+    }
+
+    const containerBounds = activeArtboardBounds
+      ? activeArtboardBounds
+      : docSizeForScope
+        ? {
+            left: 0,
+            top: 0,
+            right: docSizeForScope.width,
+            bottom: docSizeForScope.height,
+          }
+        : null;
+    const isPartialSelection = isStrictPartialSelection(
+      hasUserSelection,
+      originalSelectionBounds,
+      containerBounds,
+    );
+    const selectionSnapshot: SelectionSnapshot = {
+      hadUserSelection: hasUserSelection,
+      isPartialSelection,
+      originalSelectionBounds,
+      selectionMask,
+    };
+
+    const width = Math.max(8, Math.round(bounds.width / 8) * 8);
+    const height = Math.max(8, Math.round(bounds.height / 8) * 8);
+
+    let selectionImage: string | null = null;
+    let registrationReference: RegistrationFrame | null = null;
+
+    if (isEditMode) {
+      throwIfCancelled(isCancelled);
+      const registrationProfile = resolveRegistrationQuality(
+        input.registrationQuality,
+      );
+      try {
+        const capture = await getSelectionCapture(
+          model.maxInputImageDimension,
+          registrationProfile.frameMaxEdge,
+          targetDocumentId,
+          targetDocumentSize,
+          bounds,
+        );
+        selectionImage = capture.base64;
+        registrationReference = isDetachedTarget
+          ? null
+          : capture.registrationReference;
+        if (!selectionImage) {
+          throw new Error(t("error_capture_selection_failed"));
+        }
+      } catch (selErr) {
+        throwIfCancelled(isCancelled);
+        console.error("Selection capture failed:", selErr);
+        throw new Error(t("error_capture_selection_failed"));
+      }
+      throwIfCancelled(isCancelled);
+      if (!isDetachedTarget && !registrationReference) {
+        registrationReference = await captureActiveRegistrationReference(
+          bounds,
+          registrationProfile.frameMaxEdge,
+          targetDocumentId,
+        );
+        throwIfCancelled(isCancelled);
+      }
+    }
+
+    let effectivePrompt = prompt;
+    let effectiveRefImages = refImages;
+    const rhSettings = getEffectiveModelSettings(
+      model,
+      controls.channel,
+      isEditMode,
+      isEditMode || refImages.length > 0,
+    );
+    if (
+      isEditMode &&
+      input.includeFullCanvasRef &&
+      rhSettings.refImagesEnabled &&
+      refImages.length < rhSettings.maxRefImages
+    ) {
+      const docSizeForFull =
+        getDocumentSize(targetDocumentId) ?? targetDocumentSize ?? null;
+      const fullScope =
+        activeArtboardBounds ??
+        (docSizeForFull
+          ? {
+              left: 0,
+              top: 0,
+              right: docSizeForFull.width,
+              bottom: docSizeForFull.height,
+              width: docSizeForFull.width,
+              height: docSizeForFull.height,
+            }
+          : null);
+      if (
+        docSizeForFull &&
+        fullScope &&
+        isPartialSelectionInScope(bounds, fullScope)
+      ) {
+        throwIfCancelled(isCancelled);
+        const fullMaxEdge = model.maxInputImageDimension
+          ? Math.min(1536, model.maxInputImageDimension)
+          : 1536;
+        const fullCanvasDataUrl = activeArtboardBounds
+          ? await captureFullCanvasReference(
+              bounds,
+              docSizeForFull,
+              fullMaxEdge,
+              targetDocumentId,
+              targetDocumentSize,
+              activeArtboardBounds,
+            )
+          : await captureFullCanvasReference(
+              bounds,
+              docSizeForFull,
+              fullMaxEdge,
+              targetDocumentId,
+              targetDocumentSize,
+            );
+        throwIfCancelled(isCancelled);
+        if (fullCanvasDataUrl) {
+          effectiveRefImages = [...refImages, fullCanvasDataUrl];
+          const fullCanvasImageIndex = effectiveRefImages.length + 1;
+          effectivePrompt = appendFullCanvasContextPrompt(
+            prompt,
+            fullCanvasImageIndex,
+          );
+        }
+      }
+    }
+
+    return {
+      bounds,
+      hasUserSelection,
+      activeArtboardBounds,
+      selectionSnapshot,
+      width,
+      height,
+      selectionImage,
+      registrationReference,
+      effectivePrompt,
+      effectiveRefImages,
+    };
+  });
+
+  const {
+    bounds,
+    hasUserSelection,
+    activeArtboardBounds,
+    selectionSnapshot,
+    width,
+    height,
+    selectionImage,
+    registrationReference,
+    effectivePrompt,
+    effectiveRefImages,
+  } = captured;
+
+  const explicitOutputRatio =
+    parseAspectRatioValue(input.outputAspectRatio) !== null
+      ? input.outputAspectRatio!.trim()
+      : undefined;
+  const resolvedAspectRatio =
+    explicitOutputRatio ??
+    (!isEditMode &&
+    input.snapRatio &&
+    hasUserSelection &&
+    bounds.width > 0 &&
+    bounds.height > 0
+      ? `${bounds.width}:${bounds.height}`
+      : undefined);
+
+  const payload = model.createPayload({
+    prompt: effectivePrompt,
+    width: bounds.width > 0 ? bounds.width : width,
+    height: bounds.height > 0 ? bounds.height : height,
+    selectionImage,
+    referenceImages: effectiveRefImages,
+    isEditMode,
+    quantity: 1,
+    quantityPrefix: "",
+    watermark: false,
+    ...(resolvedAspectRatio ? { resolvedAspectRatio } : {}),
+    ...collectModelOptions(
+      model,
+      controls,
+      isEditMode,
+      Boolean(selectionImage || effectiveRefImages.length > 0),
+    ),
+  });
+
+  // Fail fast before scheduling/submitting if required image inputs are missing.
+  buildRunningHubSubmitPlan(entry, payload);
+
+  if (!isProviderEnabled(providerKey)) {
+    throw new Error(t("error_provider_disabled") + ` (${model.provider})`);
+  }
+  throwIfCancelled(isCancelled);
+
+  recordDiagnostic("capture", "runninghub_prepared", {
+    mode: isEditMode ? "edit" : "generate",
+    modelId: model.id,
+    site,
+    destination: input.outputDestination ?? "current",
+    hasSelection: hasUserSelection,
+    artboard: Boolean(activeArtboardBounds),
+    bounds: `${bounds.left},${bounds.top},${bounds.width}x${bounds.height}`,
+  });
+  emitSelectionSnapshot(input, selectionSnapshot);
+  input.onPrepared?.(bounds, registrationReference);
+  input.onCaptureComplete?.();
+
+  const rhBridge =
+    input.runningHubGenerationBridge ?? getDefaultRunningHubGenerationBridge();
+  const effectiveCount = clampBatchCount(input.count);
+  const scheduler = input.concurrencyScheduler ?? providerConcurrencyScheduler;
+  const baseRequestId =
+    input.requestId?.trim() || `${model.id}-${Date.now().toString(36)}`;
+  const liveTaskId = input.requestId?.trim();
+
+  let completedCount = 0;
+  let failedCount = 0;
+  let lastConcurrency: TaskConcurrencySnapshot = {
+    providerId: "runninghub",
+    activeSlots: 0,
+    queuedSlots: 0,
+  };
+  const collectedUrls: string[] = [];
+  const seenUrls = new Set<string>();
+  let firstError: unknown = null;
+
+  const syncLiveState = (extra?: Partial<TaskLiveState>) => {
+    if (isCancelled?.()) return;
+    const defaultPhase =
+      lastConcurrency.activeSlots > 0
+        ? ("executing" as const)
+        : lastConcurrency.queuedSlots > 0
+          ? ("queued" as const)
+          : undefined;
+    input.onLiveState?.({
+      providerId: lastConcurrency.providerId,
+      activeSlots: lastConcurrency.activeSlots,
+      queuedSlots: lastConcurrency.queuedSlots,
+      ...(lastConcurrency.queuePosition !== undefined
+        ? { queuePosition: lastConcurrency.queuePosition }
+        : {}),
+      completedCount,
+      failedCount,
+      targetCount: effectiveCount,
+      ...(defaultPhase ? { phase: defaultPhase } : {}),
+      ...extra,
+    });
+  };
+
+  const slotTasks = Array.from({ length: effectiveCount }, (_, slotIndex) =>
+    scheduler
+      .schedule({
+        providerId: "runninghub",
+        taskId: liveTaskId ?? baseRequestId,
+        slotIndex,
+        isCancelled,
+        onStateChange: (snapshot) => {
+          lastConcurrency = snapshot;
+          syncLiveState();
+        },
+        run: async () => {
+          throwIfCancelled(isCancelled);
+          const executed = await rhBridge.execute({
+            entry,
+            payload: {
+              ...payload,
+              ...(Array.isArray(payload._imagesToUpload)
+                ? { _imagesToUpload: [...payload._imagesToUpload] }
+                : {}),
+            },
+            site,
+            apiKey,
+            requestId: `${baseRequestId}#${slotIndex}`,
+            isCancelled,
+            onPending: slotIndex === 0 ? input.onPending : undefined,
+            onLiveUpdate: (patch) => {
+              syncLiveState(patch);
+            },
+          });
+          const validUrls = (executed.resultUrls ?? [])
+            .map((u) => (typeof u === "string" ? u.trim() : ""))
+            .filter(Boolean);
+          if (validUrls.length === 0) {
+            throw new Error(t("error_no_images"));
+          }
+          return validUrls;
+        },
+      })
+      .then((urls) => {
+        if (isCancelled?.()) return;
+        completedCount += 1;
+        const freshUrls: string[] = [];
+        for (const url of urls) {
+          if (!seenUrls.has(url)) {
+            seenUrls.add(url);
+            collectedUrls.push(url);
+            freshUrls.push(url);
+          }
+        }
+        syncLiveState();
+        if (freshUrls.length > 0) {
+          input.onSubtaskResult?.({ slotIndex, urls: freshUrls });
+        }
+      })
+      .catch((error) => {
+        if (isCancelled?.() || isCancelledError(error)) {
+          return;
+        }
+        failedCount += 1;
+        if (firstError === null) firstError = error;
+        syncLiveState();
+        input.onSubtaskError?.({ slotIndex, error });
+      }),
+  );
+
+  await Promise.allSettled(slotTasks);
+
+  if (isCancelled?.()) {
+    throw new Error("Cancelled");
+  }
+  if (collectedUrls.length === 0) {
+    throw firstError ?? new Error(t("error_no_images"));
+  }
+
+  return {
+    resultUrls: collectedUrls,
+    bounds,
+    prompt,
+    registrationReference,
     selectionSnapshot,
   };
 }

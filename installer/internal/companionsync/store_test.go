@@ -628,3 +628,108 @@ func TestExtensionModelDefaultHiddenVisibilityState(t *testing.T) {
 		t.Fatalf("unexpected batch-on state: hidden=%+v shown=%+v", st.HiddenImageModels(), st.ShownExtensionModels())
 	}
 }
+
+func TestRunningHubSiteAndDualKeysSyncWithCompanion(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "companion")
+	extDir := filepath.Join(tmp, "extensions")
+	sec := newMemSecrets()
+
+	mgrStore := NewStore(cfgDir, extDir, sec)
+	if got := mgrStore.GetRunningHubSite(); got != RunningHubSiteCN {
+		t.Fatalf("default site = %q, want %q", got, RunningHubSiteCN)
+	}
+
+	svc, err := companion.NewHostService(companion.Options{
+		ConfigDir:          cfgDir,
+		DataDir:            filepath.Join(tmp, "data"),
+		TempDir:            filepath.Join(tmp, "tmp"),
+		SharedInstallerDir: filepath.Join(tmp, "shared"),
+		Secrets:            sec,
+		EmitStatus:         func(companion.BridgeStatus) {},
+		EmitPsEvent:        func(companion.PsEventPayload) {},
+	})
+	if err != nil {
+		t.Fatalf("NewHostService: %v", err)
+	}
+	defer svc.Cleanup()
+
+	if err := svc.PrefSet("ui_language", "zh"); err != nil {
+		t.Fatal(err)
+	}
+	_ = svc.Init()
+	_ = svc.PrefPollChanges()
+
+	// Save CN key and Intl key separately; switch site to intl.
+	if err := mgrStore.SaveRunningHubAPIKey(RunningHubSiteCN, "sk-rh-cn-secret"); err != nil {
+		t.Fatalf("SaveRunningHubAPIKey(cn): %v", err)
+	}
+	if err := mgrStore.SaveRunningHubAPIKey(RunningHubSiteIntl, "sk-rh-intl-secret"); err != nil {
+		t.Fatalf("SaveRunningHubAPIKey(intl): %v", err)
+	}
+	if err := mgrStore.SetRunningHubSite(RunningHubSiteIntl); err != nil {
+		t.Fatalf("SetRunningHubSite(intl): %v", err)
+	}
+
+	if got := mgrStore.GetRunningHubAPIKey(RunningHubSiteCN); got != "sk-rh-cn-secret" {
+		t.Fatalf("CN key = %q, want sk-rh-cn-secret", got)
+	}
+	if got := mgrStore.GetRunningHubAPIKey(RunningHubSiteIntl); got != "sk-rh-intl-secret" {
+		t.Fatalf("Intl key = %q, want sk-rh-intl-secret", got)
+	}
+	if got := string(sec.vals["api_key_runninghub"]); got != "sk-rh-cn-secret" {
+		t.Fatalf("secret api_key_runninghub = %q", got)
+	}
+	if got := string(sec.vals["api_key_runninghub-intl"]); got != "sk-rh-intl-secret" {
+		t.Fatalf("secret api_key_runninghub-intl = %q", got)
+	}
+
+	// Clearing intl key leaves CN key intact and marks active site HasKey=false.
+	if err := mgrStore.SaveRunningHubAPIKey(RunningHubSiteIntl, ""); err != nil {
+		t.Fatal(err)
+	}
+	if snaps := mgrStore.LoadProviderSnapshots(); snaps[RunningHubProviderID].HasKey {
+		t.Fatal("expected active intl site HasKey=false when intl key cleared")
+	}
+	if err := mgrStore.SetRunningHubSite(RunningHubSiteCN); err != nil {
+		t.Fatal(err)
+	}
+	if snaps := mgrStore.LoadProviderSnapshots(); !snaps[RunningHubProviderID].HasKey {
+		t.Fatal("expected active cn site HasKey=true while cn key intact")
+	}
+
+	// Companion PrefPollChanges detects runninghub_site and both secret invalidations without clobbering ui_language.
+	prefsPath := filepath.Join(cfgDir, "prefs.json")
+	revsPath := filepath.Join(cfgDir, "secret-revs.json")
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(prefsPath, future, future)
+	_ = os.Chtimes(revsPath, future, future)
+
+	diff := svc.PrefPollChanges()
+	if !diff.Changed {
+		t.Fatal("expected PrefPollChanges to detect RunningHub changes")
+	}
+	if diff.Set[RunningHubSitePrefKey] != RunningHubSiteCN {
+		t.Fatalf("expected runninghub_site=%q in diff, got %+v", RunningHubSiteCN, diff.Set)
+	}
+	seenCN, seenIntl := false, false
+	for _, k := range diff.InvalidatedSecrets {
+		if k == "api_key_runninghub" {
+			seenCN = true
+		}
+		if k == "api_key_runninghub-intl" {
+			seenIntl = true
+		}
+	}
+	if !seenCN || !seenIntl {
+		t.Fatalf("expected both RunningHub secret keys invalidated, got %+v", diff.InvalidatedSecrets)
+	}
+
+	diskPrefs, err := jsonstore.ReadMap(prefsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diskPrefs["ui_language"] != "zh" {
+		t.Fatalf("unrelated pref clobbered: %+v", diskPrefs)
+	}
+}

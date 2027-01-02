@@ -152,6 +152,9 @@ func (a *App) runDataReset(c *mui.Context) {
 			if opts.ResetManager {
 				a.resetManagerMemoryState()
 			}
+			if opts.ResetPluginSettings || opts.ResetPluginAPIKeys {
+				a.RefreshServices()
+			}
 			a.ResetOptManager.Set(false)
 			a.ResetOptPluginSettings.Set(false)
 			a.ResetOptPluginAPIKeys.Set(false)

@@ -29,6 +29,7 @@ export type TaskPlacementOutcomeStatus = "succeeded" | "failed";
 
 export interface TaskDiagnosticRecord {
   providerId?: string;
+  providerSite?: string;
   providerTaskId?: string;
   comfyPromptId?: string;
   comfyWorkflowId?: string;
@@ -218,6 +219,9 @@ function sanitizePatch(patch?: TaskDiagnosticPatch): TaskDiagnosticPatch {
   const out: TaskDiagnosticPatch = {};
   if (typeof patch.providerId === "string" && patch.providerId.trim()) {
     out.providerId = sanitizeDiagnosticText(patch.providerId, 64);
+  }
+  if (typeof patch.providerSite === "string" && patch.providerSite.trim()) {
+    out.providerSite = sanitizeDiagnosticText(patch.providerSite, 16);
   }
   if (typeof patch.providerTaskId === "string" && patch.providerTaskId.trim()) {
     out.providerTaskId = sanitizeDiagnosticText(patch.providerTaskId, 128);

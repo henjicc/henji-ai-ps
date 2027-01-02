@@ -438,9 +438,11 @@ export const tasksRpcHandlers: RpcHandlers = {
       model?.providerId ||
       (task.modelId.startsWith("comfyui:")
         ? "comfyui"
-        : task.modelId.startsWith("ext:")
-          ? task.modelId.split(":").slice(0, 2).join(":")
-          : task.modelId.split("-")[0] || "unknown");
+        : task.modelId.startsWith("runninghub:")
+          ? "runninghub"
+          : task.modelId.startsWith("ext:")
+            ? task.modelId.split(":").slice(0, 2).join(":")
+            : task.modelId.split("-")[0] || "unknown");
     const providerName = model?.provider || inferredProviderId;
 
     const rawLive =
@@ -516,6 +518,14 @@ export const tasksRpcHandlers: RpcHandlers = {
       }
       if (!diagnostics.comfyPromptId && task.checkpoint?.engine === "comfyui") {
         diagnostics.comfyPromptId = task.checkpoint.taskId;
+      }
+      if (
+        !diagnostics.providerSite &&
+        task.checkpoint?.engine === "runninghub" &&
+        (task.checkpoint.params?.site === "cn" ||
+          task.checkpoint.params?.site === "intl")
+      ) {
+        diagnostics.providerSite = task.checkpoint.params.site;
       }
       if (!diagnostics.providerTaskId && task.checkpoint?.taskId) {
         diagnostics.providerTaskId = task.checkpoint.taskId;

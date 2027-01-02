@@ -1027,6 +1027,15 @@ func (s *HostService) SecretClear() error {
 	for k := range diskKeys {
 		allKeys[k] = true
 	}
+	// Ensure both RunningHub site keys are always cleared even if omitted from secret-keys.json.
+	for _, k := range []string{
+		"api_key_runninghub",
+		"api_key_runninghub-intl",
+		"llm_api_key_runninghub",
+		"llm_api_key_runninghub-intl",
+	} {
+		allKeys[k] = true
+	}
 
 	var firstErr error
 	deleted := map[string]bool{}

@@ -196,6 +196,7 @@ const MODEL_REFRESH_EXACT_KEYS = new Set([
   "default_gen_model",
   "erase_model_id",
   "comfyui_config",
+  "runninghub_site",
 ]);
 
 /** Dispatch targeted UI refresh callbacks based on which pref keys changed externally. */
@@ -556,6 +557,9 @@ export function createDesktopUxpAndOs(
     if (!providerId) return;
     invalidateSecretKey(`api_key_${providerId}`);
     invalidateSecretKey(`llm_api_key_${providerId}`);
+    if (providerId === "runninghub") {
+      invalidateSecretKey("api_key_runninghub-intl");
+    }
   };
 
   const syncExternalPrefs = async (): Promise<ExternalPrefsSyncResult> => {

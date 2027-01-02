@@ -90,6 +90,7 @@ func (a *App) InitExtHost(dllPath string, dllGzip []byte) {
 // when the manager exits.
 func (a *App) Close() {
 	a.stopWhatsNewPhaseLoop()
+	a.flushRunningHubAPIKey(nil)
 	a.FlushAllExtensionSettings()
 	a.cancelExtensionLogin(nil)
 

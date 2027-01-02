@@ -33,6 +33,7 @@ func (a *App) RefreshServices() {
 	a.ServiceHiddenImages.Set(a.SyncStore.HiddenImageModels())
 	a.ServiceShownExtModels.Set(a.SyncStore.ShownExtensionModels())
 	a.ServiceDisabledLLMs.Set(a.SyncStore.DisabledLLMModels())
+	a.ServiceRunningHubSite.Set(a.SyncStore.GetRunningHubSite())
 	a.Extensions.Set(a.SyncStore.ListExtensions())
 
 	// Hydrate API key draft for currently selected cloud provider.
@@ -45,8 +46,12 @@ func (a *App) RefreshServices() {
 
 func (a *App) selectServiceSection(sec string) {
 	prev := a.ServiceSection.Peek()
-	if prev != sec && strings.HasPrefix(prev, "ext:") {
-		a.flushExtensionSettings(nil, strings.TrimPrefix(prev, "ext:"))
+	if prev != sec {
+		if strings.HasPrefix(prev, "ext:") {
+			a.flushExtensionSettings(nil, strings.TrimPrefix(prev, "ext:"))
+		} else if prev == "prov:"+companionsync.RunningHubProviderID {
+			a.flushRunningHubAPIKey(nil)
+		}
 	}
 	a.ServiceSection.Set(sec)
 	a.ServiceAPIKeyReveal.Set(false)
@@ -57,17 +62,142 @@ func (a *App) selectServiceSection(sec string) {
 	}
 }
 
+func (a *App) setServiceAPIKeyDraftQuiet(val string) {
+	a.suppressServiceKeySave = true
+	defer func() { a.suppressServiceKeySave = false }()
+	a.ServiceAPIKeyDraft.Set(val)
+}
+
 func (a *App) loadProviderAPIKeyDraft(pid string) {
 	a.lastLoadedServiceProv = pid
+	if pid == companionsync.RunningHubProviderID {
+		site := companionsync.RunningHubSiteCN
+		key := ""
+		if a.SyncStore != nil {
+			site = a.SyncStore.GetRunningHubSite()
+			key = a.SyncStore.GetRunningHubAPIKey(site)
+		} else {
+			site = companionsync.NormalizeRunningHubSite(a.ServiceRunningHubSite.Peek())
+			if a.runningHubMemKeys != nil {
+				key = a.runningHubMemKeys[site]
+			}
+		}
+		a.ServiceRunningHubSite.Set(site)
+		a.runningHubLoadedKey = key
+		a.setServiceAPIKeyDraftQuiet(key)
+		return
+	}
 	key := ""
 	if a.SyncStore != nil {
 		key = a.SyncStore.GetAPIKey(pid)
 	}
-	a.ServiceAPIKeyDraft.Set(key)
+	a.setServiceAPIKeyDraftQuiet(key)
+}
+
+func (a *App) saveRunningHubAPIKeyForSite(c *mui.Context, site, val string) {
+	normSite := companionsync.NormalizeRunningHubSite(site)
+	if a.SyncStore != nil {
+		if err := a.SyncStore.SaveRunningHubAPIKey(normSite, val); err != nil {
+			if c != nil {
+				c.Toast("保存密钥失败：" + err.Error())
+			}
+			return
+		}
+		if companionsync.NormalizeRunningHubSite(a.ServiceRunningHubSite.Peek()) == normSite {
+			a.runningHubLoadedKey = val
+		}
+		a.ServiceProvidersSnap.Set(a.SyncStore.LoadProviderSnapshots())
+		return
+	}
+	if a.runningHubMemKeys == nil {
+		a.runningHubMemKeys = map[string]string{}
+	}
+	a.runningHubMemKeys[normSite] = strings.TrimSpace(val)
+	if companionsync.NormalizeRunningHubSite(a.ServiceRunningHubSite.Peek()) == normSite {
+		a.runningHubLoadedKey = val
+	}
+	a.refreshRunningHubMemSnapshot()
+}
+
+func (a *App) refreshRunningHubMemSnapshot() {
+	activeSite := companionsync.NormalizeRunningHubSite(a.ServiceRunningHubSite.Peek())
+	hasKey := false
+	if a.runningHubMemKeys != nil {
+		hasKey = strings.TrimSpace(a.runningHubMemKeys[activeSite]) != ""
+	}
+	prev := a.ServiceProvidersSnap.Peek()
+	next := make(map[string]companionsync.ProviderSnapshot, len(prev)+1)
+	for k, v := range prev {
+		next[k] = v
+	}
+	cur, ok := next[companionsync.RunningHubProviderID]
+	if !ok {
+		cur.Enabled = true
+	}
+	cur.HasKey = hasKey
+	next[companionsync.RunningHubProviderID] = cur
+	a.ServiceProvidersSnap.Set(next)
+}
+
+func (a *App) flushRunningHubAPIKey(c *mui.Context) {
+	if a.ServiceSection.Peek() != "prov:"+companionsync.RunningHubProviderID {
+		return
+	}
+	val := a.ServiceAPIKeyDraft.Peek()
+	if val == a.runningHubLoadedKey {
+		return
+	}
+	site := companionsync.NormalizeRunningHubSite(a.ServiceRunningHubSite.Peek())
+	a.saveRunningHubAPIKeyForSite(c, site, val)
+}
+
+func (a *App) switchRunningHubSite(c *mui.Context, nextSite string) {
+	target := companionsync.NormalizeRunningHubSite(nextSite)
+	prev := companionsync.NormalizeRunningHubSite(a.ServiceRunningHubSite.Peek())
+	if target == prev {
+		return
+	}
+	// Persist any unsaved edit to the previous site before switching so keys never cross sites.
+	if a.ServiceSection.Peek() == "prov:"+companionsync.RunningHubProviderID {
+		if draft := a.ServiceAPIKeyDraft.Peek(); draft != a.runningHubLoadedKey {
+			a.saveRunningHubAPIKeyForSite(c, prev, draft)
+		}
+	}
+	if a.SyncStore != nil {
+		if err := a.SyncStore.SetRunningHubSite(target); err != nil {
+			if c != nil {
+				c.Toast("保存失败：" + err.Error())
+			}
+			return
+		}
+	}
+	a.ServiceRunningHubSite.Set(target)
+	nextKey := ""
+	if a.SyncStore != nil {
+		nextKey = a.SyncStore.GetRunningHubAPIKey(target)
+	} else if a.runningHubMemKeys != nil {
+		nextKey = a.runningHubMemKeys[target]
+	}
+	a.runningHubLoadedKey = nextKey
+	a.ServiceAPIKeyReveal.Set(false)
+	a.setServiceAPIKeyDraftQuiet(nextKey)
+	if a.SyncStore != nil {
+		a.ServiceProvidersSnap.Set(a.SyncStore.LoadProviderSnapshots())
+	} else {
+		a.refreshRunningHubMemSnapshot()
+	}
 }
 
 func (a *App) saveCurrentProviderAPIKey(c *mui.Context, pid string) {
+	if a.suppressServiceKeySave {
+		return
+	}
 	val := a.ServiceAPIKeyDraft.Peek()
+	if pid == companionsync.RunningHubProviderID {
+		site := companionsync.NormalizeRunningHubSite(a.ServiceRunningHubSite.Peek())
+		a.saveRunningHubAPIKeyForSite(c, site, val)
+		return
+	}
 	if a.SyncStore != nil {
 		if err := a.SyncStore.SaveAPIKey(pid, val); err != nil {
 			if c != nil {
@@ -258,6 +388,14 @@ func (a *App) renderServicesModule(c *mui.Context) {
 								mui.Row().Style(s.Align(s.Center), s.Gap(9), s.Grow(1), s.Width(0), s.MinWidth(0)).Children(func() {
 									if ic := providerIconSVG(p.ID); ic != nil {
 										mui.Image(ic).Style(s.Width(17), s.Height(17), s.NoShrink(true))
+									} else if p.ShortBadge != "" {
+										mui.Box().Style(
+											s.Width(17), s.Height(17), s.Radius(4),
+											s.Background(s.RGBA(255, 255, 255, 0.08)),
+											s.Align(s.Center), s.Justify(s.Center), s.NoShrink(true),
+										).Children(func() {
+											mui.Text(p.ShortBadge).Style(s.FontSize(10), s.FontWeight(s.Semibold), s.TextColor(ColText))
+										})
 									}
 									mui.Text(p.Name).Style(
 										s.FontSize(12),
@@ -518,7 +656,13 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 							s.Pressed(s.TextColor(s.Hex("#82BEFF"))),
 							mui.Animate(trControl),
 						).
-						OnClick(func() { a.openExternalURL(c, spec.PortalURL) }).
+						OnClick(func() {
+							targetURL := spec.PortalURL
+							if spec.ID == companionsync.RunningHubProviderID {
+								targetURL = companionsync.RunningHubPortalURL(a.ServiceRunningHubSite.Peek())
+							}
+							a.openExternalURL(c, targetURL)
+						}).
 						Children(func() {
 							mui.Text("获取 API KEY").Style(s.FontSize(12), s.FontWeight(s.Medium), s.NoWrap(true))
 							mui.Icon(svgExternalLink).Style(s.Width(12), s.Height(12))
@@ -539,7 +683,30 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 		})
 	})
 
-	// 2. Flat single-layer API Key input DIRECTLY on canvas (stably mounted so typing never rebuilds the field!)
+	// 2. Site switch (RunningHub only) + Flat single-layer API Key input DIRECTLY on canvas
+	if spec.ID == companionsync.RunningHubProviderID {
+		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
+			mui.Text("站点").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
+			mui.Row().Style(StSegTrack).Children(func() {
+				renderSite := func(site, label string) {
+					mui.ButtonBase().Key("rh-site-"+site).Label(label).
+						Style(s.Dynamic(func() s.Attr {
+							if companionsync.NormalizeRunningHubSite(a.ServiceRunningHubSite.Get()) == site {
+								return StSegItemActive
+							}
+							return StSegItem
+						})).
+						OnClick(func() {
+							a.switchRunningHubSite(c, site)
+						}).
+						Children(func() { mui.Text(label) })
+				}
+				renderSite(companionsync.RunningHubSiteCN, "国内站")
+				renderSite(companionsync.RunningHubSiteIntl, "国际站")
+			})
+		})
+	}
+
 	mui.Column().Style(s.Width(s.Fill), s.Gap(7)).Children(func() {
 		mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
 			mui.Text("API Key").Style(s.FontSize(12), s.FontWeight(s.Medium), s.TextColor(ColTextMuted))
@@ -557,36 +724,48 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 		)
 	})
 
+	hasImageModels := len(spec.ImageModels) > 0
+	hasLLMModels := len(spec.LLMModels) > 0
+	if !hasImageModels && !hasLLMModels {
+		return
+	}
+
 	// 3. Models Segmented Switch + Bulk All On / All Off (stably mounted!)
 	mui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(10)).Children(func() {
-		mui.Row().Style(StSegTrack).Children(func() {
-			renderSeg := func(id, label string) {
-				mui.ButtonBase().Key("svc-seg-"+id).Label(label).
-					Style(s.Dynamic(func() s.Attr {
-						if a.ServiceSubTab.Get() == id {
-							return StSegItemActive
-						}
-						return StSegItem
-					})).
-					OnClick(func() {
-						a.ServiceSubTab.Set(id)
-					}).
-					Children(func() { mui.Text(label) })
-			}
-			renderSeg("image", "图像模型")
-			renderSeg("llm", "润色模型")
-		})
+		if hasImageModels && hasLLMModels {
+			mui.Row().Style(StSegTrack).Children(func() {
+				renderSeg := func(id, label string) {
+					mui.ButtonBase().Key("svc-seg-"+id).Label(label).
+						Style(s.Dynamic(func() s.Attr {
+							if a.ServiceSubTab.Get() == id {
+								return StSegItemActive
+							}
+							return StSegItem
+						})).
+						OnClick(func() {
+							a.ServiceSubTab.Set(id)
+						}).
+						Children(func() { mui.Text(label) })
+				}
+				renderSeg("image", "图像模型")
+				renderSeg("llm", "润色模型")
+			})
+		} else if hasImageModels {
+			mui.Text("图像模型").Style(StSection)
+		} else {
+			mui.Text("润色模型").Style(StSection)
+		}
 
 		mui.Row().Style(s.Align(s.Center), s.Gap(4)).Children(func() {
 			mui.Button("全开").Style(StBtnGhost).OnClick(func() {
-				if a.ServiceSubTab.Peek() == "llm" {
+				if !hasImageModels || (hasLLMModels && a.ServiceSubTab.Peek() == "llm") {
 					a.setAllProviderLLMModels(c, spec.ID, true)
 				} else {
 					a.setAllProviderImageModels(c, spec.ID, true)
 				}
 			})
 			mui.Button("全关").Style(StBtnGhost).OnClick(func() {
-				if a.ServiceSubTab.Peek() == "llm" {
+				if !hasImageModels || (hasLLMModels && a.ServiceSubTab.Peek() == "llm") {
 					a.setAllProviderLLMModels(c, spec.ID, false)
 				} else {
 					a.setAllProviderImageModels(c, spec.ID, false)
@@ -598,7 +777,7 @@ func (a *App) renderCloudProviderDetail(c *mui.Context, spec companionsync.Cloud
 	// 4. Single-layer soft group surface for models (only this section reacts to subtab / model toggles)
 	mui.Dynamic(func() {
 		subTab := a.ServiceSubTab.Get()
-		if subTab == "llm" {
+		if !hasImageModels || (hasLLMModels && subTab == "llm") {
 			disabledLLMs := a.ServiceDisabledLLMs.Get()
 			mui.Column().Style(StGroupSurface).Children(func() {
 				for i, m := range spec.LLMModels {

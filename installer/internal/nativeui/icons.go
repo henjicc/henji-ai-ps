@@ -110,8 +110,10 @@ var iconPaths = map[IconName]string{
 // IconSet caches parsed *ui.SVG objects for UI chrome icons, the Henji brand mark,
 // and official provider brand icons fetched from @henjicc/ai-sdk/icons.
 type IconSet struct {
-	BrandMark *ui.SVG
-	ComfyMark *ui.SVG
+	BrandMark       *ui.SVG
+	ComfyMark       *ui.SVG
+	runningHubDark  *ui.SVG
+	runningHubLight *ui.SVG
 
 	mu            sync.RWMutex
 	uiIcons       map[IconName]*ui.SVG
@@ -132,6 +134,13 @@ func NewIconSet() *IconSet {
 	comfySVG := `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><g transform="translate(2.929 2.344) scale(0.8046)"><path fill="currentColor" fill-rule="evenodd" d="M5.485 23.76c-.568 0-1.026-.207-1.325-.598-.307-.402-.387-.964-.22-1.54l.672-2.315a.605.605 0 00-.1-.536.622.622 0 00-.494-.243H2.085c-.568 0-1.026-.207-1.325-.598-.307-.403-.387-.964-.22-1.54l2.31-7.917.255-.87c.343-1.18 1.592-2.14 2.786-2.14h2.313c.276 0 .519-.18.595-.442l.764-2.633C9.906 1.208 11.155.249 12.35.249l4.945-.008h3.62c.568 0 1.027.206 1.325.597.307.402.387.964.22 1.54l-1.035 3.566c-.343 1.178-1.593 2.137-2.787 2.137l-4.956.01H11.37a.618.618 0 00-.594.441l-1.928 6.604a.605.605 0 00.1.537c.118.153.3.243.495.243l3.275-.006h3.61c.568 0 1.026.206 1.325.598.307.402.387.964.22 1.54l-1.036 3.565c-.342 1.179-1.592 2.138-2.786 2.138l-4.957.01h-3.61z"/></g></svg>`
 	if svg, err := ui.ParseSVG([]byte(comfySVG)); err == nil {
 		set.ComfyMark = svg
+	}
+	const rhLetterPath = `M7.5 6.2H13C15.1 6.2 16.5 7.6 16.5 9.6C16.5 11.2 15.6 12.4 14.1 12.8L17 17.8H14.6L12 13.2H9.7V17.8H7.5V6.2ZM9.7 8.1V11.2H12.8C13.8 11.2 14.3 10.6 14.3 9.6C14.3 8.7 13.8 8.1 12.8 8.1H9.7Z`
+	if svg, err := ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#2B2D33" stroke="#454852" stroke-width="1.2"/><path fill="#EAEAEA" fill-rule="evenodd" d="` + rhLetterPath + `"/></svg>`)); err == nil {
+		set.runningHubDark = svg
+	}
+	if svg, err := ui.ParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#E5E7EB" stroke="#C5C9D0" stroke-width="1.2"/><path fill="#262626" fill-rule="evenodd" d="` + rhLetterPath + `"/></svg>`)); err == nil {
+		set.runningHubLight = svg
 	}
 	for name, body := range iconPaths {
 		raw := fmt.Sprintf(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">%s</svg>`, body)
@@ -190,10 +199,22 @@ func (s *IconSet) ProviderIcon(providerID string, dark bool) *ui.SVG {
 		if svg := s.providerDark[id]; svg != nil {
 			return svg
 		}
-		return s.providerLight[id]
+		if svg := s.providerLight[id]; svg != nil {
+			return svg
+		}
+		if id == "runninghub" {
+			return s.runningHubDark
+		}
+		return nil
 	}
 	if svg := s.providerLight[id]; svg != nil {
 		return svg
 	}
-	return s.providerDark[id]
+	if svg := s.providerDark[id]; svg != nil {
+		return svg
+	}
+	if id == "runninghub" {
+		return s.runningHubLight
+	}
+	return nil
 }

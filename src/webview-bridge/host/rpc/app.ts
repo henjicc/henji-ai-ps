@@ -47,6 +47,8 @@ const STATIC_ALLOWED_EXTERNAL_HOSTS = new Set([
   "release-assets.githubusercontent.com",
   "cnb.cool",
   "space.bilibili.com",
+  "www.runninghub.cn",
+  "www.runninghub.ai",
 ]);
 
 export function isAllowedExternalUrl(raw: string): string | null {
