@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   applyVerifiedSelectiveCompositeMask: vi.fn(),
   getTaskStoreState: vi.fn(),
   getActiveDocumentId: vi.fn(),
+  recordTaskTrace: vi.fn(),
   placeComfyOutputs: vi.fn(),
   applyCropStitchRevealMask: vi.fn(),
   getComfyAllowedHttpOrigins: vi.fn(() => ["http://127.0.0.1:8188"]),
@@ -115,6 +116,7 @@ vi.mock("./selective-composite", () => ({
 vi.mock("../../store/task-store", () => ({
   useTaskStore: { getState: mocks.getTaskStoreState },
   getActiveDocumentId: mocks.getActiveDocumentId,
+  recordTaskTrace: mocks.recordTaskTrace,
   beginTaskPlacement: vi.fn(),
   endTaskPlacement: vi.fn(),
   TASK_STATUS_COMPLETED: "completed",
@@ -1717,5 +1719,136 @@ describe("aligned result placement", () => {
       undefined,
       expect.objectContaining({ isCancelled: expect.any(Function) }),
     );
+  });
+
+  it("traces first streaming auto-placement without retry, records failure reason/stack, and marks subsequent manual placement as retry", async () => {
+    const task: Task = {
+      ...makeEditTask(),
+      taskId: "auto-fail-1",
+      documentId: -1,
+      isOpen: false,
+      status: "running",
+      hasPendingPlacement: false,
+      lastPlacedLayerId: null,
+      outputDestination: "new-document",
+      resultUrls: ["data:image/png;base64,AUTO_IMG"],
+      autoPlacedFirst: false,
+    };
+    const updatePlacement = vi.fn();
+    mocks.getTaskStoreState.mockReturnValue({
+      tasks: { [task.taskId]: task },
+      updatePlacement,
+      markAutoPlacedFirst: () => {
+        if (task.autoPlacedFirst) return false;
+        task.autoPlacedFirst = true;
+        return true;
+      },
+    });
+    mocks.placeImageToNewDocument.mockRejectedValueOnce(
+      new Error("未连接 Photoshop"),
+    );
+
+    await expect(
+      autoPlaceFirstResultIfActive(task.taskId, task.resultUrls[0]),
+    ).rejects.toThrow("未连接 Photoshop");
+
+    const callsAfterAuto = mocks.recordTaskTrace.mock.calls.filter(
+      ([id]) => id === task.taskId,
+    );
+    expect(callsAfterAuto.map(([, stage, opts]) => `${stage}:${opts?.detail}`)).toEqual([
+      "place:auto:start",
+      "place:auto:failed",
+    ]);
+    const failOpts = callsAfterAuto[1]?.[2];
+    expect(failOpts?.patch?.lastPlacementStatus).toBe("failed");
+    expect(failOpts?.patch?.lastPlacementError).toContain("未连接 Photoshop");
+    expect(failOpts?.patch?.lastPlacementStack).toBeTruthy();
+
+    // Simulate store persisting the failed placement patch, then user manually retries.
+    task.status = "completed";
+    task.hasPendingPlacement = true;
+    task.diagnostics = {
+      totalEvents: 2,
+      droppedEvents: 0,
+      events: [],
+      ...failOpts?.patch,
+    };
+    mocks.recordTaskTrace.mockClear();
+    mocks.placeImageToNewDocument.mockResolvedValueOnce({
+      documentId: 20,
+      layerId: 30,
+    });
+
+    await placeResultForTask(task, task.resultUrls[0], updatePlacement);
+
+    const callsAfterRetry = mocks.recordTaskTrace.mock.calls.filter(
+      ([id]) => id === task.taskId,
+    );
+    expect(callsAfterRetry.map(([, stage, opts]) => `${stage}:${opts?.detail}`)).toEqual([
+      "retry:place",
+      "place:manual:start",
+      "place:manual:ok",
+    ]);
+    expect(callsAfterRetry[2]?.[2]?.patch?.lastPlacementStatus).toBe("succeeded");
+  });
+
+  it("traces new-artboard and ComfyUI placement failures with reason and stack", async () => {
+    const task = makeEditTask();
+    task.taskId = "artboard-fail-1";
+    task.isOpen = true;
+    const updatePlacement = vi.fn();
+    mocks.getTaskStoreState.mockReturnValue({
+      tasks: { [task.taskId]: task },
+      updatePlacement,
+    });
+    mocks.placeImageToNewArtboard.mockRejectedValueOnce(
+      new Error("Artboard create failed"),
+    );
+
+    await expect(
+      placeResultToNewArtboard(task, "data:image/png;base64,AB", updatePlacement),
+    ).rejects.toThrow("Artboard create failed");
+
+    const artboardCalls = mocks.recordTaskTrace.mock.calls.filter(
+      ([id]) => id === task.taskId,
+    );
+    expect(artboardCalls.map(([, stage, opts]) => `${stage}:${opts?.detail}`)).toEqual([
+      "place:new_artboard:start",
+      "place:new_artboard:failed",
+    ]);
+    expect(artboardCalls[1]?.[2]?.patch?.lastPlacementStatus).toBe("failed");
+
+    mocks.recordTaskTrace.mockClear();
+    const comfyTask: Task = {
+      ...makeEditTask(),
+      taskId: "comfy-fail-1",
+      modelId: "comfyui:flux",
+      resultUrls: ["data:image/png;base64,CF"],
+      toolResult: {
+        kind: "comfyui-outputs",
+        workflowId: "flux",
+        workflowName: "Flux",
+        source: { documentId: 7, width: 100, height: 100 },
+        outputs: [{ nodeId: "9", resultIndex: 0, role: "generated_layer" }],
+      },
+    };
+    mocks.getTaskStoreState.mockReturnValue({
+      tasks: { [comfyTask.taskId]: comfyTask },
+      updatePlacement,
+    });
+    mocks.placeComfyOutputs.mockRejectedValueOnce(new Error("未连接 Photoshop"));
+
+    await expect(
+      placeComfyTaskResult(comfyTask, updatePlacement),
+    ).rejects.toThrow("未连接 Photoshop");
+
+    const comfyCalls = mocks.recordTaskTrace.mock.calls.filter(
+      ([id]) => id === comfyTask.taskId,
+    );
+    expect(comfyCalls.map(([, stage, opts]) => `${stage}:${opts?.detail}`)).toEqual([
+      "place:comfy:start",
+      "place:comfy:failed",
+    ]);
+    expect(comfyCalls[1]?.[2]?.patch?.lastPlacementStatus).toBe("failed");
   });
 });

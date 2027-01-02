@@ -1,3 +1,4 @@
+import { buildPlacementFailureTraceOptions } from "../../core/types/task-diagnostic";
 import { importLayerStack } from "../../photoshop/commands/layer-stack";
 import {
   placeUpscaleResult,
@@ -9,6 +10,7 @@ import { getPersistedResultMeta } from "../../store/task-persistence";
 import {
   beginTaskPlacement,
   endTaskPlacement,
+  recordTaskTrace,
   useTaskStore,
 } from "../../store/task-store";
 import { findLayerDecompositionModelById } from "../tools/layer-decomposition/models";
@@ -29,6 +31,7 @@ export interface PlaceToolResultOptions {
   /** Optional 0-based index into `task.resultUrls` for ComfyUI batch in-place replacement. */
   urlIndex?: number;
   isCancelled?: () => boolean;
+  trigger?: "auto" | "manual";
 }
 
 const runInGlobalPlacementChain = <T>(fn: () => Promise<T>): Promise<T> =>
@@ -182,6 +185,7 @@ async function executeToolTaskPlacement(
         ...(selectedUrl ? { selectedUrl } : {}),
         ...(urlIndex !== undefined ? { urlIndex } : {}),
         isCancelled,
+        skipTrace: true,
       },
     );
     if (isCancelled()) throw new Error("Cancelled");
@@ -226,7 +230,71 @@ export function placeToolTaskResult(
   beginTaskPlacement(taskId);
   const run = previous
     .catch(() => undefined)
-    .then(() => executeToolTaskPlacement(taskId, options));
+    .then(async () => {
+      const trigger = options.trigger ?? "manual";
+      const current = useTaskStore.getState().tasks[taskId];
+      const toolKind = current?.toolResult?.kind ?? "tool";
+      const action = trigger === "auto" ? `auto_${toolKind}` : toolKind;
+      const hasPriorPlacement = Boolean(
+        current &&
+          (current.diagnostics?.lastPlacementStatus !== undefined ||
+            current.lastPlacedLayerId != null ||
+            current.lastPlacedArtboardId != null ||
+            current.placedDocumentId != null),
+      );
+      if (current && trigger !== "auto" && hasPriorPlacement) {
+        recordTaskTrace(taskId, "retry", { detail: "place_tool" });
+      }
+      const placeStart = Date.now();
+      if (current) {
+        recordTaskTrace(taskId, "place", {
+          detail: `${action}:start`,
+          ...(options.destination
+            ? { meta: { destination: options.destination } }
+            : {}),
+        });
+      }
+      try {
+        const out = await executeToolTaskPlacement(taskId, options);
+        if (out) {
+          recordTaskTrace(taskId, "place", {
+            detail: `${action}:ok`,
+            durationMs: Math.max(0, Date.now() - placeStart),
+            meta:
+              out.kind === "upscale"
+                ? { width: out.width, height: out.height }
+                : { count: out.count },
+            patch: {
+              lastPlacementStatus: "succeeded",
+              lastPlacementAction: action,
+              lastPlacementAt: Date.now(),
+            },
+          });
+        }
+        return out;
+      } catch (error) {
+        if (
+          options.isCancelled?.() ||
+          (error instanceof Error && error.message === "Cancelled")
+        ) {
+          recordTaskTrace(taskId, "place", {
+            detail: `${action}:cancelled`,
+            durationMs: Math.max(0, Date.now() - placeStart),
+          });
+        } else {
+          recordTaskTrace(
+            taskId,
+            "place",
+            buildPlacementFailureTraceOptions(
+              action,
+              error,
+              Date.now() - placeStart,
+            ),
+          );
+        }
+        throw error;
+      }
+    });
 
   const tracked = run.finally(() => {
     endTaskPlacement(taskId);

@@ -16,6 +16,11 @@ import {
   type ToolResult,
 } from "../../core/types/tool";
 import { getHiddenModels, getShownExtensionModels } from "../storage";
+import {
+  emitTaskDiagnosticPatch,
+  emitTaskTraceEvent,
+  extractTaskErrorPatch,
+} from "../../core/types/task-diagnostic";
 import type {
   ExtAllowedFunctionName,
   ExtInvokeRequest,
@@ -935,15 +940,38 @@ export async function executeExtensionImageGeneration(
     requestId: opts.requestId,
   };
 
-  const out = await invokeIsolatedExtension<ExtensionGenerateImageOutput>(
-    parsed.extId,
-    "generateImage",
-    [req],
-    {
-      callId: opts.requestId,
-      isCancelled: opts.isCancelled,
-    },
-  );
+  if (opts.requestId) {
+    if (req.inputImages && req.inputImages.length > 0) {
+      emitTaskTraceEvent(opts.requestId, "upload", {
+        detail: "extension_inputs",
+        dedupeSameStage: true,
+        meta: { count: req.inputImages.length },
+      });
+    }
+    emitTaskTraceEvent(opts.requestId, "submit", {
+      detail: fullModelId,
+      dedupeSameStage: true,
+      patch: { providerId: parsed.providerId },
+    });
+  }
+
+  let out: ExtensionGenerateImageOutput;
+  try {
+    out = await invokeIsolatedExtension<ExtensionGenerateImageOutput>(
+      parsed.extId,
+      "generateImage",
+      [req],
+      {
+        callId: opts.requestId,
+        isCancelled: opts.isCancelled,
+      },
+    );
+  } catch (error) {
+    if (opts.requestId) {
+      emitTaskDiagnosticPatch(opts.requestId, extractTaskErrorPatch(error));
+    }
+    throw error;
+  }
   if (opts.isCancelled?.()) {
     throw new Error("Cancelled");
   }

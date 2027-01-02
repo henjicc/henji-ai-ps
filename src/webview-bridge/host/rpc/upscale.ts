@@ -321,6 +321,7 @@ export const upscaleRpcHandlers: RpcHandlers = {
         const placed = await placeToolTaskResult(output.taskId, {
           destination: input.destination,
           isCancelled: () => isTaskCancellationRequested(output.taskId),
+          trigger: "auto",
         });
         if (placed?.kind === "upscale") {
           const doneMsg = t(

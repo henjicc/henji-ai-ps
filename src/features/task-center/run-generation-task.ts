@@ -16,6 +16,7 @@ import { t } from "../../i18n";
 import {
   getCurrentDocumentContext,
   isTaskCancellationRequested,
+  recordTaskTrace,
   releaseTaskCancellationRequest,
   TASK_STATUS_COMPLETED,
   TASK_STATUS_RUNNING,
@@ -224,6 +225,10 @@ export async function runGenerationTask(
 
   let generationCompleted = false;
   try {
+    recordTaskTrace(created.taskId, "capture", {
+      detail: "start",
+      dedupeSameStage: true,
+    });
     const output = await options.execute({
       taskId: created.taskId,
       targetCount,
@@ -325,7 +330,7 @@ export async function runGenerationTask(
         TASK_STATUS_COMPLETED;
     } else {
       const msg = error instanceof Error ? error.message : String(error);
-      useTaskStore.getState().failTask(created.taskId, msg);
+      useTaskStore.getState().failTask(created.taskId, msg, error);
       await options.onGenerationError?.(msg);
       return { taskId: created.taskId, status: "failed", placed: false };
     }

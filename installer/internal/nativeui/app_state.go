@@ -117,6 +117,7 @@ type AppState struct {
 	onFlushSettings     func()
 	onFlushSettingsSync func(context.Context)
 	rpcOverride         func(method string, args any, out any) error
+	rpcSyncOverride     func(ctx context.Context, method string, args any, out any) error
 	rpcAsyncOverride    func(method string, args any, out any, onDone func(err error))
 
 	// Toasts
@@ -556,6 +557,36 @@ func fallbackText(key string) string {
 		return "替换"
 	case "option_prompt_preset_insert":
 		return "插入"
+	case "task_copy_prompt":
+		return "复制提示词"
+	case "toast_prompt_copied":
+		return "已复制提示词"
+	case "task_apply_parameters":
+		return "恢复参数与选区"
+	case "task_copy_parameters":
+		return "复制生成参数"
+	case "btn_switch_document":
+		return "切换到该文档"
+	case "task_resume_query":
+		return "继续查询结果"
+	case "task_bind_current":
+		return "关联到当前文档"
+	case "btn_cancel_generate":
+		return "取消生成"
+	case "btn_clear_task":
+		return "清除任务"
+	case "task_diag_copy":
+		return "复制诊断日志"
+	case "task_diag_export":
+		return "导出诊断日志…"
+	case "task_diag_copied":
+		return "已复制任务诊断日志"
+	case "task_diag_copy_failed":
+		return "复制诊断日志失败"
+	case "task_diag_exported":
+		return "已导出任务诊断日志"
+	case "task_diag_export_failed":
+		return "导出诊断日志失败"
 	default:
 		return key
 	}
@@ -601,6 +632,9 @@ func (a *AppState) RPC(method string, args any, out any, onDone func(err error))
 
 // RPCSync invokes a host RPC synchronously (only call from background goroutines).
 func (a *AppState) RPCSync(ctx context.Context, method string, args any, out any) error {
+	if a.rpcSyncOverride != nil {
+		return a.rpcSyncOverride(ctx, method, args, out)
+	}
 	if a.rpcOverride != nil {
 		return a.rpcOverride(method, args, out)
 	}

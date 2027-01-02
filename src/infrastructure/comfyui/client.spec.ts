@@ -107,6 +107,20 @@ describe("ComfyUiClient", () => {
       "http://127.0.0.1:8188",
     );
     expect(netErr.code).toBe("unreachable");
+    expect(netErr.message).toBe(t("comfy_error_disconnected"));
+    expect((netErr.cause as Error)?.message).toContain("ECONNREFUSED");
+
+    const deadlineErr = classifyNetworkError(
+      new Error('Get "http://127.0.0.1:8188/history/x": context deadline exceeded'),
+      "http://127.0.0.1:8188",
+    );
+    expect(deadlineErr.code).toBe("timeout");
+
+    const timedOutErr = classifyNetworkError(
+      new Error("Request timed out"),
+      "http://127.0.0.1:8188",
+    );
+    expect(timedOutErr.code).toBe("timeout");
   });
 
   it("probes bridge capabilities and falls back to /system_stats on vanilla ComfyUI", async () => {
@@ -1063,5 +1077,374 @@ describe("ComfyUiClient", () => {
       value: "20.2/64G",
     });
     setLanguage("zh");
+  });
+
+  it("rejects with localized disconnect error after 60s of continuous connection failures and deduplicates poll logs", async () => {
+    vi.useFakeTimers();
+    try {
+      setLanguage("zh");
+      const warnSpy = vi.fn();
+      const rawMsg =
+        'Get "http://127.0.0.1:8188/history/p-down": dial tcp 127.0.0.1:8188: connectex: connection refused';
+      const client = new ComfyUiClient({
+        fetchImpl: async () => {
+          throw new Error(rawMsg);
+        },
+        WebSocketImpl: undefined,
+        logger: { info: vi.fn(), warn: warnSpy, error: vi.fn() },
+        pollIntervalMs: 1_500,
+      });
+
+      const watch = client.watchExecution(
+        { baseUrl: "http://127.0.0.1:8188" },
+        "p-down",
+        "cli-down",
+      );
+      let caught: unknown;
+      watch.catch((err) => {
+        caught = err;
+      });
+
+      // First failure at t=1500ms; by t=60000ms elapsed since first failure is 58500ms (< 60s).
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(caught).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy.mock.calls[0]?.[1]).toMatchObject({
+        promptId: "p-down",
+        code: "unreachable",
+        cause: { message: expect.stringContaining("connection refused") },
+      });
+
+      // Next poll at t=61500ms reaches 60000ms since first failure -> gives up.
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(caught).toBeInstanceOf(ComfyClientError);
+      expect(caught).toMatchObject({
+        code: "unreachable",
+        message: t("comfy_error_disconnected"),
+      });
+      expect(((caught as ComfyClientError).cause as Error)?.message).toBe(rawMsg);
+
+      // Only 2 warning logs across 41 failed polls: first failure + final give-up summary.
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy.mock.calls[1]?.[1]).toMatchObject({
+        promptId: "p-down",
+        attempts: 41,
+        durationMs: 60_000,
+        cause: { message: expect.stringContaining("connection refused") },
+      });
+
+      setLanguage("en");
+      const enErr = classifyNetworkError(new Error(rawMsg), "http://127.0.0.1:8188");
+      expect(enErr.message).toBe(t("comfy_error_disconnected"));
+      expect(enErr.message).not.toContain("dial tcp");
+    } finally {
+      setLanguage("zh");
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets the 60s disconnect timer upon HTTP recovery or WebSocket message and continues waiting", async () => {
+    vi.useFakeTimers();
+    try {
+      MockWebSocket.instances = [];
+      const warnSpy = vi.fn();
+      let mode: "down" | "running" | "done" = "down";
+      const client = new ComfyUiClient({
+        fetchImpl: async (url) => {
+          if (mode === "down") {
+            throw new Error("connect ECONNREFUSED 127.0.0.1:8188");
+          }
+          if (String(url).endsWith("/queue")) {
+            return jsonResponse({
+              queue_running: [[1, "p-recover"]],
+              queue_pending: [],
+            });
+          }
+          return jsonResponse(
+            mode === "done"
+              ? {
+                  "p-recover": {
+                    status: { completed: true, status_str: "success" },
+                    outputs: {},
+                  },
+                }
+              : {},
+          );
+        },
+        WebSocketImpl: MockWebSocket,
+        logger: { info: vi.fn(), warn: warnSpy, error: vi.fn() },
+        pollIntervalMs: 1_500,
+      });
+
+      const watch = client.watchExecution(
+        { baseUrl: "http://127.0.0.1:8188" },
+        "p-recover",
+        "cli-recover",
+      );
+      let rejected: unknown;
+      watch.catch((err) => {
+        rejected = err;
+      });
+
+      // Down for 45s (< 60s).
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(rejected).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // Brief HTTP recovery clears disconnect timer and logs recovery summary once.
+      mode = "running";
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(rejected).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledTimes(2);
+      expect(warnSpy.mock.calls[1]?.[0]).toContain("recovered");
+      expect(warnSpy.mock.calls[1]?.[1]).toMatchObject({
+        promptId: "p-recover",
+        via: "http",
+      });
+
+      // Down again for another 45s: total outage is 90s, but new streak is 45s (< 60s).
+      mode = "down";
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(rejected).toBeUndefined();
+
+      // WebSocket message also resets the disconnect timer.
+      MockWebSocket.instances[0]?.emitText({
+        type: "progress",
+        data: { prompt_id: "p-recover", value: 10, max: 20 },
+      });
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(rejected).toBeUndefined();
+
+      mode = "done";
+      await vi.advanceTimersByTimeAsync(6_000);
+      await expect(watch).resolves.toMatchObject({
+        status: { completed: true },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not treat request timeouts as disconnects and avoids /queue polling when never disconnected", async () => {
+    vi.useFakeTimers();
+    try {
+      let queueCalls = 0;
+      let phase: "timeout" | "running" | "done" = "timeout";
+      const warnSpy = vi.fn();
+      const client = new ComfyUiClient({
+        fetchImpl: async (url) => {
+          if (String(url).endsWith("/queue")) {
+            queueCalls += 1;
+            return jsonResponse({ queue_running: [], queue_pending: [] });
+          }
+          if (phase === "timeout") {
+            throw new Error(
+              'Get "http://127.0.0.1:8188/history/p-slow": context deadline exceeded',
+            );
+          }
+          return jsonResponse(
+            phase === "done"
+              ? {
+                  "p-slow": {
+                    status: { completed: true, status_str: "success" },
+                    outputs: {},
+                  },
+                }
+              : {},
+          );
+        },
+        WebSocketImpl: undefined,
+        logger: { info: vi.fn(), warn: warnSpy, error: vi.fn() },
+        pollIntervalMs: 1_500,
+      });
+
+      const watch = client.watchExecution(
+        { baseUrl: "http://127.0.0.1:8188" },
+        "p-slow",
+        "cli-slow",
+      );
+      let rejected: unknown;
+      watch.catch((err) => {
+        rejected = err;
+      });
+
+      // Exceed 60s with repeated request timeouts -> must NOT disconnect.
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(rejected).toBeUndefined();
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+
+      // Server finishes loading model and responds normally -> still no /queue polls.
+      phase = "running";
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(rejected).toBeUndefined();
+      expect(queueCalls).toBe(0);
+
+      phase = "done";
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(watch).resolves.toMatchObject({
+        status: { completed: true },
+      });
+      expect(queueCalls).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("detects lost task after ComfyUI restart on two consecutive empty queue+history polls, ignoring /queue errors and completion races", async () => {
+    vi.useFakeTimers();
+    try {
+      // Case A: WS closes -> server restarts -> 1st missing poll waits, /queue error resets streak, 2 consecutive missing polls reject.
+      MockWebSocket.instances = [];
+      let queueMode: "empty" | "error" = "empty";
+      const clientA = new ComfyUiClient({
+        fetchImpl: async (url) => {
+          if (String(url).endsWith("/queue")) {
+            if (queueMode === "error") {
+              return new Response("Internal Error", { status: 500 });
+            }
+            return jsonResponse({ queue_running: [], queue_pending: [] });
+          }
+          return jsonResponse({});
+        },
+        WebSocketImpl: MockWebSocket,
+        pollIntervalMs: 1_500,
+      });
+
+      const watchA = clientA.watchExecution(
+        { baseUrl: "http://127.0.0.1:8188" },
+        "p-lost",
+        "cli-lost",
+      );
+      let caughtA: unknown;
+      watchA.catch((err) => {
+        caughtA = err;
+      });
+
+      MockWebSocket.instances[0]?.onopen?.({});
+      MockWebSocket.instances[0]?.emitClose();
+
+      // Poll #1: empty queue + empty history -> count = 1, not yet rejected.
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(caughtA).toBeUndefined();
+
+      // Poll #2: /queue fails -> not evidence, resets consecutive streak.
+      queueMode = "error";
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(caughtA).toBeUndefined();
+
+      // Poll #3: empty queue + empty history -> count = 1 again, still not rejected.
+      queueMode = "empty";
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(caughtA).toBeUndefined();
+
+      // Poll #4: second consecutive empty queue + empty history -> rejects with task_lost.
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(caughtA).toBeInstanceOf(ComfyClientError);
+      expect(caughtA).toMatchObject({
+        code: "task_lost",
+        message: t("comfy_error_task_lost"),
+      });
+
+      // Case B: Race where task leaves /queue just before /history is written -> resolves cleanly.
+      MockWebSocket.instances = [];
+      let historyChecks = 0;
+      const clientB = new ComfyUiClient({
+        fetchImpl: async (url) => {
+          if (String(url).endsWith("/queue")) {
+            return jsonResponse({ queue_running: [], queue_pending: [] });
+          }
+          historyChecks += 1;
+          // 1st /history check is empty, task finishes before /queue, 2nd re-check finds history.
+          if (historyChecks >= 2) {
+            return jsonResponse({
+              "p-race": {
+                status: { completed: true, status_str: "success" },
+                outputs: {},
+              },
+            });
+          }
+          return jsonResponse({});
+        },
+        WebSocketImpl: MockWebSocket,
+        pollIntervalMs: 1_500,
+      });
+
+      const watchB = clientB.watchExecution(
+        { baseUrl: "http://127.0.0.1:8188" },
+        "p-race",
+        "cli-race",
+      );
+      MockWebSocket.instances[0]?.onopen?.({});
+      MockWebSocket.instances[0]?.emitClose();
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(watchB).resolves.toMatchObject({
+        status: { completed: true },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps waiting when post-disconnect /queue check still lists the prompt and stops extra /queue polling", async () => {
+    vi.useFakeTimers();
+    try {
+      MockWebSocket.instances = [];
+      let queueCalls = 0;
+      let done = false;
+      const client = new ComfyUiClient({
+        fetchImpl: async (url) => {
+          if (String(url).endsWith("/queue")) {
+            queueCalls += 1;
+            return jsonResponse({
+              queue_running: [],
+              queue_pending: [[1, "p-still-queued"]],
+            });
+          }
+          return jsonResponse(
+            done
+              ? {
+                  "p-still-queued": {
+                    status: { completed: true, status_str: "success" },
+                    outputs: {},
+                  },
+                }
+              : {},
+          );
+        },
+        WebSocketImpl: MockWebSocket,
+        pollIntervalMs: 1_500,
+      });
+
+      const watch = client.watchExecution(
+        { baseUrl: "http://127.0.0.1:8188" },
+        "p-still-queued",
+        "cli-still-queued",
+      );
+      let rejected: unknown;
+      watch.catch((err) => {
+        rejected = err;
+      });
+
+      MockWebSocket.instances[0]?.onopen?.({});
+      MockWebSocket.instances[0]?.emitClose();
+
+      // First poll checks /queue once, finds task pending -> clears post-disconnect check.
+      await vi.advanceTimersByTimeAsync(1_500);
+      expect(rejected).toBeUndefined();
+      expect(queueCalls).toBe(1);
+
+      // Several subsequent polls do not repeat /queue requests while staying connected.
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(rejected).toBeUndefined();
+      expect(queueCalls).toBe(1);
+
+      done = true;
+      await vi.advanceTimersByTimeAsync(1_500);
+      await expect(watch).resolves.toMatchObject({
+        status: { completed: true },
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

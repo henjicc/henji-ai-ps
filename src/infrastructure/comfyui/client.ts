@@ -39,6 +39,7 @@ export type ComfyClientErrorCode =
   | "unauthorized"
   | "ats_or_tls_blocked"
   | "unreachable"
+  | "task_lost"
   | "timeout"
   | "cancelled"
   | "interrupted"
@@ -52,6 +53,9 @@ export type ComfyClientErrorCode =
 export class ComfyClientError extends Error {
   readonly code: ComfyClientErrorCode;
   readonly status?: number;
+  readonly nodeId?: string;
+  readonly nodeName?: string;
+  readonly nodeType?: string;
   readonly nodeErrors?: Record<string, unknown>;
   readonly cause?: unknown;
 
@@ -60,6 +64,9 @@ export class ComfyClientError extends Error {
     message: string,
     details?: {
       status?: number;
+      nodeId?: string;
+      nodeName?: string;
+      nodeType?: string;
       nodeErrors?: Record<string, unknown>;
       cause?: unknown;
     },
@@ -68,6 +75,9 @@ export class ComfyClientError extends Error {
     this.name = "ComfyClientError";
     this.code = code;
     this.status = details?.status;
+    this.nodeId = details?.nodeId;
+    this.nodeName = details?.nodeName;
+    this.nodeType = details?.nodeType;
     this.nodeErrors = details?.nodeErrors;
     this.cause = details?.cause;
   }
@@ -183,6 +193,7 @@ export interface ComfyBinaryPreviewFrame {
 export interface ComfyWatchOptions {
   isCancelled?: CancelCheck;
   timeoutMs?: number;
+  disconnectTimeoutMs?: number;
   pollIntervalMs?: number;
   previewThrottleMs?: number;
   maxReconnects?: number;
@@ -234,6 +245,7 @@ const DEFAULT_DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1_000;
 const ERROR_BODY_TIMEOUT_MS = 5_000;
 const MAX_ERROR_DETAIL_LENGTH = 300;
 const DEFAULT_WATCH_TIMEOUT_MS = 15 * 60 * 1_000;
+const DEFAULT_DISCONNECT_TIMEOUT_MS = 60_000;
 const DEFAULT_POLL_INTERVAL_MS = 1_500;
 const DEFAULT_PREVIEW_THROTTLE_MS = 250;
 const DEFAULT_MAX_RECONNECTS = 5;
@@ -345,6 +357,39 @@ export function buildHeaders(
   return headers;
 }
 
+function unwrapRootCause(error: unknown): Error | undefined {
+  let current: unknown = error;
+  let lastCause: Error | undefined;
+  const seen = new Set<unknown>();
+  while (current instanceof Error && !seen.has(current)) {
+    seen.add(current);
+    const next = (current as { cause?: unknown }).cause;
+    if (next instanceof Error) {
+      lastCause = next;
+      current = next;
+    } else if (typeof next === "string" && next.trim()) {
+      lastCause = new Error(next);
+      break;
+    } else {
+      break;
+    }
+  }
+  return lastCause;
+}
+
+function errorLogFields(error: unknown): {
+  error: unknown;
+  code?: ComfyClientErrorCode;
+  cause?: Error;
+} {
+  const cause = unwrapRootCause(error);
+  return {
+    error,
+    ...(error instanceof ComfyClientError ? { code: error.code } : {}),
+    ...(cause ? { cause } : {}),
+  };
+}
+
 export function classifyNetworkError(
   error: unknown,
   baseUrl: string,
@@ -354,10 +399,15 @@ export function classifyNetworkError(
   const message =
     error instanceof Error ? error.message : String(error ?? "Network error");
   const name = error instanceof Error ? error.name : "";
+  const rootCause = unwrapRootCause(error);
+  const inspectText = rootCause?.message
+    ? `${message} ${rootCause.message}`
+    : message;
+  const rawCause = error instanceof Error ? error : new Error(message);
 
   if (
     /app transport security|NSURLErrorAppTransportSecurity|cleartext|ERR_CERT|CERT_|SELF_SIGNED|UNABLE_TO_VERIFY|certificate|SSL|TLS/i.test(
-      message,
+      inspectText,
     )
   ) {
     const isHttp = /^http:\/\//i.test(baseUrl);
@@ -366,21 +416,25 @@ export function classifyNetworkError(
       isHttp
         ? "Blocked by platform transport security (ATS/cleartext HTTP). Use HTTPS or localhost."
         : "TLS certificate verification failed (self-signed or untrusted certificate).",
-      { cause: error },
+      { cause: rawCause },
     );
   }
 
-  if (name === "AbortError" || /aborted|timeout/i.test(message)) {
+  if (
+    name === "AbortError" ||
+    name === "TimeoutError" ||
+    /aborted|timeout|timed[\s_-]?out|etimedout|deadline exceeded/i.test(
+      inspectText,
+    )
+  ) {
     return new ComfyClientError("timeout", "ComfyUI request timed out", {
-      cause: error,
+      cause: rawCause,
     });
   }
 
-  return new ComfyClientError(
-    "unreachable",
-    `Unable to reach ComfyUI server: ${message}`,
-    { cause: error },
-  );
+  return new ComfyClientError("unreachable", t("comfy_error_disconnected"), {
+    cause: rawCause,
+  });
 }
 
 /**
@@ -517,7 +571,10 @@ function interruptedError(): ComfyClientError {
   return new ComfyClientError("interrupted", t("comfy_error_interrupted"));
 }
 
-export function createHistoryError(entry: ComfyHistoryEntry): ComfyClientError {
+export function createHistoryError(
+  entry: ComfyHistoryEntry,
+  nodeTitles?: Record<string, string>,
+): ComfyClientError {
   const messages = entry.status?.messages;
   if (Array.isArray(messages)) {
     for (const msg of messages) {
@@ -530,11 +587,29 @@ export function createHistoryError(entry: ComfyHistoryEntry): ComfyClientError {
         isPlainObject(msg[1])
       ) {
         const err = msg[1];
-        const node = err.node_type ?? err.node_id ?? "unknown";
+        const nodeId =
+          err.node_id !== undefined && err.node_id !== null
+            ? String(err.node_id)
+            : undefined;
+        const nodeType =
+          typeof err.node_type === "string" && err.node_type.trim()
+            ? err.node_type.trim()
+            : undefined;
+        const nodeName =
+          (nodeId && nodeTitles?.[nodeId]) ||
+          (typeof err.node_title === "string" && err.node_title.trim()
+            ? err.node_title.trim()
+            : undefined);
+        const node = nodeType ?? nodeId ?? "unknown";
         const exc = err.exception_message ?? err.exception_type ?? "execution error";
         return new ComfyClientError(
           "execution_error",
           `ComfyUI execution failed at ${String(node)}: ${String(exc)}`,
+          {
+            ...(nodeId ? { nodeId } : {}),
+            ...(nodeName ? { nodeName } : {}),
+            ...(nodeType ? { nodeType } : {}),
+          },
         );
       }
     }
@@ -1845,6 +1920,8 @@ export class ComfyUiClient {
   ): Promise<ComfyHistoryEntry> {
     const baseUrl = normalizeComfyBaseUrl(config.baseUrl);
     const timeoutMs = options.timeoutMs ?? DEFAULT_WATCH_TIMEOUT_MS;
+    const disconnectTimeoutMs =
+      options.disconnectTimeoutMs ?? DEFAULT_DISCONNECT_TIMEOUT_MS;
     const pollIntervalMs = options.pollIntervalMs ?? this.pollIntervalMs;
     const previewThrottleMs =
       options.previewThrottleMs ?? DEFAULT_PREVIEW_THROTTLE_MS;
@@ -1998,16 +2075,56 @@ export class ComfyUiClient {
 
       let wsHealthy = false;
       let recheckPending = false;
+      let unreachableSince: number | null = null;
+      let lastUnreachableError: ComfyClientError | undefined;
+      let needsPostDisconnectCheck = false;
+      let missingQueueCount = 0;
+      let queueCheckWarned = false;
+      let pollFailureCount = 0;
+      let pollFailureFirstAt: number | null = null;
       const isWatchCancelled = () => settled || Boolean(options.isCancelled?.());
+
+      const flushPollFailureRecovery = (via: "http" | "ws") => {
+        if (pollFailureCount === 0) return;
+        const durationMs =
+          pollFailureFirstAt !== null
+            ? Math.max(0, this.now() - pollFailureFirstAt)
+            : 0;
+        this.logWarn("ComfyUI history poll recovered", {
+          promptId,
+          via,
+          attempts: pollFailureCount,
+          durationMs,
+        });
+        pollFailureCount = 0;
+        pollFailureFirstAt = null;
+      };
+
+      const flushPollFailureAbandon = (reason: string, error?: unknown) => {
+        if (pollFailureCount === 0) return;
+        const durationMs =
+          pollFailureFirstAt !== null
+            ? Math.max(0, this.now() - pollFailureFirstAt)
+            : 0;
+        this.logWarn(`ComfyUI history poll gave up (${reason})`, {
+          promptId,
+          attempts: pollFailureCount,
+          durationMs,
+          ...(error !== undefined ? errorLogFields(error) : {}),
+        });
+        pollFailureCount = 0;
+        pollFailureFirstAt = null;
+      };
 
       const scheduleNextPoll = () => {
         if (settled) return;
         if (pollTimer) {
           clearTimeout(pollTimer);
         }
-        const effectiveInterval = wsHealthy
-          ? Math.max(pollIntervalMs, 6_000)
-          : pollIntervalMs;
+        const effectiveInterval =
+          wsHealthy && !needsPostDisconnectCheck
+            ? Math.max(pollIntervalMs, 6_000)
+            : pollIntervalMs;
         pollTimer = setTimeout(() => {
           void checkHistory();
         }, effectiveInterval);
@@ -2033,13 +2150,123 @@ export class ComfyUiClient {
             timeoutMs: Math.min(timeoutMs, 15_000),
           });
           if (settled) return;
+
+          unreachableSince = null;
+          lastUnreachableError = undefined;
+          flushPollFailureRecovery("http");
+
           if (entry && isHistoryComplete(entry)) {
             if (entry.status?.status_str === "error") {
-              settleReject(createHistoryError(entry));
+              settleReject(createHistoryError(entry, options.nodeTitles));
               return;
             }
             settleResolve(entry);
             return;
+          }
+
+          if (entry) {
+            missingQueueCount = 0;
+            needsPostDisconnectCheck = false;
+            queueCheckWarned = false;
+            return;
+          }
+
+          if (needsPostDisconnectCheck) {
+            let queue: ComfyQueueSnapshot;
+            try {
+              queue = await this.getQueue(config, {
+                isCancelled: isWatchCancelled,
+                timeoutMs: Math.min(timeoutMs, 15_000),
+              });
+            } catch (queueError) {
+              if (settled) return;
+              if (
+                queueError instanceof ComfyClientError &&
+                (queueError.code === "cancelled" ||
+                  queueError.code === "unauthorized")
+              ) {
+                settleReject(queueError);
+                return;
+              }
+              // Failed /queue checks are not evidence of task loss.
+              missingQueueCount = 0;
+              if (!queueCheckWarned) {
+                queueCheckWarned = true;
+                this.logWarn("ComfyUI post-disconnect /queue check failed", {
+                  promptId,
+                  ...errorLogFields(queueError),
+                });
+              }
+              return;
+            }
+            if (settled) return;
+            queueCheckWarned = false;
+
+            const inQueue = [
+              ...queue.queue_running,
+              ...queue.queue_pending,
+            ].some((item) => extractQueuePromptId(item) === promptId);
+            if (inQueue) {
+              missingQueueCount = 0;
+              needsPostDisconnectCheck = false;
+              return;
+            }
+
+            // Guard against the "just left /queue, /history written right after" race.
+            try {
+              const recheckEntry = await this.getHistory(config, promptId, {
+                isCancelled: isWatchCancelled,
+                timeoutMs: Math.min(timeoutMs, 15_000),
+              });
+              if (settled) return;
+              if (recheckEntry && isHistoryComplete(recheckEntry)) {
+                if (recheckEntry.status?.status_str === "error") {
+                  settleReject(
+                    createHistoryError(recheckEntry, options.nodeTitles),
+                  );
+                  return;
+                }
+                settleResolve(recheckEntry);
+                return;
+              }
+              if (recheckEntry) {
+                missingQueueCount = 0;
+                needsPostDisconnectCheck = false;
+                return;
+              }
+            } catch (recheckError) {
+              if (settled) return;
+              if (
+                recheckError instanceof ComfyClientError &&
+                (recheckError.code === "cancelled" ||
+                  recheckError.code === "unauthorized")
+              ) {
+                settleReject(recheckError);
+                return;
+              }
+              missingQueueCount = 0;
+              return;
+            }
+
+            missingQueueCount += 1;
+            if (missingQueueCount >= 2) {
+              const lostError = new ComfyClientError(
+                "task_lost",
+                t("comfy_error_task_lost"),
+                {
+                  cause: new Error(
+                    `ComfyUI task ${promptId} is no longer in /queue or /history after disconnect`,
+                  ),
+                },
+              );
+              this.logWarn("ComfyUI task lost after disconnect", {
+                promptId,
+                missingChecks: missingQueueCount,
+                ...errorLogFields(lostError),
+              });
+              settleReject(lostError);
+              return;
+            }
           }
         } catch (error) {
           if (settled) return;
@@ -2050,10 +2277,37 @@ export class ComfyUiClient {
             settleReject(error);
             return;
           }
-          this.logWarn("ComfyUI history poll transient error", {
-            promptId,
-            error,
-          });
+          missingQueueCount = 0;
+          const nowMs = this.now();
+          pollFailureCount += 1;
+          if (pollFailureCount === 1) {
+            pollFailureFirstAt = nowMs;
+            this.logWarn("ComfyUI history poll transient error", {
+              promptId,
+              ...errorLogFields(error),
+            });
+          }
+
+          if (error instanceof ComfyClientError && error.code === "unreachable") {
+            needsPostDisconnectCheck = true;
+            queueCheckWarned = false;
+            lastUnreachableError = error;
+            if (unreachableSince === null) {
+              unreachableSince = nowMs;
+            }
+            if (nowMs - unreachableSince >= disconnectTimeoutMs) {
+              const rawCause =
+                unwrapRootCause(lastUnreachableError) ?? lastUnreachableError;
+              const disconnectError = new ComfyClientError(
+                "unreachable",
+                t("comfy_error_disconnected"),
+                { cause: rawCause },
+              );
+              flushPollFailureAbandon("disconnected", disconnectError);
+              settleReject(disconnectError);
+              return;
+            }
+          }
         } finally {
           pollInFlight = false;
           if (!settled) {
@@ -2082,6 +2336,11 @@ export class ComfyUiClient {
 
         if (msgPromptId && msgPromptId !== promptId) {
           return;
+        }
+        if (msgPromptId === promptId) {
+          missingQueueCount = 0;
+          needsPostDisconnectCheck = false;
+          queueCheckWarned = false;
         }
 
         switch (msg.type) {
@@ -2270,7 +2529,20 @@ export class ComfyUiClient {
             }
             break;
           case "execution_error": {
-            const nodeLabel = data.node_type ?? data.node_id ?? "unknown";
+            const nodeId =
+              data.node_id !== undefined && data.node_id !== null
+                ? String(data.node_id)
+                : undefined;
+            const nodeType =
+              typeof data.node_type === "string" && data.node_type.trim()
+                ? data.node_type.trim()
+                : undefined;
+            const nodeName =
+              (nodeId && options.nodeTitles?.[nodeId]) ||
+              (typeof data.node_title === "string" && data.node_title.trim()
+                ? data.node_title.trim()
+                : undefined);
+            const nodeLabel = nodeType ?? nodeId ?? "unknown";
             const errMsg =
               data.exception_message ??
               data.exception_type ??
@@ -2279,6 +2551,11 @@ export class ComfyUiClient {
               new ComfyClientError(
                 "execution_error",
                 `ComfyUI execution failed at ${String(nodeLabel)}: ${String(errMsg)}`,
+                {
+                  ...(nodeId ? { nodeId } : {}),
+                  ...(nodeName ? { nodeName } : {}),
+                  ...(nodeType ? { nodeType } : {}),
+                },
               ),
             );
             break;
@@ -2294,6 +2571,11 @@ export class ComfyUiClient {
         const frame = parseBinaryPreviewFrame(payload);
         if (!frame) return;
         if (frame.promptId && frame.promptId !== promptId) return;
+        if (frame.promptId === promptId) {
+          missingQueueCount = 0;
+          needsPostDisconnectCheck = false;
+          queueCheckWarned = false;
+        }
 
         const nowMs = this.now();
         if (nowMs - lastPreviewAt < previewThrottleMs) return;
@@ -2326,6 +2608,7 @@ export class ComfyUiClient {
         }
 
         ws = socket;
+        let socketOpened = socket.readyState === 1;
         try {
           socket.binaryType = "arraybuffer";
         } catch {
@@ -2333,6 +2616,7 @@ export class ComfyUiClient {
         }
 
         socket.onopen = () => {
+          socketOpened = true;
           wsHealthy = true;
           clearStableWsTimer();
           // Only reset backoff after the socket stays open long enough to prove stability,
@@ -2346,7 +2630,11 @@ export class ComfyUiClient {
         };
 
         socket.onmessage = (event) => {
+          socketOpened = true;
           wsHealthy = true;
+          unreachableSince = null;
+          lastUnreachableError = undefined;
+          flushPollFailureRecovery("ws");
           const data = event.data;
           if (typeof data === "string") {
             handleTextMessage(data);
@@ -2366,6 +2654,10 @@ export class ComfyUiClient {
             wsHealthy = false;
           }
           if (settled) return;
+          if (socketOpened) {
+            needsPostDisconnectCheck = true;
+            queueCheckWarned = false;
+          }
           scheduleNextPoll();
           if (reconnectCount < maxReconnects) {
             const delayMs = Math.min(5_000, 500 * Math.pow(2, reconnectCount));
@@ -2402,12 +2694,12 @@ export class ComfyUiClient {
         }
         // It may have just finished: leave room for the history poll to pick it up.
         timeoutTimer = setTimeout(() => {
-          settleReject(
-            new ComfyClientError(
-              "timeout",
-              `ComfyUI execution timed out after ${timeoutMs}ms`,
-            ),
+          const timeoutError = new ComfyClientError(
+            "timeout",
+            `ComfyUI execution timed out after ${timeoutMs}ms`,
           );
+          flushPollFailureAbandon("timeout", timeoutError);
+          settleReject(timeoutError);
         }, pollIntervalMs * 3);
       };
       const armDeadline = () => {

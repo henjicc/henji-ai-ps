@@ -209,6 +209,7 @@ export async function resumeGenerationTask(taskId: string): Promise<void> {
           .failTask(
             taskId,
             typeof sanitized === "string" ? sanitized : String(sanitized),
+            error,
           );
       }
     } finally {

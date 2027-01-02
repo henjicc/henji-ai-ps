@@ -21,6 +21,13 @@ type TasksController struct {
 	Retrying    *ui.Signal[bool]
 	autoLoadMu  sync.Mutex
 	autoLoading map[string]string // taskId -> "loading" | "error"
+
+	// UI-thread-only targeting state for the stable TasksView PopoverMenu host.
+	menuPressHitCard bool
+	menuPressTaskID  string
+	menuFromPointer  bool
+	menuTargetTaskID string
+	cardEls          map[string]ui.Element
 }
 
 // NewTasksController creates a TasksController.
@@ -29,7 +36,52 @@ func NewTasksController() *TasksController {
 		Filter:      ui.NewSignal("all"),
 		Retrying:    ui.NewSignal(false),
 		autoLoading: map[string]string{},
+		cardEls:     map[string]ui.Element{},
 	}
+}
+
+func (tc *TasksController) markCardMenuPress(taskID string) {
+	tc.menuPressHitCard = true
+	tc.menuPressTaskID = taskID
+}
+
+func (tc *TasksController) finalizeMenuPress() {
+	tc.menuFromPointer = true
+	if tc.menuPressHitCard {
+		tc.menuTargetTaskID = tc.menuPressTaskID
+	} else {
+		tc.menuTargetTaskID = ""
+	}
+	tc.menuPressHitCard = false
+	tc.menuPressTaskID = ""
+}
+
+func (tc *TasksController) consumeMenuTargetTaskID() string {
+	if tc.menuFromPointer {
+		tid := tc.menuTargetTaskID
+		tc.menuFromPointer = false
+		tc.menuTargetTaskID = ""
+		return tid
+	}
+	// Opened via keyboard (Menu key / Shift+F10): resolve the card holding focus.
+	for tid, el := range tc.cardEls {
+		if el.FocusWithin() {
+			return tid
+		}
+	}
+	return ""
+}
+
+func findTaskByID(snap *HostSnapshot, taskID string) (SerializedTask, bool) {
+	if snap == nil || taskID == "" {
+		return SerializedTask{}, false
+	}
+	for i := range snap.Tasks {
+		if snap.Tasks[i].TaskID == taskID {
+			return snap.Tasks[i], true
+		}
+	}
+	return SerializedTask{}, false
 }
 
 func formatLiveStageLabel(a *AppState, task SerializedTask) string {
@@ -153,20 +205,44 @@ func runTrackedTaskRPC(a *AppState, key, method string, args any, errPrefix stri
 
 // RenderTasksView renders the full Task Center tab with document grouping, GPU texture
 // thumbnails, real-time progress, placement spinners, and interactive lightbox handoff.
+// The context menu is hosted on the stable root container outside ui.Dynamic so
+// 1s NowTick heartbeats and Snapshot refreshes never dispose or dismiss an open menu.
 func RenderTasksView(a *AppState, tc *TasksController, active bool) {
-	ui.Dynamic(func() {
-		renderTasksViewBody(a, tc, active)
+	host := ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill))
+	host.OnMenuPress(func(ui.Point) {
+		tc.finalizeMenuPress()
+	})
+	host.PopoverMenu(func(m *ui.Menu) {
+		// Untrack prevents menuTrigger's reactive watcher from subscribing to
+		// Snapshot/CatalogVersion via a.T and rebuilding menu rows mid-click.
+		ui.Untrack(func() struct{} {
+			taskID := tc.consumeMenuTargetTaskID()
+			if taskID == "" {
+				return struct{}{}
+			}
+			snap := a.Snapshot.Peek()
+			task, ok := findTaskByID(snap, taskID)
+			if !ok {
+				return struct{}{}
+			}
+			buildTaskCardContextMenu(a, snap, task, m)
+			return struct{}{}
+		})
+	})
+	host.Children(func() {
+		ui.Dynamic(func() {
+			renderTasksViewBody(a, tc, active)
+		})
 	})
 }
 
 func renderTasksViewBody(a *AppState, tc *TasksController, active bool) {
 	snap := a.Snapshot.Get()
 	if snap == nil {
+		tc.cardEls = map[string]ui.Element{}
 		return
 	}
 	p := a.Palette()
-	nowMs := a.NowTick.Get()
-	nowTime := time.UnixMilli(nowMs)
 
 	effFilter := tc.Filter.Get()
 	if snap.ActiveDocumentID == nil {
@@ -185,6 +261,7 @@ func renderTasksViewBody(a *AppState, tc *TasksController, active bool) {
 		filtered = append(filtered, tk)
 	}
 	groups := groupTasksByDocument(filtered, snap.ActiveDocumentID)
+	cardEls := make(map[string]ui.Element, len(filtered))
 
 	ui.Column().Style(s.Width(s.Fill), s.Height(s.Fill)).Children(func() {
 		// Top Filter Bar (All Documents / Current Document + Clear Finished)
@@ -337,12 +414,13 @@ func renderTasksViewBody(a *AppState, tc *TasksController, active bool) {
 					})
 
 					for _, item := range docTasks {
-						renderTaskCard(a, tc, snap, item, nowMs, nowTime)
+						cardEls[item.TaskID] = renderTaskCard(a, tc, snap, item)
 					}
 				})
 			}
 		})
 	})
+	tc.cardEls = cardEls
 }
 
 func renderTaskCard(
@@ -350,9 +428,7 @@ func renderTaskCard(
 	tc *TasksController,
 	snap *HostSnapshot,
 	task SerializedTask,
-	nowMs int64,
-	nowTime time.Time,
-) {
+) ui.Element {
 	p := a.Palette()
 
 	// Auto-load deferred history assets when thumbnails aren't ready yet.
@@ -389,7 +465,6 @@ func renderTaskCard(
 	}
 	statusLabel := a.T("task_status_" + task.Status)
 	typeKey := TaskTypeBadgeLabelKey(task.TabType)
-	timeLabel := FormatTaskTimestamp(task.CreatedAt, nowTime)
 
 	openTaskLightbox := func(idx int) {
 		items := make([]LightboxItem, 0, len(task.ResultURLs))
@@ -417,7 +492,7 @@ func renderTaskCard(
 		a.OpenLightbox(items, idx)
 	}
 
-	ui.Column().Key(task.TaskID).Style(
+	card := ui.Column().Key(task.TaskID).Style(
 		s.Width(s.Fill),
 		s.Padding(8, 9),
 		s.Gap(6),
@@ -425,7 +500,12 @@ func renderTaskCard(
 		s.Background(p.CardBg),
 		s.BorderWidth(1),
 		s.BorderColor(p.Border),
-	).Children(func() {
+	)
+	cardTaskID := task.TaskID
+	card.OnMenuPress(func(ui.Point) {
+		tc.markCardMenuPress(cardTaskID)
+	})
+	card.Children(func() {
 		// Card Header: status dot + badge + status + prompt + time + quick action icons
 		ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Justify(s.SpaceBetween), s.Gap(4)).Children(func() {
 			ui.Row().Style(s.Grow(1), s.MinWidth(0), s.Align(s.Center), s.Gap(5)).Children(func() {
@@ -451,8 +531,11 @@ func renderTaskCard(
 			})
 
 			ui.Row().Style(s.Align(s.Center), s.Gap(2), s.Shrink(0)).Children(func() {
-				if timeLabel != "" {
-					ui.Text(timeLabel).Style(s.FontSize(10), s.TextColor(p.TextSubtle))
+				if task.CreatedAt > 0 {
+					createdAt := task.CreatedAt
+					ui.Text(func() string {
+						return FormatTaskTimestamp(createdAt, time.UnixMilli(a.NowTick.Get()))
+					}).Style(s.FontSize(10), s.TextColor(p.TextSubtle))
 				}
 				if task.TabType == "create" {
 					PsIconButton(a, IconUndo, a.T("task_apply_parameters"), 20, false, func() {
@@ -489,27 +572,34 @@ func renderTaskCard(
 			})
 		})
 
-		// Live Progress Bar for running tasks
+		// Live Progress Bar for running tasks (reads NowTick locally so 1s ticks
+		// update progress in-place without rebuilding the task list or buttons).
 		if task.Status == "running" {
-			pct := ComputeLiveTaskProgress(task, nowMs)
 			liveLbl := formatLiveStageLabel(a, task)
-			meta := fmt.Sprintf("%d%%", pct)
-			if liveLbl != "" {
-				if IsTaskQueuedOnly(task) || task.TargetCount > 1 {
-					meta = liveLbl
-				} else {
-					meta = fmt.Sprintf("%s · %d%%", liveLbl, pct)
-				}
-			}
+			queuedOrMulti := IsTaskQueuedOnly(task) || task.TargetCount > 1
 			ui.Row().Style(s.Width(s.Fill), s.Align(s.Center), s.Gap(8)).Children(func() {
 				bar := ui.Box().Style(s.Grow(1), s.Height(4), s.Radius(2), s.Background(p.InputBorder))
+				ui.Effect(func() {
+					_ = a.NowTick.Get()
+					bar.Repaint()
+				})
 				bar.Draw(func(pt *ui.Painter, r ui.Rect) {
+					pct := ComputeLiveTaskProgress(task, a.NowTick.Peek())
 					w := r.W * float32(pct) / 100.0
 					if w > 0 {
 						pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, p.Accent, 2)
 					}
 				})
-				ui.Text(meta).Style(s.FontSize(10), s.TextColor(p.TextMuted), s.Shrink(0))
+				ui.Text(func() string {
+					pct := ComputeLiveTaskProgress(task, a.NowTick.Get())
+					if liveLbl != "" {
+						if queuedOrMulti {
+							return liveLbl
+						}
+						return fmt.Sprintf("%s · %d%%", liveLbl, pct)
+					}
+					return fmt.Sprintf("%d%%", pct)
+				}).Style(s.FontSize(10), s.TextColor(p.TextMuted), s.Shrink(0))
 			})
 		}
 
@@ -791,6 +881,119 @@ func renderTaskCard(
 			})
 		}
 	})
+	return card
+}
+
+func styleTaskContextMenu(a *AppState, m *ui.Menu) {
+	p := a.PalettePeek()
+	c := ui.Current()
+	reduce := c != nil && c.Preferences().ReduceMotion
+	m.Style(
+		s.Background(p.MenuBg),
+		s.BorderWidth(1),
+		s.BorderColor(p.InputBorderHover),
+		s.Radius(8),
+		s.Padding(4),
+		s.Shadow(FloatingShadowLayers(p)),
+		PopoverTransition(reduce),
+	)
+	m.ItemStyle(
+		s.Radius(5),
+		s.Padding(6, 10),
+		s.FontSize(12),
+		ColorTransition(reduce),
+	)
+	m.SeparatorStyle(s.Background(p.Divider), s.Margin(4, 6))
+}
+
+func buildTaskCardContextMenu(a *AppState, snap *HostSnapshot, task SerializedTask, m *ui.Menu) {
+	styleTaskContextMenu(a, m)
+
+	taskID := task.TaskID
+	withLatestTask := func(fn func(latestSnap *HostSnapshot, latestTask SerializedTask)) func() {
+		return func() {
+			latestSnap := a.Snapshot.Peek()
+			latestTask, ok := findTaskByID(latestSnap, taskID)
+			if !ok {
+				return
+			}
+			fn(latestSnap, latestTask)
+		}
+	}
+
+	if strings.TrimSpace(task.Prompt) != "" {
+		m.Item(a.T("task_copy_prompt")).OnClick(withLatestTask(func(_ *HostSnapshot, latest SerializedTask) {
+			copyTaskPromptText(a, latest.Prompt)
+		}))
+	}
+	if task.TabType == "create" {
+		m.Item(a.T("task_apply_parameters")).OnClick(withLatestTask(func(_ *HostSnapshot, latest SerializedTask) {
+			a.RPC("tasks.applyParameters", map[string]any{"taskId": latest.TaskID}, nil, func(err error) {
+				if err != nil {
+					a.PushToast("error", err.Error())
+				}
+			})
+		}))
+	}
+	m.Item(a.T("task_copy_parameters")).OnClick(withLatestTask(func(_ *HostSnapshot, latest SerializedTask) {
+		a.RPC("tasks.copyParameters", map[string]any{"taskId": latest.TaskID}, nil, func(err error) {
+			if err != nil {
+				a.PushToast("error", err.Error())
+			}
+		})
+	}))
+	if task.IsOpen && (snap == nil || snap.ActiveDocumentID == nil || task.DocumentID != *snap.ActiveDocumentID) {
+		m.Item(a.T("btn_switch_document")).OnClick(withLatestTask(func(_ *HostSnapshot, latest SerializedTask) {
+			a.RPC("tasks.switchDocument", map[string]any{"documentId": latest.DocumentID}, nil, func(err error) {
+				if err != nil {
+					a.PushToast("error", a.T("error_switch_document_failed")+": "+err.Error())
+				}
+			})
+		}))
+	}
+	if task.HasCheckpoint && task.Status != "running" {
+		m.Item(a.T("task_resume_query")).OnClick(withLatestTask(func(_ *HostSnapshot, latest SerializedTask) {
+			a.RPC("tasks.resume", map[string]any{"taskId": latest.TaskID}, nil, func(err error) {
+				if err != nil {
+					a.PushToast("error", err.Error())
+				}
+			})
+		}))
+	}
+	if CanBindTaskToCurrentDocument(task) {
+		hasActiveDoc := snap != nil && snap.ActiveDocumentID != nil
+		m.Item(a.T("task_bind_current")).Disabled(!hasActiveDoc).OnClick(withLatestTask(func(latestSnap *HostSnapshot, latest SerializedTask) {
+			if latestSnap == nil || latestSnap.ActiveDocumentID == nil {
+				return
+			}
+			a.RPC("tasks.bindToCurrent", map[string]any{"taskId": latest.TaskID}, nil, func(err error) {
+				if err != nil {
+					a.PushToast("error", err.Error())
+				}
+			})
+		}))
+	}
+	if task.Status == "running" {
+		m.Item(a.T("btn_cancel_generate")).Danger().OnClick(withLatestTask(func(_ *HostSnapshot, latest SerializedTask) {
+			if latest.Status != "running" {
+				return
+			}
+			a.RPC("tasks.dismiss", map[string]any{"taskId": latest.TaskID}, nil, nil)
+		}))
+	} else {
+		m.Item(a.T("btn_clear_task")).Danger().OnClick(withLatestTask(func(_ *HostSnapshot, latest SerializedTask) {
+			a.RPC("tasks.dismiss", map[string]any{"taskId": latest.TaskID}, nil, nil)
+		}))
+	}
+
+	m.Separator()
+
+	m.Item(a.T("task_diag_copy")).OnClick(withLatestTask(func(_ *HostSnapshot, latest SerializedTask) {
+		copyTaskDiagnosticReport(a, latest)
+	}))
+	m.Item(a.T("task_diag_export")).OnClick(withLatestTask(func(_ *HostSnapshot, latest SerializedTask) {
+		exportTaskDiagnosticReport(a, latest)
+	}))
 }
 
 func formatMiniDockRunning(a *AppState, sum TaskBadgeSummary, nowMs int64) (stageText string, pct int, cancelTaskID string) {

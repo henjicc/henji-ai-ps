@@ -41,7 +41,19 @@ import {
   getTaskHistoryPersistenceEnabled,
   getTaskHistoryRetentionHours,
 } from "../infrastructure/storage";
-import { useTaskLiveStore } from "./task-live-store";
+import {
+  onTaskLiveStateChanged,
+  useTaskLiveStore,
+} from "./task-live-store";
+import {
+  appendBoundedTraceEvent,
+  extractTaskErrorPatch,
+  mergeTaskDiagnosticPatch,
+  registerTaskDiagnosticSink,
+  type TaskDiagnosticPatch,
+  type TaskDiagnosticRecord,
+  type TaskTraceStage,
+} from "../core/types/task-diagnostic";
 
 export {
   getTaskSummary,
@@ -166,6 +178,8 @@ export interface Task extends DocumentIdentity {
   failedSubtasks?: number;
   /** Runtime-only atomic guard ensuring at most one auto-placement per task. */
   autoPlacedFirst?: boolean;
+  /** Bounded per-task stage timeline & diagnostic metadata (persisted with history). */
+  diagnostics?: TaskDiagnosticRecord;
 }
 
 interface Session {
@@ -240,9 +254,25 @@ interface TaskStoreState {
     bounds: SelectionBounds | null,
     registrationReference?: RegistrationFrame | null,
   ) => void;
-  failTask: (taskId: string, errorMessage: string) => void;
+  failTask: (
+    taskId: string,
+    errorMessage: string,
+    errorObj?: unknown,
+  ) => void;
   cancelTask: (taskId: string) => void;
   clearTask: (taskId: string) => void;
+  recordTaskEvent: (
+    taskId: string,
+    stage: TaskTraceStage,
+    options?: {
+      detail?: string;
+      durationMs?: number;
+      meta?: Record<string, unknown>;
+      dedupeSameStage?: boolean;
+      patch?: TaskDiagnosticPatch;
+    },
+  ) => void;
+  updateTaskDiagnostics: (taskId: string, patch: TaskDiagnosticPatch) => void;
   setProgress: (taskId: string, progress: number) => void;
   setEraseStencilLayerId: (taskId: string, layerId: number) => void;
   updatePlacement: (
@@ -285,6 +315,91 @@ export function releaseTaskCancellationRequest(taskId: string): void {
 function docName(doc: any): string {
   if (!doc) return "";
   return doc.name || doc.title || `Document ${doc.id}`;
+}
+
+function inferProviderIdFromModelId(modelId: string): string {
+  const trimmed = (modelId || "").trim().toLowerCase();
+  if (!trimmed) return "unknown";
+  if (trimmed.startsWith("comfyui:")) return "comfyui";
+  if (trimmed.startsWith("ext:")) {
+    const parts = trimmed.split(":");
+    return parts.length >= 2 ? `ext:${parts[1]}` : "ext";
+  }
+  const dash = trimmed.indexOf("-");
+  return dash > 0 ? trimmed.slice(0, dash) : trimmed;
+}
+
+function emitNativeTaskTraceLog(
+  taskId: string,
+  stage: TaskTraceStage,
+  detail?: string,
+  durationMs?: number,
+): void {
+  try {
+    const nativeBridge = (
+      globalThis as unknown as {
+        __NATIVE__?: { log?: (level: string, msg: string) => void };
+      }
+    ).__NATIVE__;
+    if (typeof nativeBridge?.log !== "function") return;
+    const parts = [`[TASK] taskId=${taskId} stage=${stage}`];
+    if (detail) parts.push(`detail=${detail}`);
+    if (durationMs !== undefined) parts.push(`ms=${durationMs}`);
+    nativeBridge.log("INFO", parts.join(" "));
+  } catch {
+    // Diagnostic logging must never disrupt task execution.
+  }
+}
+
+export function resolveStoreTaskId(taskIdOrRequestId: string): string | null {
+  const raw = (taskIdOrRequestId || "").trim();
+  if (!raw) return null;
+  const tasks = useTaskStore.getState().tasks;
+  if (tasks[raw]) return raw;
+  const hashIdx = raw.indexOf("#");
+  if (hashIdx > 0) {
+    const base = raw.slice(0, hashIdx);
+    if (tasks[base]) return base;
+  }
+  const colonIdx = raw.indexOf(":");
+  if (colonIdx > 0) {
+    const base = raw.slice(0, colonIdx);
+    if (tasks[base]) return base;
+  }
+  return null;
+}
+
+export function recordTaskTrace(
+  taskIdOrRequestId: string,
+  stage: TaskTraceStage,
+  options?: {
+    detail?: string;
+    durationMs?: number;
+    meta?: Record<string, unknown>;
+    dedupeSameStage?: boolean;
+    patch?: TaskDiagnosticPatch;
+  },
+): void {
+  try {
+    const taskId = resolveStoreTaskId(taskIdOrRequestId);
+    if (!taskId) return;
+    useTaskStore.getState().recordTaskEvent(taskId, stage, options);
+  } catch {
+    // Never let trace recording fail task execution.
+  }
+}
+
+export function patchTaskDiagnostics(
+  taskIdOrRequestId: string,
+  patch: TaskDiagnosticPatch,
+): void {
+  try {
+    const taskId = resolveStoreTaskId(taskIdOrRequestId);
+    if (!taskId) return;
+    useTaskStore.getState().updateTaskDiagnostics(taskId, patch);
+  } catch {
+    // Never let trace recording fail task execution.
+  }
 }
 
 const blobUrlRevokeListeners = new Set<(url: string) => void>();
@@ -641,6 +756,24 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
   prepareTask: (taskId, bounds, reference, eraseMask) => {
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
+    const captureMeta: Record<string, unknown> = {};
+    const diagPatch: TaskDiagnosticPatch = {};
+    if (bounds) {
+      captureMeta.width = Math.round(bounds.width);
+      captureMeta.height = Math.round(bounds.height);
+      diagPatch.inputWidth = Math.round(bounds.width);
+      diagPatch.inputHeight = Math.round(bounds.height);
+    }
+    const nextDiag = appendBoundedTraceEvent(
+      task.diagnostics,
+      {
+        stage: "capture",
+        detail: "prepared",
+        durationMs: Math.max(0, Date.now() - task.createdAt),
+        meta: captureMeta,
+      },
+      { dedupeSameStage: true, patch: diagPatch },
+    );
     set({
       tasks: {
         ...get().tasks,
@@ -650,14 +783,50 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           registrationReference: reference,
           ...(eraseMask !== undefined ? { eraseMask } : {}),
           stage: "generate",
+          diagnostics: nextDiag,
         },
       },
     });
+    if (nextDiag.totalEvents !== (task.diagnostics?.totalEvents ?? 0)) {
+      emitNativeTaskTraceLog(taskId, "capture", "prepared");
+    }
   },
   checkpointTask: (taskId, checkpoint) => {
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
-    set({ tasks: { ...get().tasks, [taskId]: { ...task, checkpoint } } });
+    const diagPatch: TaskDiagnosticPatch = {
+      ...(checkpoint.providerId ? { providerId: checkpoint.providerId } : {}),
+      providerTaskId: checkpoint.taskId,
+      ...(checkpoint.engine === "comfyui"
+        ? {
+            comfyPromptId: checkpoint.taskId,
+            ...(typeof checkpoint.params?.workflowId === "string"
+              ? { comfyWorkflowId: checkpoint.params.workflowId }
+              : {}),
+          }
+        : {}),
+    };
+    const nextDiag = appendBoundedTraceEvent(
+      task.diagnostics,
+      {
+        stage: "submit",
+        detail: checkpoint.engine === "comfyui" ? "comfy_accepted" : "accepted",
+      },
+      { dedupeSameStage: true, patch: diagPatch },
+    );
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: { ...task, checkpoint, diagnostics: nextDiag },
+      },
+    });
+    if (nextDiag.totalEvents !== (task.diagnostics?.totalEvents ?? 0)) {
+      emitNativeTaskTraceLog(
+        taskId,
+        "submit",
+        checkpoint.engine === "comfyui" ? "comfy_accepted" : "accepted",
+      );
+    }
     scheduleTaskHistoryMaintenance(get().tasks);
   },
   resumeTask: (taskId) => {
@@ -669,6 +838,10 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     )
       return;
     cancelledTaskIds.delete(taskId);
+    const nextDiag = appendBoundedTraceEvent(task.diagnostics, {
+      stage: "resume",
+      detail: task.checkpoint.engine === "comfyui" ? "comfyui" : "sdk",
+    });
     const tasks: Record<string, Task> = {
       ...get().tasks,
       [taskId]: {
@@ -677,9 +850,15 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
         interrupted: false,
         errorMessage: "",
         completedAt: null,
+        diagnostics: nextDiag,
       },
     };
     set({ tasks, sessions: buildSessions(tasks, get().sessions) });
+    emitNativeTaskTraceLog(
+      taskId,
+      "resume",
+      task.checkpoint.engine === "comfyui" ? "comfyui" : "sdk",
+    );
     scheduleTaskHistoryMaintenance(tasks);
   },
 
@@ -699,7 +878,41 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       runningTaskIds: [],
     };
 
-    const taskId = `${documentId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    const createdAt = Date.now();
+    const resolvedTargetCount =
+      typeof input.targetCount === "number" &&
+      Number.isFinite(input.targetCount) &&
+      input.targetCount >= 1
+        ? Math.floor(input.targetCount)
+        : 1;
+    const providerId = inferProviderIdFromModelId(input.modelId);
+    const initialDiagnostics = appendBoundedTraceEvent(
+      undefined,
+      {
+        ts: createdAt,
+        stage: "created",
+        detail: input.tabType,
+        meta: {
+          targetCount: resolvedTargetCount,
+          ...(input.attachCanvas !== undefined
+            ? { attachCanvas: Boolean(input.attachCanvas) }
+            : {}),
+        },
+      },
+      {
+        patch: {
+          providerId,
+          ...(input.referenceImages && input.referenceImages.length > 0
+            ? { refImageCount: input.referenceImages.length }
+            : {}),
+          ...(input.modelId.startsWith("comfyui:")
+            ? { comfyWorkflowId: input.modelId.slice("comfyui:".length) }
+            : {}),
+        },
+      },
+    );
+
+    const taskId = `${documentId}_${createdAt}_${Math.random().toString(36).slice(2, 8)}`;
     const task: Task = {
       taskId,
       documentId,
@@ -715,7 +928,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       status: TASK_STATUS_RUNNING,
       progress: 0,
       estimatedSeconds: input.estimatedSeconds ?? DEFAULT_ESTIMATED_SECONDS,
-      createdAt: Date.now(),
+      createdAt,
       completedAt: null,
       errorMessage: "",
       resultUrls: [],
@@ -746,12 +959,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       registrationStatus: null,
       registrationResult: null,
       lastPlacementSettingsKey: null,
-      targetCount:
-        typeof input.targetCount === "number" &&
-        Number.isFinite(input.targetCount) &&
-        input.targetCount >= 1
-          ? Math.floor(input.targetCount)
-          : 1,
+      targetCount: resolvedTargetCount,
       failedSubtasks:
         typeof input.failedSubtasks === "number" &&
         Number.isFinite(input.failedSubtasks) &&
@@ -759,6 +967,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           ? Math.floor(input.failedSubtasks)
           : 0,
       autoPlacedFirst: Boolean(input.autoPlacedFirst),
+      diagnostics: initialDiagnostics,
     };
 
     session.runningTaskIds = [...(session.runningTaskIds ?? []), taskId];
@@ -767,6 +976,7 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const previousTasks = get().tasks;
     const tasks = pruneTaskHistory({ ...previousTasks, [taskId]: task });
     set({ tasks, sessions });
+    emitNativeTaskTraceLog(taskId, "created", `${input.tabType}:${input.modelId}`);
     revokeRemovedTaskUrls(previousTasks, tasks);
     scheduleTaskHistoryMaintenance(tasks);
 
@@ -985,13 +1195,29 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     const resolvedRegistrationReference =
       registrationReference ?? task.registrationReference;
 
+    const completedAt = Date.now();
+    const nextDiag = appendBoundedTraceEvent(
+      task.diagnostics,
+      {
+        ts: completedAt,
+        stage: "complete",
+        durationMs: Math.max(0, completedAt - task.createdAt),
+        meta: { count: finalResultUrls.length },
+      },
+      {
+        patch: {
+          outputCount: finalResultUrls.length,
+        },
+      },
+    );
+
     const updated: Task = {
       ...task,
       status: TASK_STATUS_COMPLETED,
       checkpoint: undefined,
       interrupted: false,
       progress: 100,
-      completedAt: Date.now(),
+      completedAt,
       resultUrls: finalResultUrls,
       selectionBounds: bounds ?? task.selectionBounds,
       hasPendingPlacement: alreadyPlacedOrSelected
@@ -1012,13 +1238,20 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       lastPlacementSettingsKey: alreadyPlacedOrSelected
         ? task.lastPlacementSettingsKey
         : null,
+      diagnostics: nextDiag,
     };
     set({ tasks: { ...get().tasks, [taskId]: updated }, sessions });
+    emitNativeTaskTraceLog(
+      taskId,
+      "complete",
+      `count=${finalResultUrls.length}`,
+      Math.max(0, completedAt - task.createdAt),
+    );
     useTaskLiveStore.getState().clearLiveState(taskId);
     scheduleTaskHistoryMaintenance(get().tasks);
   },
 
-  failTask: (taskId, errorMessage) => {
+  failTask: (taskId, errorMessage, errorObj) => {
     const task = get().tasks[taskId];
     if (!task || task.status !== TASK_STATUS_RUNNING) return;
 
@@ -1030,18 +1263,45 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
       );
       sessions[task.documentId] = { ...session };
     }
+    const completedAt = Date.now();
+    const errPatch = extractTaskErrorPatch(errorObj, errorMessage);
+    const nextDiag = appendBoundedTraceEvent(
+      task.diagnostics,
+      {
+        ts: completedAt,
+        stage: "fail",
+        detail: errPatch.errorCode || "error",
+        durationMs: Math.max(0, completedAt - task.createdAt),
+        meta: {
+          ...(errPatch.httpStatus !== undefined
+            ? { httpStatus: errPatch.httpStatus }
+            : {}),
+          ...(errPatch.comfyErrorNodeType
+            ? { nodeType: errPatch.comfyErrorNodeType }
+            : {}),
+        },
+      },
+      { patch: errPatch },
+    );
     set({
       tasks: {
         ...get().tasks,
         [taskId]: {
           ...task,
           status: TASK_STATUS_FAILED,
-          completedAt: Date.now(),
+          completedAt,
           errorMessage: errorMessage || "",
+          diagnostics: nextDiag,
         },
       },
       sessions,
     });
+    emitNativeTaskTraceLog(
+      taskId,
+      "fail",
+      errPatch.errorCode || (errPatch.httpStatus ? `http_${errPatch.httpStatus}` : "error"),
+      Math.max(0, completedAt - task.createdAt),
+    );
     useTaskLiveStore.getState().clearLiveState(taskId);
     scheduleTaskHistoryMaintenance(get().tasks);
   },
@@ -1061,6 +1321,12 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     }
     const nextCheckpoint =
       task.checkpoint?.engine === "comfyui" ? undefined : task.checkpoint;
+    const completedAt = Date.now();
+    const nextDiag = appendBoundedTraceEvent(task.diagnostics, {
+      ts: completedAt,
+      stage: "cancel",
+      durationMs: Math.max(0, completedAt - task.createdAt),
+    });
     set({
       tasks: {
         ...get().tasks,
@@ -1068,11 +1334,18 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
           ...task,
           status: TASK_STATUS_CANCELLED,
           checkpoint: nextCheckpoint,
-          completedAt: Date.now(),
+          completedAt,
+          diagnostics: nextDiag,
         },
       },
       sessions,
     });
+    emitNativeTaskTraceLog(
+      taskId,
+      "cancel",
+      undefined,
+      Math.max(0, completedAt - task.createdAt),
+    );
     // Evict queued provider subtasks immediately without issuing network requests.
     providerConcurrencyScheduler.cancelTask(taskId);
     useTaskLiveStore.getState().clearLiveState(taskId);
@@ -1097,6 +1370,65 @@ export const useTaskStore = create<TaskStoreState>((set, get) => ({
     notifyTaskRemoved(taskId);
     useTaskLiveStore.getState().clearLiveState(taskId);
     scheduleTaskHistoryMaintenance(tasks);
+  },
+
+  recordTaskEvent: (taskId, stage, options) => {
+    const task = get().tasks[taskId];
+    if (!task) return;
+    const prevTotal = task.diagnostics?.totalEvents ?? 0;
+    const nextDiag = appendBoundedTraceEvent(
+      task.diagnostics,
+      {
+        stage,
+        detail: options?.detail,
+        durationMs: options?.durationMs,
+        meta: options?.meta,
+      },
+      {
+        dedupeSameStage: options?.dedupeSameStage,
+        patch: options?.patch,
+      },
+    );
+    if (
+      nextDiag.totalEvents === prevTotal &&
+      !options?.patch
+    ) {
+      return;
+    }
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: {
+          ...task,
+          diagnostics: nextDiag,
+        },
+      },
+    });
+    if (nextDiag.totalEvents !== prevTotal) {
+      const latest = nextDiag.events[nextDiag.events.length - 1];
+      emitNativeTaskTraceLog(taskId, stage, latest?.detail, latest?.durationMs);
+    }
+    if (task.status !== TASK_STATUS_RUNNING) {
+      scheduleTaskHistoryMaintenance(get().tasks);
+    }
+  },
+
+  updateTaskDiagnostics: (taskId, patch) => {
+    const task = get().tasks[taskId];
+    if (!task) return;
+    const nextDiag = mergeTaskDiagnosticPatch(task.diagnostics, patch);
+    set({
+      tasks: {
+        ...get().tasks,
+        [taskId]: {
+          ...task,
+          diagnostics: nextDiag,
+        },
+      },
+    });
+    if (task.status !== TASK_STATUS_RUNNING) {
+      scheduleTaskHistoryMaintenance(get().tasks);
+    }
   },
 
   setProgress: (taskId, progress) => {
@@ -1447,4 +1779,60 @@ registerPersistedTaskDehydrator((summaries) => {
     useTaskStore.setState({ tasks: nextTasks });
     urlsToRevoke.forEach(revokeBlobUrl);
   }
+});
+
+// Automatically record coarse stage transitions from TaskLiveStore without
+// logging repetitive step/progress ticks.
+onTaskLiveStateChanged((taskId, prev, next) => {
+  const prevStage = prev?.stage;
+  const prevPhase = prev?.phase;
+  const stageChanged = next.stage !== undefined && next.stage !== prevStage;
+  const phaseChanged = next.phase !== undefined && next.phase !== prevPhase;
+  if (!stageChanged && !phaseChanged) return;
+
+  const patch: TaskDiagnosticPatch | undefined = next.providerId
+    ? { providerId: next.providerId }
+    : undefined;
+
+  const effective = next.stage ?? next.phase;
+  if (!effective) return;
+
+  if (effective === "uploading") {
+    recordTaskTrace(taskId, "upload", {
+      detail: "uploading",
+      dedupeSameStage: true,
+      patch,
+    });
+    return;
+  }
+  if (effective === "queued") {
+    const qDetail =
+      typeof next.queuePosition === "number" && next.queuePosition > 0
+        ? `pos:${next.queuePosition}`
+        : "queued";
+    recordTaskTrace(taskId, "queued", {
+      detail: qDetail,
+      dedupeSameStage: true,
+      patch,
+    });
+    return;
+  }
+  if (effective === "downloading") {
+    recordTaskTrace(taskId, "download", {
+      detail: "downloading",
+      dedupeSameStage: true,
+      patch,
+    });
+    return;
+  }
+  recordTaskTrace(taskId, "executing", {
+    detail: next.stage ? `comfy:${next.stage}` : "executing",
+    dedupeSameStage: true,
+    patch,
+  });
+});
+
+registerTaskDiagnosticSink({
+  recordEvent: recordTaskTrace,
+  patchTask: patchTaskDiagnostics,
 });

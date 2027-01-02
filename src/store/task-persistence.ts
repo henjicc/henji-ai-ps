@@ -9,6 +9,10 @@ import {
   type EraseRevealMask,
 } from "../tools/erase/geometry";
 import type { SelectionMask } from "../photoshop/queries/selection";
+import {
+  appendBoundedTraceEvent,
+  normalizePersistedDiagnostics,
+} from "../core/types/task-diagnostic";
 import type { StoredTaskReferenceImage, Task } from "./task-store";
 import { base64ToArrayBuffer } from "../shared/utils";
 import { isDataUrl } from "../core/media/data-url";
@@ -2074,8 +2078,18 @@ export async function loadPersistedTaskHistory(
           persisted.task.failedSubtasks >= 0
             ? persisted.task.failedSubtasks
             : undefined;
+        let restoredDiagnostics = normalizePersistedDiagnostics(
+          persisted.task.diagnostics,
+        );
+        if (persisted.task.status === "running" && restoredDiagnostics) {
+          restoredDiagnostics = appendBoundedTraceEvent(restoredDiagnostics, {
+            stage: "fail",
+            detail: "interrupted_on_restart",
+          });
+        }
         restored[persisted.task.taskId] = {
           ...persisted.task,
+          diagnostics: restoredDiagnostics,
           ...(typeof persisted.task.attachCanvas === "boolean"
             ? { attachCanvas: persisted.task.attachCanvas }
             : { attachCanvas: undefined }),

@@ -6,6 +6,11 @@ import { AiRuntimeError, cancelledError } from "@henjicc/ai-sdk/runtime";
 
 import type { CancelCheck, GenPayload } from "../../core/types";
 import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
+import {
+  emitTaskDiagnosticPatch,
+  emitTaskTraceEvent,
+  extractTaskErrorPatch,
+} from "../../core/types/task-diagnostic";
 import { getApiKey, isProviderEnabled } from "../storage";
 import { createPhotoshopGenerationClient } from "./application-profile";
 import {
@@ -206,7 +211,10 @@ export class SdkGenerationBridge {
     this.onIdle?.();
   }
 
-  private createTaskExecution(): {
+  private createTaskExecution(
+    requestId: string,
+    onHttpStatus: (status: number) => void,
+  ): {
     client: GenerationClient;
     credentials?: ScopedCredentialReader;
     ownedClient: boolean;
@@ -215,8 +223,31 @@ export class SdkGenerationBridge {
       const credentials = createScopedCredentialReader(
         this.runtimeDependencies.readGenerationCredential,
       );
+      const baseFetcher = this.runtimeDependencies.fetcher;
+      const instrumentedFetcher: UxpFetch = async (url, init) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        const isUpload =
+          (method === "POST" || method === "PUT") &&
+          ((typeof FormData !== "undefined" &&
+            init?.body instanceof FormData) ||
+            init?.body instanceof ArrayBuffer ||
+            ArrayBuffer.isView(init?.body) ||
+            /\/upload/i.test(url));
+        if (isUpload) {
+          emitTaskTraceEvent(requestId, "upload", {
+            detail: "media_upload",
+            dedupeSameStage: true,
+          });
+        }
+        const resp = await baseFetcher(url, init);
+        if (typeof resp?.status === "number" && resp.status >= 100) {
+          onHttpStatus(resp.status);
+        }
+        return resp;
+      };
       const runtime = createUxpRuntimeContext({
         ...this.runtimeDependencies,
+        fetcher: instrumentedFetcher,
         readGenerationCredential: credentials.read,
       });
       return {
@@ -247,7 +278,17 @@ export class SdkGenerationBridge {
     }
 
     const providerId = resolveProviderIdForSdkModel(binding.sdkModelId);
-    const { client, credentials, ownedClient } = this.createTaskExecution();
+    let lastHttpStatus: number | undefined;
+    let lastErrorHttpStatus: number | undefined;
+    const { client, credentials, ownedClient } = this.createTaskExecution(
+      request.requestId,
+      (status) => {
+        lastHttpStatus = status;
+        if (status >= 400) {
+          lastErrorHttpStatus = status;
+        }
+      },
+    );
     const taskCredentialReader: GenerationCredentialReader | undefined =
       credentials?.read;
 
@@ -365,6 +406,14 @@ export class SdkGenerationBridge {
           activeSdkTaskId = request.resume.taskId;
           handle.taskId = activeSdkTaskId;
           assertExecutionActive();
+          emitTaskTraceEvent(request.requestId, "polling", {
+            detail: "resume",
+            dedupeSameStage: true,
+            patch: {
+              ...(providerId ? { providerId } : {}),
+              providerTaskId: request.resume.taskId,
+            },
+          });
           const completed = await client.continuePolling({
             modelId: binding.sdkModelId,
             taskId: request.resume.taskId,
@@ -382,11 +431,36 @@ export class SdkGenerationBridge {
         }
 
         assertExecutionActive();
+        if (
+          Array.isArray(request.payload._imagesToUpload) &&
+          request.payload._imagesToUpload.length > 0
+        ) {
+          emitTaskTraceEvent(request.requestId, "upload", {
+            detail: "inputs",
+            dedupeSameStage: true,
+            meta: { count: request.payload._imagesToUpload.length },
+          });
+        }
+        emitTaskTraceEvent(request.requestId, "submit", {
+          detail: binding.sdkModelId,
+          dedupeSameStage: true,
+          patch: {
+            ...(providerId ? { providerId } : {}),
+          },
+        });
         const created = await client.generate({
           modelId: binding.sdkModelId,
           params,
           requestId: request.requestId,
         });
+        if (created.taskId?.trim()) {
+          emitTaskDiagnosticPatch(request.requestId, {
+            providerTaskId: created.taskId.trim(),
+            ...(lastHttpStatus !== undefined
+              ? { httpStatus: lastHttpStatus }
+              : {}),
+          });
+        }
         if (created.status === "completed" || created.status === "failed") {
           assertExecutionActive();
           resultUrls(created);
@@ -436,6 +510,10 @@ export class SdkGenerationBridge {
         }
 
         assertExecutionActive();
+        emitTaskTraceEvent(request.requestId, "polling", {
+          detail: "async",
+          dedupeSameStage: true,
+        });
         const completed = await client.continuePolling({
           modelId: binding.sdkModelId,
           taskId: created.taskId,
@@ -458,6 +536,14 @@ export class SdkGenerationBridge {
       return await Promise.race([operationPromise, invalidationPromise]);
     } catch (error) {
       if (invalidatedReason === "timeout") {
+        emitTaskDiagnosticPatch(request.requestId, {
+          ...extractTaskErrorPatch(error),
+          ...(lastErrorHttpStatus !== undefined
+            ? { httpStatus: lastErrorHttpStatus }
+            : lastHttpStatus !== undefined
+              ? { httpStatus: lastHttpStatus }
+              : {}),
+        });
         throw error;
       }
       if (
@@ -468,6 +554,15 @@ export class SdkGenerationBridge {
       ) {
         throw cancelledError(request.requestId);
       }
+      const errPatch = extractTaskErrorPatch(error);
+      if (errPatch.httpStatus === undefined) {
+        if (lastErrorHttpStatus !== undefined) {
+          errPatch.httpStatus = lastErrorHttpStatus;
+        } else if (lastHttpStatus !== undefined) {
+          errPatch.httpStatus = lastHttpStatus;
+        }
+      }
+      emitTaskDiagnosticPatch(request.requestId, errPatch);
       throw error;
     } finally {
       clearTimers();

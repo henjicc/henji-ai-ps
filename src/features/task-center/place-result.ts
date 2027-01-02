@@ -1,3 +1,8 @@
+import {
+  buildPlacementFailureTraceOptions,
+  type TaskTraceEmitOptions,
+  type TaskTraceStage,
+} from "../../core/types/task-diagnostic";
 import { chooseFitModeForMedia } from "../../core/media/image-inspection";
 import { AsyncMutex } from "../../core/scheduler/provider-concurrency";
 import {
@@ -27,6 +32,7 @@ import {
 import {
   beginTaskPlacement,
   endTaskPlacement,
+  recordTaskTrace,
   useTaskStore,
   getActiveDocumentId,
   TASK_STATUS_COMPLETED,
@@ -1564,6 +1570,33 @@ function createTaskRemovedCancelCheck(taskId: string): () => boolean {
   };
 }
 
+function safeRecordTaskTrace(
+  taskId: string,
+  stage: TaskTraceStage,
+  options?: TaskTraceEmitOptions,
+): void {
+  if (typeof recordTaskTrace === "function") {
+    recordTaskTrace(taskId, stage, options);
+  }
+}
+
+function hasPriorTaskPlacement(task: Task): boolean {
+  return (
+    task.diagnostics?.lastPlacementStatus !== undefined ||
+    task.lastPlacedLayerId != null ||
+    task.lastPlacedArtboardId != null ||
+    task.placedDocumentId != null
+  );
+}
+
+function isPlacementCancelError(
+  error: unknown,
+  isCancelled?: () => boolean,
+): boolean {
+  if (isCancelled?.()) return true;
+  return error instanceof Error && error.message === "Cancelled";
+}
+
 /**
  * Serialized multi-semantic placement entry for ComfyUI tasks, shared by
  * auto-placement and Task Center tool placement.
@@ -1575,6 +1608,8 @@ export function placeComfyTaskResult(
     selectedUrl?: string;
     urlIndex?: number;
     isCancelled?: () => boolean;
+    trigger?: "auto" | "manual";
+    skipTrace?: boolean;
   } = {},
 ): Promise<PlaceComfyOutputsResult> {
   const isTaskRemoved = createTaskRemovedCancelCheck(task.taskId);
@@ -1602,25 +1637,74 @@ export function placeComfyTaskResult(
   const queued = previous
     .catch(() => undefined)
     .then(() =>
-      globalPlacementChain.runExclusive(() => {
+      globalPlacementChain.runExclusive(async () => {
         if (options.isCancelled?.()) throw new Error("Cancelled");
         const state = useTaskStore.getState?.();
         if (state && !state.tasks[task.taskId]) {
           throw new Error("Task was removed");
         }
         const current = state?.tasks[task.taskId] ?? task;
-        return executeComfyResultPlacement(
-          current,
-          options.selectedUrl,
-          updatePlacement,
-          {
-            isCancelled,
-            skipIfUnchanged: false,
-            ...(options.urlIndex !== undefined
-              ? { urlIndex: options.urlIndex }
-              : {}),
-          },
-        );
+        const trigger = options.trigger ?? "manual";
+        const action = trigger === "auto" ? "comfy_auto" : "comfy";
+        const shouldTrace = !options.skipTrace;
+        if (shouldTrace && trigger !== "auto" && hasPriorTaskPlacement(current)) {
+          safeRecordTaskTrace(current.taskId, "retry", {
+            detail: "place_comfy",
+          });
+        }
+        const placeStart = Date.now();
+        if (shouldTrace) {
+          safeRecordTaskTrace(current.taskId, "place", {
+            detail: `${action}:start`,
+          });
+        }
+        try {
+          const placed = await executeComfyResultPlacement(
+            current,
+            options.selectedUrl,
+            updatePlacement,
+            {
+              isCancelled,
+              skipIfUnchanged: false,
+              ...(options.urlIndex !== undefined
+                ? { urlIndex: options.urlIndex }
+                : {}),
+            },
+          );
+          if (shouldTrace) {
+            safeRecordTaskTrace(current.taskId, "place", {
+              detail: `${action}:ok`,
+              durationMs: Math.max(0, Date.now() - placeStart),
+              meta: { count: placed.placed.length },
+              patch: {
+                lastPlacementStatus: "succeeded",
+                lastPlacementAction: action,
+                lastPlacementAt: Date.now(),
+              },
+            });
+          }
+          return placed;
+        } catch (error) {
+          if (shouldTrace) {
+            if (isPlacementCancelError(error, isCancelled)) {
+              safeRecordTaskTrace(current.taskId, "place", {
+                detail: `${action}:cancelled`,
+                durationMs: Math.max(0, Date.now() - placeStart),
+              });
+            } else {
+              safeRecordTaskTrace(
+                current.taskId,
+                "place",
+                buildPlacementFailureTraceOptions(
+                  action,
+                  error,
+                  Date.now() - placeStart,
+                ),
+              );
+            }
+          }
+          throw error;
+        }
       }),
     );
   const tracked = queued.finally(() => {
@@ -1905,6 +1989,7 @@ async function executeResultPlacement(
             ...(executionContext !== undefined ? { executionContext } : {}),
           };
 
+          const alignStart = Date.now();
           const outcome =
             prePlacementPlan?.mode === "in_memory"
               ? await applyPrePlacementPlanToLayer({
@@ -1929,6 +2014,19 @@ async function executeResultPlacement(
                   preDecodeMs: prePlacementPlan?.timing.decodeMs,
                   isCancelled,
                 });
+          safeRecordTaskTrace(task.taskId, "align_color", {
+            detail:
+              prePlacementPlan?.mode === "in_memory"
+                ? "in_memory"
+                : "ps_fallback",
+            durationMs: Math.max(0, Date.now() - alignStart),
+            meta: {
+              ...(outcome.registrationStatus
+                ? { status: outcome.registrationStatus }
+                : {}),
+              colorCorrection: currentSettings.colorCorrectionEnabled,
+            },
+          });
           registrationStatus = outcome.registrationStatus;
           registrationResult = outcome.registrationResult;
           if (effectiveMaskMode !== "none") {
@@ -1960,9 +2058,38 @@ async function executeResultPlacement(
       ? {
           onMediaInspected: (media: PlacedMediaInfo) => {
             inspectedMedia = media;
+            safeRecordTaskTrace(task.taskId, "decode", {
+              detail: media.format || "image",
+              dedupeSameStage: true,
+              patch: {
+                ...(typeof media.width === "number" && media.width > 0
+                  ? { outputWidth: media.width }
+                  : {}),
+                ...(typeof media.height === "number" && media.height > 0
+                  ? { outputHeight: media.height }
+                  : {}),
+              },
+            });
           },
           prepareBeforeModal: async (payload: PreparedPlacementMedia) => {
             if (isCancelled?.()) throw new Error("Cancelled");
+            safeRecordTaskTrace(task.taskId, "decode", {
+              detail: payload.media.format || "image",
+              dedupeSameStage: true,
+              patch: {
+                ...(typeof payload.media.width === "number" &&
+                payload.media.width > 0
+                  ? { outputWidth: payload.media.width }
+                  : {}),
+                ...(typeof payload.media.height === "number" &&
+                payload.media.height > 0
+                  ? { outputHeight: payload.media.height }
+                  : {}),
+                ...(payload.bytes?.byteLength > 0
+                  ? { outputBytes: payload.bytes.byteLength }
+                  : {}),
+              },
+            });
             if (payload.media.hasMeaningfulAlpha || payload.media.isVector) {
               return;
             }
@@ -2077,7 +2204,10 @@ export function placeResultForTask(
   task: Task,
   url: string,
   updatePlacement: (taskId: string, patch: PlacementPatch) => void,
-  options: { isCancelled?: () => boolean } = {},
+  options: {
+    isCancelled?: () => boolean;
+    trigger?: "auto" | "manual";
+  } = {},
 ): Promise<void> {
   const isTaskRemoved = createTaskRemovedCancelCheck(task.taskId);
   const isCancelled = (): boolean =>
@@ -2091,6 +2221,8 @@ export function placeResultForTask(
     }
   }
 
+  const trigger = options.trigger ?? "manual";
+  const action = trigger === "auto" ? "auto" : "manual";
   const previous = placementQueues.get(task.taskId) ?? Promise.resolve();
   beginTaskPlacement(task.taskId);
   const queued = previous.catch(() => undefined).then(() =>
@@ -2099,9 +2231,48 @@ export function placeResultForTask(
       const state = useTaskStore.getState?.();
       if (state && !state.tasks[task.taskId]) return;
       const current = state?.tasks[task.taskId] ?? task;
-      await executeResultPlacement(current, url, updatePlacement, {
-        isCancelled,
+      if (trigger !== "auto" && hasPriorTaskPlacement(current)) {
+        safeRecordTaskTrace(current.taskId, "retry", { detail: "place" });
+      }
+      const placeStart = Date.now();
+      safeRecordTaskTrace(current.taskId, "place", {
+        detail: `${action}:start`,
+        ...(current.outputDestination
+          ? { meta: { destination: current.outputDestination } }
+          : {}),
       });
+      try {
+        await executeResultPlacement(current, url, updatePlacement, {
+          isCancelled,
+        });
+        safeRecordTaskTrace(current.taskId, "place", {
+          detail: `${action}:ok`,
+          durationMs: Math.max(0, Date.now() - placeStart),
+          patch: {
+            lastPlacementStatus: "succeeded",
+            lastPlacementAction: action,
+            lastPlacementAt: Date.now(),
+          },
+        });
+      } catch (error) {
+        if (isPlacementCancelError(error, isCancelled)) {
+          safeRecordTaskTrace(current.taskId, "place", {
+            detail: `${action}:cancelled`,
+            durationMs: Math.max(0, Date.now() - placeStart),
+          });
+        } else {
+          safeRecordTaskTrace(
+            current.taskId,
+            "place",
+            buildPlacementFailureTraceOptions(
+              action,
+              error,
+              Date.now() - placeStart,
+            ),
+          );
+        }
+        throw error;
+      }
     }),
   );
   const tracked = queued.finally(() => {
@@ -2142,8 +2313,19 @@ export async function autoPlaceFirstResultIfActive(
     return false;
   }
   if (task.deferredHistory) {
-    task = await ensureTaskAssets(taskId);
-    store = useTaskStore.getState?.();
+    try {
+      task = await ensureTaskAssets(taskId);
+      store = useTaskStore.getState?.();
+    } catch (error) {
+      if (!isPlacementCancelError(error, isCancelled)) {
+        safeRecordTaskTrace(
+          taskId,
+          "place",
+          buildPlacementFailureTraceOptions("auto", error, 0),
+        );
+      }
+      throw error;
+    }
   }
   const targetUrl = (firstUrl || task.resultUrls[0] || "").trim();
   if (!targetUrl) return false;
@@ -2166,6 +2348,7 @@ export async function autoPlaceFirstResultIfActive(
   try {
     await placeResultForTask(task, targetUrl, store.updatePlacement, {
       isCancelled,
+      trigger: "auto",
     });
     return true;
   } catch (error) {
@@ -2222,33 +2405,72 @@ export function placeResultToNewArtboard(
           throw new Error("Task was removed");
         }
         const current = state?.tasks[task.taskId] ?? task;
-        if (!current.isOpen) {
-          throw new Error(
-            "Please associate this task with an open document first",
-          );
+        const isCancelled = createTaskRemovedCancelCheck(task.taskId);
+        if (current.diagnostics?.lastPlacementStatus === "failed") {
+          safeRecordTaskTrace(current.taskId, "retry", {
+            detail: "place_artboard",
+          });
         }
-        const placed = await placeImageToNewArtboard({
-          url,
-          documentId: current.documentId,
-          layerName: current.prompt || resolveArtboardBaseName(current),
-          baseName: resolveArtboardBaseName(current),
-          ratioLabel: current.outputAspectRatio
-            ? formatRatioTag(current.outputAspectRatio)
-            : undefined,
-          reuseArtboardId: null,
-          replaceLayerId: null,
-          allowedHttpOrigins:
-            current.toolResult?.kind === "comfyui-outputs"
-              ? getComfyAllowedHttpOrigins()
+        const placeStart = Date.now();
+        safeRecordTaskTrace(current.taskId, "place", {
+          detail: "new_artboard:start",
+        });
+        try {
+          if (!current.isOpen) {
+            throw new Error(
+              "Please associate this task with an open document first",
+            );
+          }
+          const placed = await placeImageToNewArtboard({
+            url,
+            documentId: current.documentId,
+            layerName: current.prompt || resolveArtboardBaseName(current),
+            baseName: resolveArtboardBaseName(current),
+            ratioLabel: current.outputAspectRatio
+              ? formatRatioTag(current.outputAspectRatio)
               : undefined,
-          isCancelled: createTaskRemovedCancelCheck(task.taskId),
-        });
-        // Do NOT overwrite the task's primary `lastPlacedLayerId` / `lastPlacedArtboardId`
-        // so future thumbnail switches never delete or overwrite independent artboards spun off here.
-        updatePlacement(current.taskId, {
-          clearPendingPlacement: true,
-        });
-        return placed;
+            reuseArtboardId: null,
+            replaceLayerId: null,
+            allowedHttpOrigins:
+              current.toolResult?.kind === "comfyui-outputs"
+                ? getComfyAllowedHttpOrigins()
+                : undefined,
+            isCancelled,
+          });
+          // Do NOT overwrite the task's primary `lastPlacedLayerId` / `lastPlacedArtboardId`
+          // so future thumbnail switches never delete or overwrite independent artboards spun off here.
+          updatePlacement(current.taskId, {
+            clearPendingPlacement: true,
+          });
+          safeRecordTaskTrace(current.taskId, "place", {
+            detail: "new_artboard:ok",
+            durationMs: Math.max(0, Date.now() - placeStart),
+            patch: {
+              lastPlacementStatus: "succeeded",
+              lastPlacementAction: "new_artboard",
+              lastPlacementAt: Date.now(),
+            },
+          });
+          return placed;
+        } catch (error) {
+          if (isPlacementCancelError(error, isCancelled)) {
+            safeRecordTaskTrace(current.taskId, "place", {
+              detail: "new_artboard:cancelled",
+              durationMs: Math.max(0, Date.now() - placeStart),
+            });
+          } else {
+            safeRecordTaskTrace(
+              current.taskId,
+              "place",
+              buildPlacementFailureTraceOptions(
+                "new_artboard",
+                error,
+                Date.now() - placeStart,
+              ),
+            );
+          }
+          throw error;
+        }
       }),
     );
   const tracked = queued.finally(() => {
@@ -2289,36 +2511,76 @@ export function spreadAllResultsToArtboards(
           throw new Error("Task was removed");
         }
         const current = state?.tasks[task.taskId] ?? task;
-        if (!current.isOpen) {
-          throw new Error(
-            "Please associate this task with an open document first",
-          );
-        }
-        if (!current.resultUrls.length) {
-          throw new Error("No generated images to spread");
-        }
-        const spread = await spreadImagesToArtboards({
-          urls: current.resultUrls,
-          documentId: current.documentId,
-          baseName: resolveArtboardBaseName(current),
-          ratioLabel: current.outputAspectRatio
-            ? formatRatioTag(current.outputAspectRatio)
-            : undefined,
-          allowedHttpOrigins:
-            current.toolResult?.kind === "comfyui-outputs"
-              ? getComfyAllowedHttpOrigins()
-              : undefined,
-          isCancelled: createTaskRemovedCancelCheck(task.taskId),
-        });
-        const placed = spread.results;
-        if (placed.length > 0) {
-          // Keep the task's primary placement pointer intact so later thumb clicks
-          // do not delete or overwrite the newly spread artboards.
-          updatePlacement(current.taskId, {
-            clearPendingPlacement: true,
+        const isCancelled = createTaskRemovedCancelCheck(task.taskId);
+        if (current.diagnostics?.lastPlacementStatus === "failed") {
+          safeRecordTaskTrace(current.taskId, "retry", {
+            detail: "spread_artboards",
           });
         }
-        return placed;
+        const placeStart = Date.now();
+        safeRecordTaskTrace(current.taskId, "place", {
+          detail: "spread_artboards:start",
+        });
+        try {
+          if (!current.isOpen) {
+            throw new Error(
+              "Please associate this task with an open document first",
+            );
+          }
+          if (!current.resultUrls.length) {
+            throw new Error("No generated images to spread");
+          }
+          const spread = await spreadImagesToArtboards({
+            urls: current.resultUrls,
+            documentId: current.documentId,
+            baseName: resolveArtboardBaseName(current),
+            ratioLabel: current.outputAspectRatio
+              ? formatRatioTag(current.outputAspectRatio)
+              : undefined,
+            allowedHttpOrigins:
+              current.toolResult?.kind === "comfyui-outputs"
+                ? getComfyAllowedHttpOrigins()
+                : undefined,
+            isCancelled,
+          });
+          const placed = spread.results;
+          if (placed.length > 0) {
+            // Keep the task's primary placement pointer intact so later thumb clicks
+            // do not delete or overwrite the newly spread artboards.
+            updatePlacement(current.taskId, {
+              clearPendingPlacement: true,
+            });
+          }
+          safeRecordTaskTrace(current.taskId, "place", {
+            detail: "spread_artboards:ok",
+            durationMs: Math.max(0, Date.now() - placeStart),
+            meta: { count: placed.length },
+            patch: {
+              lastPlacementStatus: "succeeded",
+              lastPlacementAction: "spread_artboards",
+              lastPlacementAt: Date.now(),
+            },
+          });
+          return placed;
+        } catch (error) {
+          if (isPlacementCancelError(error, isCancelled)) {
+            safeRecordTaskTrace(current.taskId, "place", {
+              detail: "spread_artboards:cancelled",
+              durationMs: Math.max(0, Date.now() - placeStart),
+            });
+          } else {
+            safeRecordTaskTrace(
+              current.taskId,
+              "place",
+              buildPlacementFailureTraceOptions(
+                "spread_artboards",
+                error,
+                Date.now() - placeStart,
+              ),
+            );
+          }
+          throw error;
+        }
       }),
     );
   const tracked = queued.finally(() => {

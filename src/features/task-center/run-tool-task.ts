@@ -11,6 +11,7 @@ import {
   getCurrentDocumentContext,
   useTaskStore,
   isTaskCancellationRequested,
+  recordTaskTrace,
   releaseTaskCancellationRequest,
   TASK_STATUS_RUNNING,
 } from "../../store/task-store";
@@ -165,6 +166,11 @@ export async function runToolTask<T>(options: {
         });
         await captureAcquired;
 
+        const captureStart = Date.now();
+        recordTaskTrace(task.taskId, "capture", {
+          detail: options.kind,
+          dedupeSameStage: true,
+        });
         try {
           if (isCancelled()) throw new Error("Cancelled");
           return await options.generate({
@@ -178,6 +184,18 @@ export async function runToolTask<T>(options: {
                 useTaskStore
                   .getState()
                   .setToolResult(task.taskId, capturedResult);
+                recordTaskTrace(task.taskId, "capture", {
+                  detail: "done",
+                  durationMs: Math.max(0, Date.now() - captureStart),
+                  patch: {
+                    ...(capturedResult.source.width
+                      ? { inputWidth: capturedResult.source.width }
+                      : {}),
+                    ...(capturedResult.source.height
+                      ? { inputHeight: capturedResult.source.height }
+                      : {}),
+                  },
+                });
               } finally {
                 safeReleaseCapture();
                 markReadyToDetach();
@@ -210,6 +228,7 @@ export async function runToolTask<T>(options: {
         .failTask(
           task.taskId,
           error instanceof Error ? error.message : String(error),
+          error,
         );
     throw error;
   } finally {

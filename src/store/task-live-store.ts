@@ -3,6 +3,23 @@ import type { TaskLiveState } from "../core/types/comfyui";
 
 export type { TaskLiveState };
 
+type LiveStateChangeListener = (
+  taskId: string,
+  prev: TaskLiveState | undefined,
+  next: TaskLiveState,
+) => void;
+
+const liveStateListeners = new Set<LiveStateChangeListener>();
+
+export function onTaskLiveStateChanged(
+  listener: LiveStateChangeListener,
+): () => void {
+  liveStateListeners.add(listener);
+  return () => {
+    liveStateListeners.delete(listener);
+  };
+}
+
 export interface TaskLiveStoreState {
   byTaskId: Record<string, TaskLiveState>;
   setLiveState: (taskId: string, patch: Partial<TaskLiveState>) => void;
@@ -51,6 +68,13 @@ export const useTaskLiveStore = create<TaskLiveStoreState>((set, get) => ({
         [taskId]: merged,
       },
     });
+    for (const listener of liveStateListeners) {
+      try {
+        listener(taskId, prev, merged);
+      } catch {
+        // Ignore diagnostic listener errors.
+      }
+    }
   },
 
   clearLiveState: (taskId) => {

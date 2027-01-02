@@ -1,5 +1,13 @@
 import { ModelManager } from "../../../core/models/model-manager";
+import {
+  buildPlacementFailureTraceOptions,
+  extractSafeTaskParams,
+  sanitizeDiagnosticText,
+} from "../../../core/types/task-diagnostic";
 import type { CreateControls } from "../../../features/create/use-cases/run-create-generation";
+import { getLastComfyTelemetrySnapshot } from "../../../infrastructure/comfyui/runtime";
+import { getDiagnosticEntries } from "../../../infrastructure/diagnostics/ring-buffer";
+import { useTaskLiveStore } from "../../../store/task-live-store";
 import { resumeGenerationTask } from "../../../features/task-center/generation-lifecycle";
 import {
   placeResultForTask,
@@ -28,6 +36,7 @@ import {
   TASK_STATUS_RUNNING,
   activateDocument,
   initializeTaskHistoryPersistence,
+  recordTaskTrace,
   useTaskStore,
 } from "../../../store/task-store";
 import type {
@@ -35,6 +44,7 @@ import type {
   CancelManyTasksRpcResult,
   PlaceToolResultArgs,
   SerializedTaskReferenceImage,
+  TaskDiagnosticContextResult,
 } from "../../protocol";
 import { connectedWebViews, emitToast, sendTo } from "../connection";
 import { resolvePreviewUrl } from "../serializers";
@@ -43,11 +53,28 @@ import type { RpcHandlers } from "./types";
 
 let applyTaskSeq = 0;
 
+async function ensureTaskAssetsForPlacement(
+  taskId: string,
+  action: string,
+): Promise<void> {
+  const start = Date.now();
+  try {
+    await ensureTaskAssets(taskId);
+  } catch (error) {
+    recordTaskTrace(
+      taskId,
+      "place",
+      buildPlacementFailureTraceOptions(action, error, Date.now() - start),
+    );
+    throw error;
+  }
+}
+
 export const tasksRpcHandlers: RpcHandlers = {
   "tasks.placeToNewArtboard": async (args) => {
     const taskId = String(args?.taskId ?? "");
     if (!taskId || !useTaskStore.getState().tasks[taskId]) return null;
-    await ensureTaskAssets(taskId);
+    await ensureTaskAssetsForPlacement(taskId, "new_artboard");
     const task = useTaskStore.getState().tasks[taskId];
     if (!task) return null;
     const idx = Number(args?.urlIndex ?? 0);
@@ -74,7 +101,7 @@ export const tasksRpcHandlers: RpcHandlers = {
   "tasks.spreadToArtboards": async (args) => {
     const taskId = String(args?.taskId ?? "");
     if (!taskId || !useTaskStore.getState().tasks[taskId]) return null;
-    await ensureTaskAssets(taskId);
+    await ensureTaskAssetsForPlacement(taskId, "spread_artboards");
     const task = useTaskStore.getState().tasks[taskId];
     if (!task) return null;
     try {
@@ -100,7 +127,7 @@ export const tasksRpcHandlers: RpcHandlers = {
   "tasks.placeResult": async (args) => {
     const taskId = String(args?.taskId ?? "");
     if (!taskId || !useTaskStore.getState().tasks[taskId]) return null;
-    await ensureTaskAssets(taskId);
+    await ensureTaskAssetsForPlacement(taskId, "manual");
     const task = useTaskStore.getState().tasks[taskId];
     if (!task) return null;
     const idx = Number(args?.urlIndex ?? 0);
@@ -398,5 +425,166 @@ export const tasksRpcHandlers: RpcHandlers = {
       await persistTaskHistoryImmediately(useTaskStore.getState().tasks);
     }
     return null;
+  },
+  "tasks.getDiagnosticContext": async (args) => {
+    const taskId = String(args?.taskId ?? "").trim();
+    if (!taskId) return null;
+    const task = useTaskStore.getState().tasks[taskId];
+    if (!task) return null;
+
+    const model = ModelManager.getModel(task.modelId);
+    const inferredProviderId =
+      task.diagnostics?.providerId ||
+      model?.providerId ||
+      (task.modelId.startsWith("comfyui:")
+        ? "comfyui"
+        : task.modelId.startsWith("ext:")
+          ? task.modelId.split(":").slice(0, 2).join(":")
+          : task.modelId.split("-")[0] || "unknown");
+    const providerName = model?.provider || inferredProviderId;
+
+    const rawLive =
+      task.status === TASK_STATUS_RUNNING
+        ? useTaskLiveStore.getState().byTaskId[taskId]
+        : undefined;
+    const liveState = rawLive
+      ? {
+          ...(rawLive.phase ? { phase: rawLive.phase } : {}),
+          ...(rawLive.stage ? { stage: rawLive.stage } : {}),
+          ...(rawLive.progress !== undefined
+            ? { progress: rawLive.progress }
+            : {}),
+          ...(rawLive.queuePosition !== undefined
+            ? { queuePosition: rawLive.queuePosition }
+            : {}),
+          ...(rawLive.currentNodeTitle
+            ? { currentNodeTitle: rawLive.currentNodeTitle }
+            : {}),
+          ...(rawLive.step !== undefined ? { step: rawLive.step } : {}),
+          ...(rawLive.maxSteps !== undefined
+            ? { maxSteps: rawLive.maxSteps }
+            : {}),
+          ...(rawLive.providerId ? { providerId: rawLive.providerId } : {}),
+          ...(rawLive.activeSlots !== undefined
+            ? { activeSlots: rawLive.activeSlots }
+            : {}),
+          ...(rawLive.queuedSlots !== undefined
+            ? { queuedSlots: rawLive.queuedSlots }
+            : {}),
+          ...(rawLive.completedCount !== undefined
+            ? { completedCount: rawLive.completedCount }
+            : {}),
+          ...(rawLive.failedCount !== undefined
+            ? { failedCount: rawLive.failedCount }
+            : {}),
+          ...(rawLive.targetCount !== undefined
+            ? { targetCount: rawLive.targetCount }
+            : {}),
+        }
+      : undefined;
+
+    const rawNeg =
+      typeof task.generationOptions?.negativePrompt === "string"
+        ? task.generationOptions.negativePrompt
+        : "";
+    const bounds = task.originalSelectionBounds ?? task.selectionBounds;
+    const isComfy =
+      inferredProviderId === "comfyui" ||
+      task.modelId.startsWith("comfyui:") ||
+      task.toolResult?.kind === "comfyui-outputs" ||
+      task.checkpoint?.engine === "comfyui";
+
+    const diagnostics = task.diagnostics ? { ...task.diagnostics } : undefined;
+    if (diagnostics) {
+      if (
+        !diagnostics.outputWidth &&
+        task.toolResult?.kind === "comfyui-outputs"
+      ) {
+        const firstOut = task.toolResult.outputs.find(
+          (o) => typeof o.width === "number" && o.width > 0,
+        );
+        if (firstOut?.width) diagnostics.outputWidth = firstOut.width;
+        if (firstOut?.height) diagnostics.outputHeight = firstOut.height;
+      }
+      if (
+        !diagnostics.outputWidth &&
+        task.toolResult?.kind === "layer-decomposition"
+      ) {
+        const firstLayer = task.toolResult.stack?.outputs?.[0];
+        if (firstLayer?.width) diagnostics.outputWidth = firstLayer.width;
+        if (firstLayer?.height) diagnostics.outputHeight = firstLayer.height;
+      }
+      if (!diagnostics.comfyPromptId && task.checkpoint?.engine === "comfyui") {
+        diagnostics.comfyPromptId = task.checkpoint.taskId;
+      }
+      if (!diagnostics.providerTaskId && task.checkpoint?.taskId) {
+        diagnostics.providerTaskId = task.checkpoint.taskId;
+      }
+    }
+
+    const windowStart = task.createdAt - 5_000;
+    const windowEnd = (task.completedAt ?? Date.now()) + 15_000;
+    const ringEntries = getDiagnosticEntries()
+      .filter((entry) => {
+        const ts = Date.parse(entry.ts);
+        return Number.isFinite(ts) && ts >= windowStart && ts <= windowEnd;
+      })
+      .slice(-30);
+
+    const result: TaskDiagnosticContextResult = {
+      taskId: task.taskId,
+      tabType: task.tabType,
+      ...(task.attachCanvas !== undefined
+        ? { attachCanvas: task.attachCanvas }
+        : {}),
+      modelId: task.modelId,
+      ...(model?.name ? { modelName: model.name } : {}),
+      providerId: inferredProviderId,
+      ...(providerName ? { providerName } : {}),
+      status: task.status,
+      ...(task.stage ? { stage: task.stage } : {}),
+      progress: task.progress,
+      createdAt: task.createdAt,
+      completedAt: task.completedAt,
+      ...(task.interrupted ? { interrupted: true } : {}),
+      hasCheckpoint: Boolean(task.checkpoint),
+      ...(task.checkpoint
+        ? { checkpointEngine: task.checkpoint.engine ?? "sdk" }
+        : {}),
+      targetCount: task.targetCount ?? 1,
+      failedSubtasks: task.failedSubtasks ?? 0,
+      resultCount: task.resultUrls.length,
+      promptChars: typeof task.prompt === "string" ? task.prompt.length : 0,
+      ...(rawNeg ? { negativePromptChars: rawNeg.length } : {}),
+      safeParams: extractSafeTaskParams(task.generationOptions),
+      ...(liveState ? { liveState } : {}),
+      ...(task.toolResult?.kind ? { toolResultKind: task.toolResult.kind } : {}),
+      errorMessage: sanitizeDiagnosticText(task.errorMessage || "", 800, true),
+      ...(typeof task.documentWidth === "number"
+        ? { documentWidth: task.documentWidth }
+        : {}),
+      ...(typeof task.documentHeight === "number"
+        ? { documentHeight: task.documentHeight }
+        : {}),
+      ...(bounds
+        ? {
+            selectionWidth: Math.round(bounds.width),
+            selectionHeight: Math.round(bounds.height),
+          }
+        : {}),
+      ...(task.outputDestination
+        ? { outputDestination: task.outputDestination }
+        : {}),
+      ...(task.outputAspectRatio
+        ? { outputAspectRatio: task.outputAspectRatio }
+        : {}),
+      ...(task.maskMode ? { maskMode: task.maskMode } : {}),
+      ...(Number.isFinite(task.feather) ? { feather: task.feather } : {}),
+      hasTrace: Boolean(diagnostics && diagnostics.events.length > 0),
+      ...(diagnostics ? { diagnostics } : {}),
+      ...(isComfy ? { comfySummary: getLastComfyTelemetrySnapshot() } : {}),
+      ...(ringEntries.length > 0 ? { ringEntries } : {}),
+    };
+    return result;
   },
 };

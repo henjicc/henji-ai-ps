@@ -19,6 +19,11 @@ import {
 } from "../../core/types/comfyui";
 import { t } from "../../i18n";
 import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
+import {
+  emitTaskDiagnosticPatch,
+  emitTaskTraceEvent,
+  extractTaskErrorPatch,
+} from "../../core/types/task-diagnostic";
 import { sanitizeLogValue } from "../ai-sdk/logger";
 import {
   ComfyClientError,
@@ -1628,6 +1633,7 @@ export class ComfyUiGenerationBridge {
     isCancelled?: CancelCheck,
     onLiveUpdate?: (state: ComfyLiveTaskState) => void,
     caps?: ComfyCapabilities,
+    requestId?: string,
   ): Promise<{ resultUrls: string[]; outputs: ComfyOutputArtifact[] }> {
     if (items.length === 0) {
       throw new ComfyClientError(
@@ -1636,6 +1642,10 @@ export class ComfyUiGenerationBridge {
       );
     }
 
+    const downloadStart = Date.now();
+    let totalBytes = 0;
+    let firstWidth: number | undefined;
+    let firstHeight: number | undefined;
     onLiveUpdate?.({ phase: "downloading", stage: "downloading", progress: 96 });
 
     const resultUrls: string[] = new Array(items.length);
@@ -1664,6 +1674,13 @@ export class ComfyUiGenerationBridge {
           ...(isSvg ? { svg: true } : {}),
           ...(caps ? { caps } : {}),
         });
+        totalBytes += downloaded.bytes.byteLength;
+        if (firstWidth === undefined && (item.width ?? downloaded.width)) {
+          firstWidth = item.width ?? downloaded.width;
+        }
+        if (firstHeight === undefined && (item.height ?? downloaded.height)) {
+          firstHeight = item.height ?? downloaded.height;
+        }
 
         const resolvedFormat: "png" | "svg" | undefined =
           downloaded.mimeType === "image/svg+xml"
@@ -1701,6 +1718,20 @@ export class ComfyUiGenerationBridge {
     };
 
     await Promise.all(Array.from({ length: concurrency }, () => downloadWorker()));
+
+    if (requestId) {
+      emitTaskTraceEvent(requestId, "download", {
+        detail: "comfy_outputs",
+        durationMs: Math.max(0, Date.now() - downloadStart),
+        meta: { count: items.length, bytes: totalBytes },
+        patch: {
+          outputCount: items.length,
+          ...(totalBytes > 0 ? { outputBytes: totalBytes } : {}),
+          ...(firstWidth ? { outputWidth: firstWidth } : {}),
+          ...(firstHeight ? { outputHeight: firstHeight } : {}),
+        },
+      });
+    }
 
     return { resultUrls, outputs };
   }
@@ -1895,12 +1926,26 @@ export class ComfyUiGenerationBridge {
     }
 
     const clientId = `henjicc_${request.requestId.replace(/[^a-zA-Z0-9_-]/g, "_")}_${Date.now().toString(36)}`;
+    emitTaskTraceEvent(request.requestId, "submit", {
+      detail: workflow.id,
+      dedupeSameStage: true,
+      patch: {
+        providerId: "comfyui",
+        comfyWorkflowId: workflow.id,
+      },
+    });
     const submitted = await this.client.submitPrompt(
       config,
       compiledPrompt,
       clientId,
       { isCancelled, caps },
     );
+    emitTaskDiagnosticPatch(request.requestId, {
+      providerId: "comfyui",
+      providerTaskId: submitted.promptId,
+      comfyPromptId: submitted.promptId,
+      comfyWorkflowId: workflow.id,
+    });
 
     if (isCancelled?.()) {
       await this.cancelServerPromptSafely(
@@ -1961,6 +2006,7 @@ export class ComfyUiGenerationBridge {
         },
       );
     } catch (error) {
+      emitTaskDiagnosticPatch(request.requestId, extractTaskErrorPatch(error));
       if (
         (error instanceof ComfyClientError && error.code === "cancelled") ||
         isCancelled?.()
@@ -1985,6 +2031,7 @@ export class ComfyUiGenerationBridge {
       isCancelled,
       onLiveUpdate,
       caps,
+      request.requestId,
     );
 
     return {
@@ -2022,6 +2069,16 @@ export class ComfyUiGenerationBridge {
         "ComfyUI checkpoint is missing prompt_id",
       );
     }
+    if (request.requestId) {
+      emitTaskDiagnosticPatch(request.requestId, {
+        providerId: "comfyui",
+        providerTaskId: promptId,
+        comfyPromptId: promptId,
+        ...(typeof checkpoint.params?.workflowId === "string"
+          ? { comfyWorkflowId: checkpoint.params.workflowId }
+          : {}),
+      });
+    }
 
     const normalizedUrl = normalizeComfyBaseUrl(config.baseUrl);
     const actualFingerprint = computeComfyEndpointFingerprint(
@@ -2058,33 +2115,14 @@ export class ComfyUiGenerationBridge {
         : `henjicc_resume_${Date.now().toString(36)}`;
 
     // 1. Check /history/{promptId} first (might already be complete!)
-    let history = await this.client.getHistory(config, promptId, {
-      isCancelled,
-    });
-
-    if (history && isHistoryCompleteForResume(history)) {
-      if (history.status?.status_str === "error") {
-        throw createHistoryError(history);
-      }
-      const collected = collectOutputsFromHistory(history, outputBindings);
-      const { resultUrls, outputs } = await this.downloadCollectedOutputs(
-        config,
-        collected,
+    let history: ComfyHistoryEntry | null;
+    let runningIds: Set<string>;
+    let pendingIds: Set<string>;
+    try {
+      history = await this.client.getHistory(config, promptId, {
         isCancelled,
-        onLiveUpdate,
-        caps,
-      );
-      return { promptId, resultUrls, outputs };
-    }
+      });
 
-    // 2. Check /queue to verify task is still active before watching
-    const queue = await this.client.getQueue(config, { isCancelled });
-    const runningIds = extractQueuePromptIds(queue.queue_running);
-    const pendingIds = extractQueuePromptIds(queue.queue_pending);
-
-    if (!runningIds.has(promptId) && !pendingIds.has(promptId)) {
-      // Handle race where task finished between getHistory and getQueue
-      history = await this.client.getHistory(config, promptId, { isCancelled });
       if (history && isHistoryCompleteForResume(history)) {
         if (history.status?.status_str === "error") {
           throw createHistoryError(history);
@@ -2096,14 +2134,64 @@ export class ComfyUiGenerationBridge {
           isCancelled,
           onLiveUpdate,
           caps,
+          request.requestId,
         );
         return { promptId, resultUrls, outputs };
       }
 
-      throw new ComfyClientError(
-        "protocol_error",
-        `ComfyUI task ${promptId} is no longer in queue or history`,
-      );
+      // 2. Check /queue to verify task is still active before watching
+      const queue = await this.client.getQueue(config, { isCancelled });
+      runningIds = extractQueuePromptIds(queue.queue_running);
+      pendingIds = extractQueuePromptIds(queue.queue_pending);
+
+      if (!runningIds.has(promptId) && !pendingIds.has(promptId)) {
+        // Handle race where task finished between getHistory and getQueue
+        history = await this.client.getHistory(config, promptId, {
+          isCancelled,
+        });
+        if (history && isHistoryCompleteForResume(history)) {
+          if (history.status?.status_str === "error") {
+            throw createHistoryError(history);
+          }
+          const collected = collectOutputsFromHistory(history, outputBindings);
+          const { resultUrls, outputs } = await this.downloadCollectedOutputs(
+            config,
+            collected,
+            isCancelled,
+            onLiveUpdate,
+            caps,
+            request.requestId,
+          );
+          return { promptId, resultUrls, outputs };
+        }
+
+        throw new ComfyClientError("task_lost", t("comfy_error_task_lost"), {
+          cause: new Error(
+            `ComfyUI task ${promptId} is no longer in queue or history`,
+          ),
+        });
+      }
+    } catch (error) {
+      if (request.requestId) {
+        emitTaskDiagnosticPatch(request.requestId, extractTaskErrorPatch(error));
+      }
+      if (!(error instanceof ComfyClientError && error.code === "cancelled")) {
+        const cause =
+          error instanceof Error &&
+          (error as { cause?: unknown }).cause instanceof Error
+            ? (error as { cause: Error }).cause
+            : undefined;
+        console.warn(
+          "[ComfyUiBridge] resume query failed",
+          sanitizeLogValue({
+            promptId,
+            ...(error instanceof ComfyClientError ? { code: error.code } : {}),
+            error,
+            ...(cause ? { cause } : {}),
+          }),
+        );
+      }
+      throw error;
     }
 
     onLiveUpdate?.({
@@ -2125,6 +2213,9 @@ export class ComfyUiGenerationBridge {
         },
       );
     } catch (error) {
+      if (request.requestId) {
+        emitTaskDiagnosticPatch(request.requestId, extractTaskErrorPatch(error));
+      }
       if (
         isCancelled?.() ||
         (error instanceof ComfyClientError && error.code === "cancelled")
@@ -2149,6 +2240,7 @@ export class ComfyUiGenerationBridge {
       isCancelled,
       onLiveUpdate,
       caps,
+      request.requestId,
     );
 
     return { promptId, resultUrls, outputs };

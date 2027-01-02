@@ -343,7 +343,57 @@ describe("placeToolTaskResult unified mutex import (3.2)", () => {
       expect.objectContaining({
         selectedUrl: "data:image/png;base64,THREE",
         urlIndex: 2,
+        skipTrace: true,
       }),
     );
+  });
+
+  it("records auto tool placement failure without retry while preserving completed task status, then marks manual retry", async () => {
+    seedTask(
+      makeToolTask({
+        taskId: "tool-fail-1",
+        status: "completed",
+        hasPendingPlacement: true,
+        toolResult: {
+          kind: "upscale",
+          source: { documentId: 1, name: "Doc.psd", width: 200, height: 100 },
+          name: "Topaz",
+          destination: "new-document",
+        },
+      }),
+    );
+    mocks.placeUpscaleResult.mockRejectedValueOnce(new Error("未连接 Photoshop"));
+
+    await expect(
+      placeToolTaskResult("tool-fail-1", {
+        destination: "new-document",
+        trigger: "auto",
+      }),
+    ).rejects.toThrow("未连接 Photoshop");
+
+    const failedTask = useTaskStore.getState().tasks["tool-fail-1"];
+    expect(failedTask.status).toBe("completed");
+    expect(failedTask.diagnostics?.lastPlacementStatus).toBe("failed");
+    expect(failedTask.diagnostics?.lastPlacementError).toContain("未连接 Photoshop");
+    expect(failedTask.diagnostics?.lastPlacementStack).toBeTruthy();
+    expect(
+      failedTask.diagnostics?.events.map((e) => `${e.stage}:${e.detail}`),
+    ).toEqual(["place:auto_upscale:start", "place:auto_upscale:failed"]);
+
+    mocks.placeUpscaleResult.mockResolvedValueOnce({ width: 400, height: 200 });
+    await placeToolTaskResult("tool-fail-1", { destination: "new-document" });
+
+    const retriedTask = useTaskStore.getState().tasks["tool-fail-1"];
+    expect(retriedTask.diagnostics?.lastPlacementStatus).toBe("succeeded");
+    expect(retriedTask.diagnostics?.lastPlacementError).toBeUndefined();
+    expect(
+      retriedTask.diagnostics?.events.map((e) => `${e.stage}:${e.detail}`),
+    ).toEqual([
+      "place:auto_upscale:start",
+      "place:auto_upscale:failed",
+      "retry:place_tool",
+      "place:upscale:start",
+      "place:upscale:ok",
+    ]);
   });
 });

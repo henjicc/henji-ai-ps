@@ -8,6 +8,8 @@ import {
   type HenjiWorkflowPackage,
 } from "../../core/types/comfyui";
 import type { GenerationCheckpoint } from "../../core/types/generation-checkpoint";
+import { extractTaskErrorPatch } from "../../core/types/task-diagnostic";
+import { t } from "../../i18n";
 import { ComfyClientError, ComfyUiClient, type ComfyFetch } from "./client";
 import {
   buildEffectivePackageForPreflight,
@@ -1709,5 +1711,98 @@ describe("ComfyUiGenerationBridge", () => {
       resetComfyUiRuntimeForTests();
       uxp.storage = prevStorage;
     }
+  });
+
+  it("localizes resume unreachable and restarted-task-lost errors while preserving raw diagnostic cause and never cancelling on server", async () => {
+    const cancelCalls: string[] = [];
+    const rawNetMsg =
+      'Get "http://127.0.0.1:8188/history/prompt-offline": dial tcp 127.0.0.1:8188: connectex: connection refused';
+
+    const checkpoint: GenerationCheckpoint = {
+      engine: "comfyui",
+      sdkModelId: "comfyui:wf_resume",
+      taskId: "prompt-offline",
+      params: {
+        baseUrl: "http://127.0.0.1:8188",
+        clientId: "cli-resume",
+        workflowId: "wf_resume",
+        outputs: [{ nodeId: "9", role: "generated_layer" }],
+      },
+      providerId: "comfyui",
+      credentialFingerprint: computeComfyEndpointFingerprint(
+        "http://127.0.0.1:8188",
+      ),
+    };
+
+    // 1. Server unreachable during resume -> localized message, raw error preserved in cause & diagnostics.
+    const offlineClient = new ComfyUiClient({
+      fetchImpl: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path.includes("cancel") || path === "/interrupt") {
+          cancelCalls.push(path);
+        }
+        throw new Error(rawNetMsg);
+      },
+      WebSocketImpl: undefined,
+    });
+    const offlineBridge = new ComfyUiGenerationBridge({ client: offlineClient });
+
+    let offlineErr: unknown;
+    try {
+      await offlineBridge.resume({
+        checkpoint,
+        config: { baseUrl: "http://127.0.0.1:8188" },
+      });
+    } catch (err) {
+      offlineErr = err;
+    }
+    expect(offlineErr).toBeInstanceOf(ComfyClientError);
+    expect(offlineErr).toMatchObject({
+      code: "unreachable",
+      message: t("comfy_error_disconnected"),
+    });
+    expect(offlineErr instanceof Error ? offlineErr.message : "").not.toContain(
+      "dial tcp",
+    );
+    const offlineDiag = extractTaskErrorPatch(offlineErr);
+    expect(offlineDiag.errorCode).toBe("unreachable");
+    expect(offlineDiag.errorDetail).toContain("connection refused");
+
+    // 2. Server restarted and task missing from /queue and /history -> localized task_lost error.
+    const restartedClient = new ComfyUiClient({
+      fetchImpl: async (url) => {
+        const path = new URL(String(url)).pathname;
+        if (path.includes("cancel") || path === "/interrupt") {
+          cancelCalls.push(path);
+        }
+        if (path === "/queue") {
+          return jsonResponse({ queue_running: [], queue_pending: [] });
+        }
+        return jsonResponse({});
+      },
+      WebSocketImpl: undefined,
+    });
+    const restartedBridge = new ComfyUiGenerationBridge({
+      client: restartedClient,
+    });
+
+    let lostErr: unknown;
+    try {
+      await restartedBridge.resume({
+        checkpoint,
+        config: { baseUrl: "http://127.0.0.1:8188" },
+      });
+    } catch (err) {
+      lostErr = err;
+    }
+    expect(lostErr).toBeInstanceOf(ComfyClientError);
+    expect(lostErr).toMatchObject({
+      code: "task_lost",
+      message: t("comfy_error_task_lost"),
+    });
+    const lostDiag = extractTaskErrorPatch(lostErr);
+    expect(lostDiag.errorCode).toBe("task_lost");
+    expect(lostDiag.errorDetail).toContain("prompt-offline");
+    expect(cancelCalls).toEqual([]);
   });
 });

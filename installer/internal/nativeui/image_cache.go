@@ -45,6 +45,16 @@ type CachedImage struct {
 	lastUsed int64
 }
 
+// ThumbnailTrace captures the latest thumbnail decode outcome for one task.
+type ThumbnailTrace struct {
+	Ts         int64
+	DurationMs int64
+	Width      int
+	Height     int
+	RawBytes   int64
+	Err        string
+}
+
 // ImageCache asynchronously decodes and caches images (henji-asset://history/, blob:henji/,
 // data:, http(s)://, local files) into MyGo GPU bitmaps with bounded concurrency & LRU eviction.
 type ImageCache struct {
@@ -52,12 +62,13 @@ type ImageCache struct {
 	historyDir string
 	httpClient *http.Client
 
-	mu         sync.Mutex
-	entries    map[string]*CachedImage
-	inFlight   map[string]bool
-	totalBytes int64
-	seq        int64
-	sem        chan struct{}
+	mu          sync.Mutex
+	entries     map[string]*CachedImage
+	inFlight    map[string]bool
+	thumbTraces map[string]ThumbnailTrace
+	totalBytes  int64
+	seq         int64
+	sem         chan struct{}
 
 	version atomic.Uint64
 	onReady func()
@@ -69,12 +80,13 @@ func NewImageCache(rt *jsruntime.Runtime, historyDir string, httpClient *http.Cl
 		httpClient = companion.NewSharedHTTPClient()
 	}
 	return &ImageCache{
-		rt:         rt,
-		historyDir: historyDir,
-		httpClient: httpClient,
-		entries:    map[string]*CachedImage{},
-		inFlight:   map[string]bool{},
-		sem:        make(chan struct{}, 4),
+		rt:          rt,
+		historyDir:  historyDir,
+		httpClient:  httpClient,
+		entries:     map[string]*CachedImage{},
+		inFlight:    map[string]bool{},
+		thumbTraces: map[string]ThumbnailTrace{},
+		sem:         make(chan struct{}, 4),
 	}
 }
 
@@ -141,6 +153,33 @@ func (c *ImageCache) Evict(rawURI string) {
 	c.mu.Unlock()
 }
 
+// ThumbnailTraceForTask returns the recorded thumbnail decode trace for taskID, if any.
+func (c *ImageCache) ThumbnailTraceForTask(taskID string) (ThumbnailTrace, bool) {
+	if c == nil || strings.TrimSpace(taskID) == "" {
+		return ThumbnailTrace{}, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	tr, ok := c.thumbTraces[taskID]
+	return tr, ok
+}
+
+func extractHistoryAssetTaskID(rawURI string) string {
+	if !strings.HasPrefix(rawURI, "henji-asset://history/") {
+		return ""
+	}
+	u, err := url.Parse(rawURI)
+	if err != nil {
+		return ""
+	}
+	name := strings.TrimPrefix(u.Path, "/")
+	idx := strings.Index(name, "_result_")
+	if idx <= 0 {
+		return ""
+	}
+	return name[:idx]
+}
+
 // Clear drops all cached bitmaps (e.g. on memory pressure or shutdown).
 func (c *ImageCache) Clear() {
 	if c == nil {
@@ -158,10 +197,31 @@ func (c *ImageCache) loadAsync(key, rawURI string, maxEdge int) {
 		<-c.sem
 	}()
 
+	start := time.Now()
 	entry := c.decodeNow(rawURI, maxEdge)
+	durMs := time.Since(start).Milliseconds()
+	taskIDHint := extractHistoryAssetTaskID(rawURI)
 
 	c.mu.Lock()
 	delete(c.inFlight, key)
+	if taskIDHint != "" {
+		if len(c.thumbTraces) >= 120 {
+			for k := range c.thumbTraces {
+				delete(c.thumbTraces, k)
+				break
+			}
+		}
+		tr := ThumbnailTrace{
+			Ts:         time.Now().UnixMilli(),
+			DurationMs: durMs,
+			Width:      entry.Width,
+			Height:     entry.Height,
+		}
+		if entry.Err != nil {
+			tr.Err = entry.Err.Error()
+		}
+		c.thumbTraces[taskIDHint] = tr
+	}
 	c.seq++
 	entry.lastUsed = c.seq
 	if prev, exists := c.entries[key]; exists {

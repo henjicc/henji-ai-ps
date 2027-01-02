@@ -24,6 +24,11 @@ import type {
   DocumentLayerWithThumbnail,
 } from "../photoshop/queries/thumbnails";
 import type { TaskStatus, TabType } from "../store/task-store";
+import type { TaskDiagnosticRecord } from "../core/types/task-diagnostic";
+import type {
+  DiagnosticComfySummary,
+  DiagnosticEntry,
+} from "../infrastructure/diagnostics/ring-buffer";
 import type { CreateControls } from "../features/create/use-cases/run-create-generation";
 import type {
   ArtboardDocumentContext,
@@ -813,6 +818,45 @@ export interface SerializedRecommendedPromptOptCandidate {
   supportsVision: boolean;
   recommended: boolean;
   baseUrl: string;
+}
+
+export interface TaskDiagnosticContextResult {
+  taskId: string;
+  tabType: TabType;
+  attachCanvas?: boolean;
+  modelId: string;
+  modelName?: string;
+  providerId: string;
+  providerName?: string;
+  status: TaskStatus;
+  stage?: string;
+  progress: number;
+  createdAt: number;
+  completedAt: number | null;
+  interrupted?: boolean;
+  hasCheckpoint: boolean;
+  checkpointEngine?: "sdk" | "comfyui";
+  targetCount: number;
+  failedSubtasks: number;
+  resultCount: number;
+  promptChars: number;
+  negativePromptChars?: number;
+  safeParams: Record<string, string | number | boolean>;
+  liveState?: SerializedTaskLiveState;
+  toolResultKind?: string;
+  errorMessage: string;
+  documentWidth?: number;
+  documentHeight?: number;
+  selectionWidth?: number;
+  selectionHeight?: number;
+  outputDestination?: string;
+  outputAspectRatio?: string;
+  maskMode?: string;
+  feather?: number;
+  hasTrace: boolean;
+  diagnostics?: TaskDiagnosticRecord;
+  comfySummary?: DiagnosticComfySummary;
+  ringEntries?: DiagnosticEntry[];
 }
 
 export interface UnifiedSettingsStateResult {

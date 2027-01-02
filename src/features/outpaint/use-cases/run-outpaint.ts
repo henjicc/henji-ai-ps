@@ -68,6 +68,7 @@ import {
   providerConcurrencyScheduler,
   type AsyncMutex,
 } from "../../../core/scheduler/provider-concurrency";
+import { buildPlacementFailureTraceOptions } from "../../../core/types/task-diagnostic";
 import type { CancelCheck, GenerateOptions, Model } from "../../../core/types";
 import type {
   ComfyCapabilities,
@@ -151,6 +152,7 @@ import {
   TAB_OUTPAINT,
   TASK_STATUS_RUNNING,
   isTaskCancellationRequested,
+  recordTaskTrace,
   releaseTaskCancellationRequest,
   useTaskStore,
 } from "../../../store/task-store";
@@ -2140,6 +2142,15 @@ export async function runOutpaintGeneration(
           };
 
     reportProgress(10, "capture");
+    recordTaskTrace(taskId, "capture", {
+      detail: plan.effectiveMode,
+      dedupeSameStage: true,
+      patch: {
+        providerId: providerKey,
+        inputWidth: expandedBounds.width,
+        inputHeight: expandedBounds.height,
+      },
+    });
 
     const forceEnglish =
       !targetModel.isNativeOutpaint &&
@@ -2749,39 +2760,78 @@ export async function runOutpaintGeneration(
 
       checkCancelled();
       reportProgress(stageStartPct + stageSpanPct * 0.72, "place");
+      const stagePlaceStart = Date.now();
+      const placeAction = `outpaint_stage_${stageIdx}`;
+      recordTaskTrace(taskId, "place", {
+        detail: `${placeAction}:start`,
+        meta: { strips: preparedJobs.length },
+      });
 
       // 2c. Place all strip results of this stage serially into Photoshop.
-      for (let i = 0; i < preparedJobs.length; i += 1) {
-        checkCancelled();
-        await refreshLiveArtboardBounds();
-        const prepared = preparedJobs[i];
-        const imageUrl = generatedUrls[i];
-        const liveDocRegion = toDocRect(prepared.job.region);
-        const liveDocPlacementRegion = toDocRect(prepared.localPlacementRect);
-        const layerId = await placeOutpaintStripResult({
-          documentId: canvasCtx.documentId,
-          imageUrl,
-          job: prepared.job,
-          docRegion: liveDocRegion,
-          docPlacementRegion: liveDocPlacementRegion,
-          registrationReference: prepared.registrationReference,
-          layerName: buildStripLayerName(
-            targetModel.name,
-            prepared.job,
-            plan.effectiveMode,
-          ),
-          targetArtboardId,
-          autoAlignmentEnabled,
-          colorCorrectionEnabled,
-          isCancelled,
+      try {
+        for (let i = 0; i < preparedJobs.length; i += 1) {
+          checkCancelled();
+          await refreshLiveArtboardBounds();
+          const prepared = preparedJobs[i];
+          const imageUrl = generatedUrls[i];
+          const liveDocRegion = toDocRect(prepared.job.region);
+          const liveDocPlacementRegion = toDocRect(prepared.localPlacementRect);
+          const layerId = await placeOutpaintStripResult({
+            documentId: canvasCtx.documentId,
+            imageUrl,
+            job: prepared.job,
+            docRegion: liveDocRegion,
+            docPlacementRegion: liveDocPlacementRegion,
+            registrationReference: prepared.registrationReference,
+            layerName: buildStripLayerName(
+              targetModel.name,
+              prepared.job,
+              plan.effectiveMode,
+            ),
+            targetArtboardId,
+            autoAlignmentEnabled,
+            colorCorrectionEnabled,
+            isCancelled,
+          });
+          placedLayerIds.push(layerId);
+          allResultUrls.push(imageUrl);
+          const placedFrac = (i + 1) / preparedJobs.length;
+          reportProgress(
+            stageStartPct + stageSpanPct * (0.72 + 0.28 * placedFrac),
+            "place",
+          );
+        }
+        recordTaskTrace(taskId, "place", {
+          detail: `${placeAction}:ok`,
+          durationMs: Math.max(0, Date.now() - stagePlaceStart),
+          meta: { strips: preparedJobs.length },
+          patch: {
+            lastPlacementStatus: "succeeded",
+            lastPlacementAction: placeAction,
+            lastPlacementAt: Date.now(),
+          },
         });
-        placedLayerIds.push(layerId);
-        allResultUrls.push(imageUrl);
-        const placedFrac = (i + 1) / preparedJobs.length;
-        reportProgress(
-          stageStartPct + stageSpanPct * (0.72 + 0.28 * placedFrac),
-          "place",
-        );
+      } catch (placeError) {
+        if (
+          isCancelled() ||
+          (placeError instanceof Error && placeError.message === "Cancelled")
+        ) {
+          recordTaskTrace(taskId, "place", {
+            detail: `${placeAction}:cancelled`,
+            durationMs: Math.max(0, Date.now() - stagePlaceStart),
+          });
+        } else {
+          recordTaskTrace(
+            taskId,
+            "place",
+            buildPlacementFailureTraceOptions(
+              placeAction,
+              placeError,
+              Date.now() - stagePlaceStart,
+            ),
+          );
+        }
+        throw placeError;
       }
     }
 
@@ -2830,7 +2880,7 @@ export async function runOutpaintGeneration(
       };
     }
     const errorMessage = error instanceof Error ? error.message : String(error);
-    useTaskStore.getState().failTask(taskId, errorMessage);
+    useTaskStore.getState().failTask(taskId, errorMessage, error);
     throw error;
   } finally {
     providerConcurrencyScheduler.cancelTask(taskId);

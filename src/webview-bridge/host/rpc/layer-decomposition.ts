@@ -160,6 +160,7 @@ export const layerDecompositionRpcHandlers: RpcHandlers = {
         activeStage = "import";
         const placed = await placeToolTaskResult(output.taskId, {
           isCancelled: () => isTaskCancellationRequested(output.taskId),
+          trigger: "auto",
         });
         if (lastLayerResult?.taskId === output.taskId) {
           setLastLayerResult(null);
