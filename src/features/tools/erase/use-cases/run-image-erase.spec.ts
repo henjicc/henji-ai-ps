@@ -84,6 +84,7 @@ vi.mock("../../../../store/task-store", () => ({
   }),
   isTaskCancellationRequested: (taskId: string) =>
     mocks.cancelledIds.has(taskId),
+  recordTaskTrace: vi.fn(),
   releaseTaskCancellationRequest: (taskId: string) => {
     mocks.cancelledIds.delete(taskId);
   },
@@ -371,6 +372,7 @@ describe("erase provider & credential precheck (1.3)", () => {
     expect(mocks.failTask).toHaveBeenCalledWith(
       "erase-task-1",
       expect.stringContaining("涂抹"),
+      expect.any(Error),
     );
 
     vi.clearAllMocks();

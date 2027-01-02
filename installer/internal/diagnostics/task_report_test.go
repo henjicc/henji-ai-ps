@@ -393,3 +393,62 @@ func TestBuildTaskReportKeepsTaskLogsWhenTimelineMissing(t *testing.T) {
 		t.Fatalf("expected [TASK] lines to be preserved when only thumbnail event exists:\n%s", reportThumbOnly)
 	}
 }
+
+func TestBuildTaskReportPreservesPSBridgeFailureAfterCompletionAndUnderLogPressure(t *testing.T) {
+	origProbe := probeHostFn
+	probeHostFn = func(context.Context) HostProbe { return HostProbe{} }
+	t.Cleanup(func() { probeHostFn = origProbe })
+
+	now := time.Date(2027, 1, 2, 14, 10, 0, 0, time.Local)
+	created := now.Add(-90 * time.Second).UnixMilli()
+	completed := now.Add(-60 * time.Second).UnixMilli()
+	placedAt := now.Add(-10 * time.Second).UnixMilli()
+
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "companion.log")
+	var lines []string
+	// Emit 120 matching [rpc] lines to exceed maxLogExcerptLines (80).
+	for i := 0; i < 120; i++ {
+		ts := time.UnixMilli(created + int64(i*400)).Format("2006-01-02T15:04:05.000")
+		lines = append(lines, ts+` [INFO] [rpc] poll taskId=7_1700000000_psfail1 seq=`+string(rune('a'+(i%26))))
+	}
+	// Placement fails 50s after task completion (outside completedAt+15s, inside LastPlacementAtMs).
+	psWarnLine := time.UnixMilli(placedAt).Format("2006-01-02T15:04:05.000") +
+		` [WARN] [psbridge] call=domOp op=putLayerMaskFromFile step=reveal_mask line=2063 documentId=7 layerId=42 commandName="Apply Crop & Stitch Reveal Mask" psVersion=26.3.0 err=发生了常规 Photoshop 错误`
+	lines = append(lines, psWarnLine)
+
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatalf("write temp log: %v", err)
+	}
+
+	report := BuildTaskReport(context.Background(), TaskReportInput{
+		Now:                 now,
+		TaskID:              "7_1700000000_psfail1",
+		TabType:             "create",
+		ModelID:             "comfyui:flux-inpaint",
+		Status:              "completed",
+		CreatedAtMs:         created,
+		CompletedAtMs:       &completed,
+		LastPlacementStatus: "failed",
+		LastPlacementAction: "manual",
+		LastPlacementAtMs:   &placedAt,
+		LastPlacementError:  "置入失败: 发生了常规 Photoshop 错误",
+		HasTrace:            true,
+		Events: []TaskTraceEvent{
+			{Ts: created, Stage: "created", Detail: "create"},
+			{Ts: placedAt, Stage: "place", Detail: "manual:failed"},
+		},
+		CompanionLogPath: logPath,
+	})
+
+	for _, want := range []string{
+		"call=domOp op=putLayerMaskFromFile step=reveal_mask line=2063",
+		"documentId=7 layerId=42",
+		`commandName="Apply Crop & Stitch Reveal Mask"`,
+		"psVersion=26.3.0",
+	} {
+		if !strings.Contains(report, want) {
+			t.Errorf("expected preserved [psbridge] warning containing %q in report:\n%s", want, report)
+		}
+	}
+}

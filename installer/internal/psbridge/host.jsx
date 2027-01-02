@@ -3,6 +3,18 @@ $.global.henji = (function () {
     var s = function (id) { return stringIDToTypeID(id); };
     var c = function (id) { return charIDToTypeID(id); };
 
+    var currentStep = "";
+    var currentStepLine = 0;
+
+    function setStep(step) {
+        currentStep = step ? String(step) : "";
+        currentStepLine = 0;
+    }
+
+    function readPsVersion() {
+        try { return app.version ? String(app.version) : ""; } catch (eV) { return ""; }
+    }
+
     var ID_TO_UNIT = {};
     ID_TO_UNIT[c("#Pxl")] = "pixelsUnit";
     ID_TO_UNIT[c("#Prc")] = "percentUnit";
@@ -749,9 +761,12 @@ $.global.henji = (function () {
     }
 
     function runBatchPlayStep(item) {
+        var objName = (item && typeof item._obj === "string" && item._obj) ? item._obj : "unknown";
         if (!item || !item._obj) {
             return {
                 failed: true,
+                obj: objName,
+                line: 0,
                 message: "Missing _obj in batchPlay descriptor",
                 value: { _obj: "error", message: "Missing _obj in batchPlay descriptor", result: -1 }
             };
@@ -789,6 +804,8 @@ $.global.henji = (function () {
             var msg = String(e.message || e);
             return {
                 failed: true,
+                obj: objName,
+                line: (typeof e.line === "number" && e.line > 0) ? e.line : 0,
                 message: msg,
                 value: { _obj: "error", message: msg, result: e.number || -1 }
             };
@@ -804,11 +821,13 @@ $.global.henji = (function () {
 
         if (historyName) {
             if (!descriptors.length) {
+                if (withState) setStep("read_state");
                 return {
                     results: [],
                     state: withState ? fullState() : null
                 };
             }
+            setStep("validate_doc");
             if (!app.documents.length || !app.activeDocument) {
                 throw new Error("没有打开的文档，无法合并历史记录");
             }
@@ -820,15 +839,22 @@ $.global.henji = (function () {
                 results: [],
                 completed: 0,
                 failedIndex: -1,
+                failedObj: "",
+                failLine: 0,
                 failMessage: ""
             };
             var prevJob = $.global.henjiJob;
             $.global.henjiJob = {
                 run: function () {
                     for (var i = 0; i < descriptors.length; i++) {
+                        var dObj = (descriptors[i] && typeof descriptors[i]._obj === "string" && descriptors[i]._obj)
+                            ? descriptors[i]._obj : "unknown";
+                        setStep("step_" + (i + 1) + "/" + descriptors.length + ":" + dObj);
                         var step = runBatchPlayStep(descriptors[i]);
                         if (step.failed) {
                             batchState.failedIndex = i;
+                            batchState.failedObj = step.obj || dObj;
+                            batchState.failLine = step.line || 0;
                             batchState.failMessage = step.message || "batchPlay step failed";
                             throw new Error(batchState.failMessage);
                         }
@@ -851,6 +877,11 @@ $.global.henji = (function () {
                     } catch (eRb) {}
                 }
                 var failIdx = batchState.failedIndex >= 0 ? batchState.failedIndex : batchState.completed;
+                var failObj = batchState.failedObj || ((descriptors[failIdx] && typeof descriptors[failIdx]._obj === "string" && descriptors[failIdx]._obj) ? descriptors[failIdx]._obj : "unknown");
+                currentStep = "step_" + (failIdx + 1) + "/" + descriptors.length + ":" + failObj;
+                if (batchState.failLine > 0) {
+                    currentStepLine = batchState.failLine;
+                }
                 var baseMsg = batchState.failMessage || String(eBatch.message || eBatch);
                 var detail = "batchPlay 第 " + (failIdx + 1) + "/" + descriptors.length + " 步执行失败：" + baseMsg;
                 if (batchState.completed > 0) {
@@ -868,6 +899,7 @@ $.global.henji = (function () {
                     $.global.henjiJob = prevJob;
                 }
             }
+            if (withState) setStep("read_state");
             return {
                 results: batchState.results,
                 state: withState ? fullState() : null
@@ -875,13 +907,37 @@ $.global.henji = (function () {
         }
 
         var results = [];
+        var failedSteps = [];
         for (var j = 0; j < descriptors.length; j++) {
-            results.push(runBatchPlayStep(descriptors[j]).value);
+            var dObj2 = (descriptors[j] && typeof descriptors[j]._obj === "string" && descriptors[j]._obj)
+                ? descriptors[j]._obj : "unknown";
+            setStep("step_" + (j + 1) + "/" + descriptors.length + ":" + dObj2);
+            var stepRes = runBatchPlayStep(descriptors[j]);
+            results.push(stepRes.value);
+            if (stepRes.failed) {
+                failedSteps.push({
+                    index: j + 1,
+                    total: descriptors.length,
+                    obj: stepRes.obj || dObj2,
+                    step: "step_" + (j + 1) + "/" + descriptors.length + ":" + (stepRes.obj || dObj2),
+                    line: stepRes.line || 0,
+                    message: stepRes.message || ""
+                });
+            }
         }
-        return {
+        var out = {
             results: results,
-            state: withState ? fullState() : null
+            state: null
         };
+        if (failedSteps.length > 0) {
+            out.failedSteps = failedSteps;
+            out.psVersion = readPsVersion();
+        }
+        if (withState) {
+            setStep("read_state");
+            out.state = fullState();
+        }
+        return out;
     }
 
     // 当前历史记录的编号。改动选区也会产生新记录，所以编号没变就说明选区没变。
@@ -1280,7 +1336,8 @@ $.global.henji = (function () {
 
     // 一步置入到 t（左、上、右、下）。Photoshop 以选区中心为基准，没有选区时以画布中心为基准，
     // 并按 72 ppi 与文档分辨率的比例放大图片。
-    function placeFile(doc, path, size, t, fitMode) {
+    function placeFile(doc, path, size, t, fitMode, stepBase) {
+        if (stepBase) setStep(stepBase);
         var base = selectionBounds(doc) || [0, 0, px(doc.width), px(doc.height)];
         var scale = 7200 / doc.resolution;
         var tw = t[2] - t[0], th = t[3] - t[1];
@@ -1298,6 +1355,7 @@ $.global.henji = (function () {
             putTransform(d, (t[0] + t[2] - base[0] - base[2]) / 2, (t[1] + t[3] - base[1] - base[3]) / 2, sx, sy);
         });
         // “置入时调整图像大小”等首选项会改变结果，以实际位置为准再校正一次。
+        if (stepBase) setStep(stepBase + "_info");
         var info = smartObjectInfo();
         var r = info.rect;
         var curW = r[2] - r[0], curH = r[3] - r[1];
@@ -1317,6 +1375,7 @@ $.global.henji = (function () {
         if (Math.abs(r[0] - targetLeft) + Math.abs(r[1] - targetTop) + Math.abs(r[2] - targetRight) + Math.abs(r[3] - targetBottom) < 0.05) {
             return info;
         }
+        if (stepBase) setStep(stepBase + "_align");
         run(c("Trnf"), function (d) {
             d.putReference(c("null"), target("layer"));
             putTransform(d,
@@ -1444,28 +1503,41 @@ $.global.henji = (function () {
     }
 
     function loadSelectionFromAlphaFile(doc, maskPath, maskSize, bounds) {
-        placeFile(doc, maskPath, maskSize, bounds, "exact");
+        placeFile(doc, maskPath, maskSize, bounds, "exact", "place_mask");
+        setStep("load_mask_selection");
         selectLayerPixels();
+        setStep("delete_temp_mask_layer");
         run(s("delete"), function (d) { d.putReference(c("null"), target("layer")); });
     }
 
     function placeSteps(doc, args) {
+        setStep("save_selection");
         var t = args.bounds, unchanged = historyId() === args.history;
         // 置入会清除选区，先存成通道，最后还给用户。
         var saved = selectionBounds(doc) ? saveSelection(doc) : null;
+        var stepFailed = false;
         try {
-            placeFile(doc, args.path, args.size, t, "exact");
+            placeFile(doc, args.path, args.size, t, "exact", "place_file");
+            setStep("read_so_rect");
             var rect = smartObjectRect();
             if (args.maskPath) {
-                if (saved && unchanged) doc.selection.load(saved);
-                else { // 选区已变：用采集时的选区。它存在一张图的透明度里，借临时图层载入。
+                if (saved && unchanged) {
+                    setStep("load_saved_selection");
+                    doc.selection.load(saved);
+                } else { // 选区已变：用采集时的选区。它存在一张图的透明度里，借临时图层载入。
                     loadSelectionFromAlphaFile(doc, args.maskPath, [t[2] - t[0], t[3] - t[1]], t);
                 }
+                setStep("reveal_mask");
                 revealSelectionMask();
             }
+            setStep("read_result");
             return { layer: doc.activeLayer.name, rect: rect };
+        } catch (ePlace) {
+            stepFailed = true;
+            throw ePlace;
         } finally {
             if (saved) {
+                if (!stepFailed) setStep("restore_selection");
                 doc.selection.load(saved);
                 saved.remove();
             }
@@ -1474,6 +1546,7 @@ $.global.henji = (function () {
 
     function place(args) {
         return inPixels(function () {
+            setStep("find_doc");
             var doc = findDocument(args.documentId);
             if (app.activeDocument !== doc) app.activeDocument = doc;
             // suspendHistory 只接受源码字符串，用全局变量传参和取结果。
@@ -1494,10 +1567,12 @@ $.global.henji = (function () {
             try { selectLayerById(args.artboardId); } catch (eAb) {}
         }
         var t = args.bounds;
-        var info = placeFile(doc, args.path, args.size, t, args.fitMode || "exact");
+        var info = placeFile(doc, args.path, args.size, t, args.fitMode || "exact", "place_file");
+        setStep("read_layer_id");
         var placedId = activeLayerId();
 
         if (args.maskMode === "hidden") {
+            setStep("hide_all_mask");
             hideAllMask();
             try { deselectAll(); } catch (eD) {}
             try {
@@ -1517,25 +1592,35 @@ $.global.henji = (function () {
             var maskSize = args.maskSize || [maskBounds[2] - maskBounds[0], maskBounds[3] - maskBounds[1]];
             loadSelectionFromAlphaFile(doc, args.maskPath, maskSize, maskBounds);
             if (args.expandPixels && args.expandPixels > 0) {
+                setStep("expand_selection");
                 run(c("Expn"), function (d) {
                     d.putUnitDouble(c("By  "), c("#Pxl"), args.expandPixels);
                     d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), false);
                 });
             }
             if (args.contractPixels && args.contractPixels > 0) {
+                setStep("contract_selection");
                 run(c("Cntc"), function (d) {
                     d.putUnitDouble(c("By  "), c("#Pxl"), args.contractPixels);
                     d.putBoolean(s("selectionModifyEffectAtCanvasBounds"), false);
                 });
             }
+            setStep("select_placed_layer");
             selectLayerById(placedId);
+            setStep("reveal_mask");
             revealSelectionMask();
-            if (args.feather && args.feather > 0) setLayerMaskFeather(args.feather);
+            if (args.feather && args.feather > 0) {
+                setStep("feather_mask");
+                setLayerMaskFeather(args.feather);
+            }
             try { deselectAll(); } catch (eD2) {}
         } else if (args.maskMode === "selection") {
+            setStep("select_placed_layer");
             selectLayerById(placedId);
+            setStep("load_layer_selection");
             selectLayerPixels();
             if (args.feather && args.feather > 0) {
+                setStep("contract_selection");
                 var sb = selectionBounds(doc);
                 var minDim = sb ? Math.min(sb[2] - sb[0], sb[3] - sb[1]) : Math.min(args.bounds[2] - args.bounds[0], args.bounds[3] - args.bounds[1]);
                 var contractBy = Math.min(args.feather * 2, Math.floor(minDim * 0.45));
@@ -1546,13 +1631,18 @@ $.global.henji = (function () {
                     });
                 }
             }
+            setStep("reveal_mask");
             revealSelectionMask();
-            if (args.feather && args.feather > 0) setLayerMaskFeather(args.feather);
+            if (args.feather && args.feather > 0) {
+                setStep("feather_mask");
+                setLayerMaskFeather(args.feather);
+            }
             try { deselectAll(); } catch (eD3) {}
         } else if (args.clearSelection !== false) {
             try { deselectAll(); } catch (eD4) {}
         }
 
+        setStep("finalize_layer");
         selectLayerById(placedId);
         if (args.layerName) {
             try { doc.activeLayer.name = args.layerName; } catch (eNm) {}
@@ -1564,6 +1654,7 @@ $.global.henji = (function () {
             try { deleteLayerById(args.replaceLayerId); } catch (eDel) {}
             try { selectLayerById(placedId); } catch (eResel) {}
         }
+        setStep("read_result");
         return {
             layerId: placedId,
             layerName: doc.activeLayer.name,
@@ -1575,11 +1666,13 @@ $.global.henji = (function () {
 
     // 一步导入整组分层图层：单次 suspendHistory 内建组、批量置入对齐、改名、混色、入组，单步撤销且零中间状态回传。
     function placeLayerStackSteps(doc, args) {
+        setStep("validate_doc");
         if (args.checkDocSize && (px(doc.width) !== args.expectedDocWidth || px(doc.height) !== args.expectedDocHeight)) {
             throw new Error("原文档尺寸已改变，无法按原位置导入图层");
         }
         var items = args.layers || [];
         if (!items.length) throw new Error("Invalid layer stack");
+        setStep("create_group");
         var groupName = String(args.groupName || "图层分离");
         var group = doc.layerSets.add();
         group.name = groupName;
@@ -1606,7 +1699,8 @@ $.global.henji = (function () {
             } else {
                 try { selectLayerById(group.id); } catch (eSelGrp) {}
             }
-            var info = placeFile(doc, item.path, item.size, item.bounds, item.fitMode || "exact");
+            var info = placeFile(doc, item.path, item.size, item.bounds, item.fitMode || "exact", "place_file");
+            setStep("verify_layer_size");
             if (item.expectedNativeWidth > 0 && item.expectedNativeHeight > 0) {
                 var nw = Math.round(info.nativeWidth || item.size[0]);
                 var nh = Math.round(info.nativeHeight || item.size[1]);
@@ -1614,6 +1708,7 @@ $.global.henji = (function () {
                     throw new Error("图层 " + i + " 的实际尺寸与返回数据不一致");
                 }
             }
+            setStep("read_layer_id");
             var lyr = doc.activeLayer;
             var placedId = activeLayerId();
             if (item.name) {
@@ -1642,9 +1737,12 @@ $.global.henji = (function () {
             if (item.maskPath) {
                 var mb = item.maskBounds || item.bounds;
                 var ms = item.maskSize || [Math.max(1, Math.round(mb[2] - mb[0])), Math.max(1, Math.round(mb[3] - mb[1]))];
+                setStep("select_placed_layer");
                 selectLayerById(placedId);
                 loadSelectionFromAlphaFile(doc, item.maskPath, ms, mb);
+                setStep("select_placed_layer");
                 selectLayerById(placedId);
+                setStep("reveal_mask");
                 revealSelectionMask();
                 try { deselectAll(); } catch (eDm) {}
             }
@@ -1670,6 +1768,7 @@ $.global.henji = (function () {
 
     function placeLayerStack(args) {
         return inPixels(function () {
+            setStep("find_doc");
             var prev = app.activeDocument;
             var doc = args.documentId ? findDocument(args.documentId) : app.activeDocument;
             if (!doc) throw new Error("原文档已关闭，无法导入图层");
@@ -1683,6 +1782,7 @@ $.global.henji = (function () {
                 if (prev && prev.id !== doc.id) {
                     try { app.activeDocument = prev; } catch (eP) {}
                 }
+                setStep("read_state");
                 res.state = fullState();
                 return res;
             } catch (eStack) {
@@ -1703,6 +1803,7 @@ $.global.henji = (function () {
 
     function placeCompound(args) {
         return inPixels(function () {
+            setStep("find_doc");
             var prev = app.activeDocument;
             var doc = args.documentId ? findDocument(args.documentId) : app.activeDocument;
             if (!doc) throw new Error("没有打开的文档");
@@ -1717,6 +1818,7 @@ $.global.henji = (function () {
                 if (args.restorePreviousDoc && prev && prev.id !== doc.id) {
                     try { app.activeDocument = prev; } catch (eP) {}
                 }
+                setStep("read_state");
                 res.state = fullState();
                 return res;
             } catch (eComp) {
@@ -2012,6 +2114,7 @@ $.global.henji = (function () {
         }
         if (op === "putSelectionFromFile") {
             return inPixels(function () {
+                setStep("find_doc");
                 var doc = findDocument(args.documentId);
                 if (app.activeDocument !== doc) app.activeDocument = doc;
                 var job = $.global.henjiJob = {
@@ -2022,22 +2125,27 @@ $.global.henji = (function () {
                 try {
                     doc.suspendHistory(args.commandName || "恢复选区", "$.global.henjiJob.run()");
                 } finally { delete $.global.henjiJob; }
+                setStep("read_state");
                 return { ok: true, state: fullState() };
             });
         }
         if (op === "putLayerMaskFromFile") {
             return inPixels(function () {
+                setStep("find_doc");
                 var doc = findDocument(args.documentId);
                 if (app.activeDocument !== doc) app.activeDocument = doc;
                 var job = $.global.henjiJob = {
                     run: function () {
+                        setStep("save_selection");
                         var saved = selectionBounds(doc) ? saveSelection(doc) : null;
                         try {
                             // 先选中目标图层，确保临时蒙版图层落在同一画板内而非其他画板。
                             try { selectLayerById(args.layerId); } catch (ePreSel) {}
                             loadSelectionFromAlphaFile(doc, args.maskPath, args.maskSize, args.bounds);
+                            setStep("select_target_layer");
                             selectLayerById(args.layerId);
                             // 若图层已有蒙版先删旧蒙版再新建
+                            setStep("delete_old_mask");
                             try {
                                 run(s("delete"), function (d) {
                                     var ref = new ActionReference();
@@ -2045,6 +2153,7 @@ $.global.henji = (function () {
                                     d.putReference(c("null"), ref);
                                 });
                             } catch (eNoMask) {}
+                            setStep("reveal_mask");
                             revealSelectionMask();
                             try { deselectAll(); } catch (eDs2) {}
                         } finally {
@@ -2058,6 +2167,7 @@ $.global.henji = (function () {
                 try {
                     doc.suspendHistory(args.commandName || "更新图层蒙版", "$.global.henjiJob.run()");
                 } finally { delete $.global.henjiJob; }
+                setStep("read_state");
                 return { ok: true, state: fullState() };
             });
         }
@@ -2084,9 +2194,22 @@ $.global.henji = (function () {
         call: function (name, args) {
             var dialogs = app.displayDialogs;
             app.displayDialogs = DialogModes.NO;
+            currentStep = "";
+            currentStepLine = 0;
             try { return encode({ ok: api[name](args) }); } catch (e) {
-                return encode({ error: String(e.message || e), line: e.line });
-            } finally { app.displayDialogs = dialogs; }
+                var errLine = currentStepLine > 0 ? currentStepLine : e.line;
+                var errPayload = {
+                    error: String(e.message || e),
+                    line: errLine,
+                    psVersion: readPsVersion()
+                };
+                if (currentStep) errPayload.step = currentStep;
+                return encode(errPayload);
+            } finally {
+                currentStep = "";
+                currentStepLine = 0;
+                app.displayDialogs = dialogs;
+            }
         }
     };
 })();

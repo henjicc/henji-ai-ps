@@ -1081,6 +1081,10 @@ describe("ComfyUiClient", () => {
 
   it("rejects with localized disconnect error after 60s of continuous connection failures and deduplicates poll logs", async () => {
     vi.useFakeTimers();
+    const globalWsSpy = vi.fn(() => {
+      throw new Error("globalThis.WebSocket must not be used when WebSocketImpl is explicitly undefined");
+    });
+    vi.stubGlobal("WebSocket", globalWsSpy);
     try {
       setLanguage("zh");
       const warnSpy = vi.fn();
@@ -1137,7 +1141,9 @@ describe("ComfyUiClient", () => {
       const enErr = classifyNetworkError(new Error(rawMsg), "http://127.0.0.1:8188");
       expect(enErr.message).toBe(t("comfy_error_disconnected"));
       expect(enErr.message).not.toContain("dial tcp");
+      expect(globalWsSpy).not.toHaveBeenCalled();
     } finally {
+      vi.unstubAllGlobals();
       setLanguage("zh");
       vi.useRealTimers();
     }

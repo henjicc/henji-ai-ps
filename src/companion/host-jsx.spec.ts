@@ -29,6 +29,7 @@ interface MockLayerSpec {
 function createHostJsxHarness(opts?: {
   layers?: MockLayerSpec[];
   activeLayerIds?: number[];
+  selectionBounds?: [number, number, number, number];
   onExecuteAction?: (eventId: string, desc: Record<string, unknown>) => Record<string, unknown> | null;
   allowRollback?: boolean;
 }) {
@@ -130,6 +131,12 @@ function createHostJsxHarness(opts?: {
     putReference(k: string, v: MockReference) {
       this.set(k, DescValueType.REFERENCETYPE, v);
     }
+    putPath(k: string, v: unknown) {
+      this.set(k, DescValueType.ALIASTYPE, v);
+    }
+    putClass(k: string, v: string) {
+      this.set(k, DescValueType.CLASSTYPE, v);
+    }
     toPlain(): Record<string, unknown> {
       const out: Record<string, unknown> = {};
       for (const [k, f] of this.fields.entries()) {
@@ -148,6 +155,9 @@ function createHostJsxHarness(opts?: {
       return this.items[i].type;
     }
     getInteger(i: number) {
+      return Number(this.items[i].value);
+    }
+    getDouble(i: number) {
       return Number(this.items[i].value);
     }
     getReference(i: number) {
@@ -238,6 +248,7 @@ function createHostJsxHarness(opts?: {
   const suspendHistoryCalls: string[] = [];
   const rollbackTargets: number[] = [];
 
+  const savedChannels: Array<{ remove: () => void }> = [];
   const mockDoc = {
     id: 1,
     name: "Test.psd",
@@ -249,9 +260,32 @@ function createHostJsxHarness(opts?: {
     colorProfileName: "sRGB",
     historyStates: [{ name: "Open" }],
     activeHistoryState: null as unknown,
+    activeLayer: {
+      id: 42,
+      name: "Layer 1",
+      blendMode: "BlendMode.NORMAL",
+      opacity: 100,
+      visible: true,
+      move: () => undefined,
+    },
+    channels: savedChannels,
+    layerSets: {
+      add() {
+        return {
+          id: 99,
+          name: "",
+          blendMode: "BlendMode.NORMAL",
+          move: () => undefined,
+        };
+      },
+    },
     selection: {
       get bounds() {
+        if (opts?.selectionBounds) return opts.selectionBounds;
         throw new Error("no selection");
+      },
+      load() {
+        // no-op in mock
       },
     },
     suspendHistory(name: string, script: string) {
@@ -273,6 +307,11 @@ function createHostJsxHarness(opts?: {
 
   const sandbox: Record<string, unknown> = {
     $: { global: {} as Record<string, unknown> },
+    File: function MockFile(this: { fsName: string }, p: string) {
+      this.fsName = p;
+    },
+    BlendMode: { NORMAL: "BlendMode.NORMAL" },
+    ElementPlacement: { INSIDE: "inside", PLACEBEFORE: "placeBefore" },
     DialogModes: { NO: 3 },
     Units: { PIXELS: 1 },
     BitsPerChannelType: { EIGHT: "BitsPerChannelType.EIGHT", SIXTEEN: "BitsPerChannelType.SIXTEEN", THIRTYTWO: "BitsPerChannelType.THIRTYTWO" },
@@ -299,6 +338,26 @@ function createHostJsxHarness(opts?: {
       if (prop === "ID" && cls === "historyState") {
         const d = new MockDescriptor();
         d.putInteger("ID", currentHistoryId);
+        return d;
+      }
+      if (prop === "layerID") {
+        const d = new MockDescriptor();
+        d.putInteger("layerID", 42);
+        return d;
+      }
+      if (prop === "smartObjectMore") {
+        const d = new MockDescriptor();
+        const so = new MockDescriptor();
+        const tr = new MockList();
+        for (const v of [0, 0, 100, 0, 100, 100, 0, 100]) {
+          tr.putDouble(v);
+        }
+        so.putList("transform", tr);
+        const sz = new MockDescriptor();
+        sz.putDouble("Wdth", 100);
+        sz.putDouble("Hght", 100);
+        so.putObject("size", "size", sz);
+        d.putObject("smartObjectMore", "smartObjectMore", so);
         return d;
       }
       if (prop === "numberOfLayers") {
@@ -385,6 +444,9 @@ function createHostJsxHarness(opts?: {
           return new MockDescriptor();
         }
       }
+      if (eventId === "duplicate") {
+        savedChannels.push({ remove: () => undefined });
+      }
       if (opts?.onExecuteAction) {
         const plain = desc.toPlain();
         const res = opts.onExecuteAction(eventId, plain);
@@ -409,7 +471,13 @@ function createHostJsxHarness(opts?: {
   const henji = (sandbox.$ as { global: { henji: { call: (n: string, a?: unknown) => string } } }).global.henji;
 
   return {
-    call(name: string, args?: unknown): { ok?: unknown; error?: string } {
+    call(name: string, args?: unknown): {
+      ok?: unknown;
+      error?: string;
+      line?: number;
+      step?: string;
+      psVersion?: string;
+    } {
       return JSON.parse(henji.call(name, args));
     },
     getHistoryId: () => currentHistoryId,
@@ -434,12 +502,26 @@ describe("host.jsx batchPlay historyName and getLayers detailed fields", () => {
       withState: false,
     });
     expect(resp.error).toBeUndefined();
-    const ok = resp.ok as { results: Array<Record<string, unknown>> };
+    const ok = resp.ok as {
+      results: Array<Record<string, unknown>>;
+      failedSteps?: Array<{ index: number; total: number; obj: string; step: string; message: string }>;
+      psVersion?: string;
+    };
     expect(h.suspendHistoryCalls).toEqual([]);
     expect(executed).toEqual(["step1", "failMe", "step3"]);
     expect(ok.results[0]).toEqual({ ran: "step1" });
     expect(ok.results[1]._obj).toBe("error");
     expect(ok.results[2]).toEqual({ ran: "step3" });
+    expect(ok.failedSteps).toEqual([
+      expect.objectContaining({
+        index: 2,
+        total: 3,
+        obj: "failMe",
+        step: "step_2/3:failMe",
+        message: "boom step",
+      }),
+    ]);
+    expect(ok.psVersion).toBe("22.5.0");
   });
 
   it("wraps batchPlay in suspendHistory when historyName is provided and returns results on success", () => {
@@ -481,6 +563,8 @@ describe("host.jsx batchPlay historyName and getLayers detailed fields", () => {
       withState: false,
     });
     expect(resp.ok).toBeUndefined();
+    expect(resp.step).toBe("step_2/3:badOp");
+    expect(resp.psVersion).toBe("22.5.0");
     expect(resp.error).toContain("第 2/3 步");
     expect(resp.error).toContain("layer is locked");
     expect(resp.error).toContain("前 1 步已部分执行");
@@ -607,5 +691,103 @@ describe("host.jsx batchPlay historyName and getLayers detailed fields", () => {
       locked: true,
       isEmpty: false,
     });
+  });
+
+  it("reports exact failing step for putLayerMaskFromFile, putSelectionFromFile, placeCompound, placeLayerStack, and place without altering rollback", () => {
+    // 1. putLayerMaskFromFile fails at revealSelectionMask -> step="reveal_mask"
+    const hMask = createHostJsxHarness({
+      onExecuteAction(ev) {
+        if (ev === "make") throw new Error("general photoshop error");
+        return {};
+      },
+    });
+    const maskResp = hMask.call("domOp", {
+      op: "putLayerMaskFromFile",
+      documentId: 1,
+      layerId: 42,
+      maskPath: "/tmp/mask.png",
+      maskSize: [100, 100],
+      bounds: [0, 0, 100, 100],
+      commandName: "Apply Crop & Stitch Reveal Mask",
+    });
+    expect(maskResp.error).toBe("general photoshop error");
+    expect(maskResp.step).toBe("reveal_mask");
+    expect(maskResp.psVersion).toBe("22.5.0");
+
+    // 2. putSelectionFromFile fails at deleting temporary mask layer -> step="delete_temp_mask_layer"
+    const hSel = createHostJsxHarness({
+      onExecuteAction(ev) {
+        if (ev === "delete") throw new Error("cannot delete temp layer");
+        return {};
+      },
+    });
+    const selResp = hSel.call("domOp", {
+      op: "putSelectionFromFile",
+      documentId: 1,
+      maskPath: "/tmp/mask.png",
+      maskSize: [100, 100],
+      bounds: [0, 0, 100, 100],
+    });
+    expect(selResp.error).toBe("cannot delete temp layer");
+    expect(selResp.step).toBe("delete_temp_mask_layer");
+
+    // 3. placeCompound fails at userMaskFeather -> step="feather_mask" and rolls back
+    const hComp = createHostJsxHarness({
+      onExecuteAction(ev, desc) {
+        if (ev === "set" && desc["T   "]) {
+          throw new Error("feather unavailable");
+        }
+        return {};
+      },
+    });
+    const compBefore = hComp.getHistoryId();
+    const compResp = hComp.call("placeCompound", {
+      documentId: 1,
+      path: "/tmp/img.png",
+      size: [100, 100],
+      bounds: [0, 0, 100, 100],
+      maskPath: "/tmp/mask.png",
+      maskSize: [100, 100],
+      feather: 12,
+    });
+    expect(compResp.error).toBe("feather unavailable");
+    expect(compResp.step).toBe("feather_mask");
+    expect(hComp.rollbackTargets).toEqual([compBefore]);
+    expect(hComp.getHistoryId()).toBe(compBefore);
+
+    // 4. placeLayerStack fails at place_file and rolls back
+    const hStack = createHostJsxHarness({
+      onExecuteAction(ev) {
+        if (ev === "Plc ") throw new Error("place failed");
+        return {};
+      },
+    });
+    const stackResp = hStack.call("placeLayerStack", {
+      documentId: 1,
+      groupName: "Stack",
+      layers: [{ path: "/tmp/l0.png", size: [100, 100], bounds: [0, 0, 100, 100] }],
+    });
+    expect(stackResp.error).toBe("place failed");
+    expect(stackResp.step).toBe("place_file");
+
+    // 5. place fails at reveal_mask while saved selection exists -> preserves "reveal_mask" across finally
+    const hPlace = createHostJsxHarness({
+      selectionBounds: [0, 0, 100, 100],
+      onExecuteAction(ev) {
+        if (ev === "make") throw new Error("mask failed");
+        return {};
+      },
+    });
+    const placeResp = hPlace.call("place", {
+      documentId: 1,
+      history: hPlace.getHistoryId(),
+      name: "Place",
+      path: "/tmp/img.png",
+      size: [100, 100],
+      bounds: [0, 0, 100, 100],
+      maskPath: "/tmp/mask.png",
+    });
+    expect(placeResp.error).toBe("mask failed");
+    expect(placeResp.step).toBe("reveal_mask");
   });
 });

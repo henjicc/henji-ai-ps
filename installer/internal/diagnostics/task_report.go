@@ -631,6 +631,15 @@ func BuildTaskReport(ctx context.Context, in TaskReportInput) string {
 	// the excerpt quota goes to surrounding RPC/bridge/proxy/error logs. Keep [TASK] lines
 	// when no JS timeline is available (unresponsive JS host or legacy history).
 	hasTaskTimeline := in.HasTrace && hasNonThumbnailTraceEvents(in.Events)
+	logEndMs := endMs
+	if in.LastPlacementAtMs != nil && *in.LastPlacementAtMs > logEndMs {
+		logEndMs = *in.LastPlacementAtMs
+	}
+	for _, ev := range in.Events {
+		if ev.Ts > logEndMs {
+			logEndMs = ev.Ts
+		}
+	}
 	b.WriteString("\n## Companion Log Excerpt\n")
 	logLines := in.CompanionLogLines
 	if len(logLines) == 0 && strings.TrimSpace(in.CompanionLogPath) != "" {
@@ -639,7 +648,7 @@ func BuildTaskReport(ctx context.Context, in TaskReportInput) string {
 			ProviderTaskID:      in.ProviderTaskID,
 			ComfyPromptID:       in.ComfyPromptID,
 			StartMs:             in.CreatedAtMs,
-			EndMs:               endMs,
+			EndMs:               logEndMs,
 			Now:                 now,
 			RedactLiterals:      in.RedactLiterals,
 			ExcludeOwnTaskTrace: hasTaskTimeline,
@@ -711,6 +720,7 @@ func ExtractCompanionLogExcerpt(logPath string, opts LogExcerptOptions) []string
 	}
 
 	var matched []string
+	var psbridgeErrors []string
 	var fallbackWindow []string
 	taskID := strings.TrimSpace(opts.TaskID)
 	shortID := ShortTaskID(taskID)
@@ -731,6 +741,7 @@ func ExtractCompanionLogExcerpt(logPath string, opts LogExcerptOptions) []string
 				(provID != "" && len(provID) >= 6 && strings.Contains(rawLine, provID)) ||
 				(promptID != "" && len(promptID) >= 6 && strings.Contains(rawLine, promptID)) ||
 				(len(shortID) >= 6 && strings.Contains(rawLine, shortID))
+			isPSBridgeErr := isPSBridgeFailureLogLine(rawLine)
 			isRelevantCat := strings.Contains(rawLine, "[WARN]") ||
 				strings.Contains(rawLine, "[ERROR]") ||
 				strings.Contains(rawLine, "[TASK]") ||
@@ -739,14 +750,16 @@ func ExtractCompanionLogExcerpt(logPath string, opts LogExcerptOptions) []string
 				strings.Contains(rawLine, "[proxy]") ||
 				strings.Contains(rawLine, "[js]")
 
-			if !isDirectMatch && !isRelevantCat {
+			if !isDirectMatch && !isPSBridgeErr && !isRelevantCat {
 				continue
 			}
 			clean := SanitizeTaskText(rawLine, opts.RedactLiterals, false)
 			if clean == "" {
 				continue
 			}
-			if isDirectMatch {
+			if isPSBridgeErr {
+				psbridgeErrors = append(psbridgeErrors, clean)
+			} else if isDirectMatch {
 				matched = append(matched, clean)
 			} else if hasTs {
 				fallbackWindow = append(fallbackWindow, clean)
@@ -754,37 +767,54 @@ func ExtractCompanionLogExcerpt(logPath string, opts LogExcerptOptions) []string
 		}
 	}
 
-	// Combine direct taskId matches + surrounding relevant lines within window while keeping order/cap.
-	if len(matched) >= maxLogExcerptLines {
-		return boundLogLines(matched)
+	// Keep psbridge warning/error lines even when direct taskId matches fill the quota.
+	const maxPriorityPSBridgeLines = 20
+	if len(psbridgeErrors) > maxPriorityPSBridgeLines {
+		psbridgeErrors = psbridgeErrors[len(psbridgeErrors)-maxPriorityPSBridgeLines:]
 	}
-	if len(matched) == 0 {
+	if len(matched) == 0 && len(psbridgeErrors) == 0 {
 		return boundLogLines(fallbackWindow)
 	}
-	combined := make([]string, 0, len(matched)+len(fallbackWindow))
-	seen := make(map[string]bool, len(matched))
-	for _, l := range matched {
-		if !seen[l] {
-			seen[l] = true
-			combined = append(combined, l)
+
+	combined := make([]string, 0, len(psbridgeErrors)+len(matched)+len(fallbackWindow))
+	seen := make(map[string]bool, len(psbridgeErrors)+len(matched))
+	appendUnique := func(src []string, limit int) {
+		if limit <= 0 || len(src) == 0 {
+			return
 		}
-	}
-	remaining := maxLogExcerptLines - len(combined)
-	if remaining > 0 && len(fallbackWindow) > 0 {
-		if len(fallbackWindow) > remaining {
-			fallbackWindow = fallbackWindow[len(fallbackWindow)-remaining:]
+		if len(src) > limit {
+			src = src[len(src)-limit:]
 		}
-		for _, l := range fallbackWindow {
+		for _, l := range src {
 			if !seen[l] {
 				seen[l] = true
 				combined = append(combined, l)
 			}
 		}
 	}
+	appendUnique(psbridgeErrors, maxPriorityPSBridgeLines)
+	if remaining := maxLogExcerptLines - len(combined); remaining > 0 {
+		if len(matched) > remaining {
+			headN := min(maxLogExcerptHead, remaining/3)
+			tailN := remaining - headN
+			appendUnique(matched[:headN], headN)
+			appendUnique(matched[len(matched)-tailN:], tailN)
+		} else {
+			appendUnique(matched, remaining)
+		}
+	}
+	if remaining := maxLogExcerptLines - len(combined); remaining > 0 {
+		appendUnique(fallbackWindow, remaining)
+	}
 	sort.SliceStable(combined, func(i, j int) bool {
 		return combined[i] < combined[j]
 	})
 	return boundLogLines(combined)
+}
+
+func isPSBridgeFailureLogLine(line string) bool {
+	return strings.Contains(line, "[psbridge]") &&
+		(strings.Contains(line, "[WARN]") || strings.Contains(line, "[ERROR]"))
 }
 
 func boundLogLines(lines []string) []string {
@@ -795,11 +825,30 @@ func boundLogLines(lines []string) []string {
 	if len(res) > maxLogExcerptLines {
 		omitted := len(res) - maxLogExcerptLines
 		head := append([]string(nil), res[:maxLogExcerptHead]...)
+		middle := res[maxLogExcerptHead : len(res)-maxLogExcerptTail]
 		tail := res[len(res)-maxLogExcerptTail:]
-		res = append(head, fmt.Sprintf("... (%d log lines omitted) ...", omitted))
-		res = append(res, tail...)
+		var preserved []string
+		for _, l := range middle {
+			if isPSBridgeFailureLogLine(l) {
+				preserved = append(preserved, l)
+			}
+		}
+		const maxPreservedMiddle = 10
+		if len(preserved) > maxPreservedMiddle {
+			preserved = preserved[len(preserved)-maxPreservedMiddle:]
+		}
+		if len(preserved) > 0 {
+			trimHead := min(len(head), len(preserved))
+			head = head[:len(head)-trimHead]
+			res = append(head, fmt.Sprintf("... (%d log lines omitted) ...", max(1, omitted-len(preserved))))
+			res = append(res, preserved...)
+			res = append(res, tail...)
+		} else {
+			res = append(head, fmt.Sprintf("... (%d log lines omitted) ...", omitted))
+			res = append(res, tail...)
+		}
 	}
-	// Enforce total character budget.
+	// Enforce total character budget, keeping tail + any psbridge failure lines.
 	totalChars := 0
 	for _, l := range res {
 		totalChars += len(l) + 1
@@ -807,18 +856,29 @@ func boundLogLines(lines []string) []string {
 	if totalChars <= maxLogExcerptChars {
 		return res
 	}
-	var trimmed []string
+	keptIdx := make([]bool, len(res))
 	budget := maxLogExcerptChars
 	for i := len(res) - 1; i >= 0; i-- {
-		line := res[i]
-		if len(line)+1 > budget {
-			break
+		if isPSBridgeFailureLogLine(res[i]) && len(res[i])+1 <= budget {
+			keptIdx[i] = true
+			budget -= len(res[i]) + 1
 		}
-		budget -= len(line) + 1
-		trimmed = append(trimmed, line)
 	}
-	for i, j := 0, len(trimmed)-1; i < j; i, j = i+1, j-1 {
-		trimmed[i], trimmed[j] = trimmed[j], trimmed[i]
+	for i := len(res) - 1; i >= 0; i-- {
+		if keptIdx[i] {
+			continue
+		}
+		if len(res[i])+1 > budget {
+			continue
+		}
+		keptIdx[i] = true
+		budget -= len(res[i]) + 1
+	}
+	trimmed := make([]string, 0, len(res))
+	for i, l := range res {
+		if keptIdx[i] {
+			trimmed = append(trimmed, l)
+		}
 	}
 	return trimmed
 }

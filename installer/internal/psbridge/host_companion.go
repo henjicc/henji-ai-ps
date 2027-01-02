@@ -271,7 +271,7 @@ func (h *Host) ExportLayerDataURL(ctx context.Context, req ExportLayerDataURLReq
 			Depth      int  `json:"depth"`
 			UsedDirect bool `json:"usedDirect"`
 		}
-		pixels, err := h.request(ctx, "exportSingleLayerFast", map[string]any{
+		pixels, err := h.requestQuiet(ctx, "exportSingleLayerFast", map[string]any{
 			"documentId": req.DocumentID,
 			"layerId":    req.LayerID,
 			"maxEdge":    maxEdge,
@@ -611,7 +611,7 @@ func (h *Host) captureLayerRegion(ctx context.Context, req CaptureRegionRequest)
 			DocumentID int `json:"documentId"`
 			Depth      int `json:"depth"`
 		}
-		pixels, err := h.request(ctx, "captureSingleLayerPixels", map[string]any{
+		pixels, err := h.requestQuiet(ctx, "captureSingleLayerPixels", map[string]any{
 			"documentId": req.DocumentID,
 			"layerId":    req.LayerID,
 			"maxEdge":    maxEdge,
@@ -819,7 +819,7 @@ func (h *Host) captureScaledComposite(ctx context.Context, req CaptureRegionRequ
 		DocumentID int `json:"documentId"`
 		Depth      int `json:"depth"`
 	}
-	pixels, err := h.request(ctx, "captureLayerThumbnails", callArgs, &info)
+	pixels, err := h.requestQuiet(ctx, "captureLayerThumbnails", callArgs, &info)
 	if err != nil || len(pixels) == 0 {
 		return nil, false
 	}
@@ -1013,7 +1013,7 @@ func (h *Host) PrepareColorAccuratePNGWithProfile(ctx context.Context, docID int
 			DocumentID int `json:"documentId"`
 			Depth      int `json:"depth"`
 		}
-		if pixels, perr := h.request(ctx, "capturePixels", map[string]any{"documentId": docID}, &info); perr == nil && len(pixels) > 0 {
+		if pixels, perr := h.requestQuiet(ctx, "capturePixels", map[string]any{"documentId": docID}, &info); perr == nil && len(pixels) > 0 {
 			if _, _, _, probeICC, derr := decodePixels(pixels); derr == nil {
 				CacheDocumentProfile(info.DocumentID, probeICC, info.Depth)
 				icc, depth = probeICC, info.Depth

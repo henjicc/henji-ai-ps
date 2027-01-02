@@ -117,6 +117,7 @@ vi.mock("./placement-settings", () => ({
 vi.mock("../../store/task-store", () => ({
   useTaskStore: { getState: mocks.getTaskStoreState },
   getActiveDocumentId: vi.fn(() => 7),
+  recordTaskTrace: vi.fn(),
   beginTaskPlacement: vi.fn(),
   endTaskPlacement: vi.fn(),
   TASK_STATUS_COMPLETED: "completed",

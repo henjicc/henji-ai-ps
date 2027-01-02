@@ -64,7 +64,13 @@ func (e *BridgeVersionError) Error() string {
 }
 
 // ScriptError is an error thrown by a script inside Photoshop.
-type ScriptError struct{ Message string }
+type ScriptError struct {
+	Message string
+	Call    string
+	Op      string
+	Step    string
+	Line    int
+}
 
 func (e *ScriptError) Error() string { return e.Message }
 

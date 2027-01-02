@@ -843,10 +843,11 @@ export class ComfyUiClient {
     this.fetchImpl =
       options.fetchImpl ?? ((url, init) => globalThis.fetch(url, init));
     this.WebSocketImpl =
-      options.WebSocketImpl ??
-      (typeof globalThis.WebSocket === "function"
-        ? (globalThis.WebSocket as unknown as ComfyWebSocketConstructor)
-        : undefined);
+      "WebSocketImpl" in options
+        ? options.WebSocketImpl
+        : typeof globalThis.WebSocket === "function"
+          ? (globalThis.WebSocket as unknown as ComfyWebSocketConstructor)
+          : undefined;
     this.logger = options.logger;
     this.now = options.now ?? (() => Date.now());
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
@@ -2649,6 +2650,7 @@ export class ComfyUiClient {
 
         socket.onclose = () => {
           clearStableWsTimer();
+          const wasHealthy = ws === socket && wsHealthy;
           if (ws === socket) {
             ws = null;
             wsHealthy = false;
@@ -2658,7 +2660,9 @@ export class ComfyUiClient {
             needsPostDisconnectCheck = true;
             queueCheckWarned = false;
           }
-          scheduleNextPoll();
+          if (wasHealthy || !pollTimer) {
+            scheduleNextPoll();
+          }
           if (reconnectCount < maxReconnects) {
             const delayMs = Math.min(5_000, 500 * Math.pow(2, reconnectCount));
             reconnectCount += 1;
